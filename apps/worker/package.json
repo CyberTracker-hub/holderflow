@@ -1,0 +1,23 @@
+{
+  "name": "@holderflow/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=../../.env src/main.ts",
+    "start": "tsx --env-file-if-exists=../../.env src/main.ts",
+    "preflight": "tsx --env-file-if-exists=../../.env src/preflight.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "@holderflow/config": "workspace:*",
+    "@holderflow/database": "workspace:*",
+    "@holderflow/engine": "workspace:*",
+    "@holderflow/types": "workspace:*",
+    "bullmq": "^5.61.0",
+    "ioredis": "^5.8.2",
+    "pino": "^10.1.0",
+    "tsx": "^4.20.6"
+  }
+}

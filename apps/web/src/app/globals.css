@@ -1,0 +1,68 @@
+@import "tailwindcss";
+@import "@holderflow/ui/styles.css";
+@source "../../../../packages/ui/src";
+
+.container-page {
+  width: 100%;
+  max-width: 76rem;
+  margin-inline: auto;
+  padding-inline: 1.25rem;
+}
+@media (min-width: 768px) {
+  .container-page {
+    padding-inline: 2rem;
+  }
+}
+
+/* Long-form documentation */
+.prose-docs {
+  max-width: 72ch;
+}
+.prose-docs h2 {
+  font-size: var(--text-xl);
+  margin-top: 2.25rem;
+  margin-bottom: 0.6rem;
+}
+.prose-docs p,
+.prose-docs li {
+  color: color-mix(in srgb, var(--color-text) 82%, var(--color-muted));
+}
+.prose-docs p + p {
+  margin-top: 0.85rem;
+}
+.prose-docs ul,
+.prose-docs ol {
+  margin: 0.75rem 0 0.75rem 1.25rem;
+  display: grid;
+  gap: 0.35rem;
+}
+.prose-docs ul {
+  list-style: disc;
+}
+.prose-docs ol {
+  list-style: decimal;
+}
+.prose-docs code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  padding: 0.08em 0.35em;
+}
+.prose-docs pre {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  background: var(--color-ink-2);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+  padding: 1rem;
+  overflow-x: auto;
+  margin: 1rem 0;
+  line-height: 1.5;
+}
+.prose-docs a {
+  color: var(--color-sky);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

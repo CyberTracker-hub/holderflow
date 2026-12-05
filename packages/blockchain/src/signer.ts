@@ -1,0 +1,303 @@
+import {
+  assertNoViolations,
+  validateDistributionInstructions,
+  validateRefundInstructions,
+  validateSwapInstructions,
+} from "@holderflow/security";
+import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { Keypair, PublicKey, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import bs58 from "bs58";
+import nacl from "tweetnacl";
+import { SIGNATURE_FEE_LAMPORTS } from "./constants";
+import type { ChainReader } from "./reader";
+
+export type SigningIntent =
+  | {
+      kind: "SWAP";
+      campaignId: string;
+      roundId: string;
+      mint: string;
+      tokenProgram: string;
+      /** Hard ceiling on lamports leaving the vault in this transaction, fees and rent included. */
+      maxLamportsOut: string;
+      minTokensIn: string;
+      venuePrograms: string[];
+    }
+  | {
+      kind: "DISTRIBUTION";
+      campaignId: string;
+      roundId: string;
+      mint: string;
+      tokenProgram: string;
+      decimals: number;
+      amountPerRecipient: string;
+      recipients: string[];
+    }
+  | {
+      /**
+       * Returns a closed campaign's remaining SOL and tokens to its creator. The request
+       * does not name a destination: the signer uses the address bound to the key at creation.
+       */
+      kind: "REFUND";
+      campaignId: string;
+      mint: string;
+      tokenProgram: string;
+      decimals: number;
+    };
+
+export interface SignRequest {
+  keyId: string;
+  /** base64 of the serialized, unsigned v0 transaction. */
+  transaction: string;
+  intent: SigningIntent;
+}
+
+/** What the worker sees of the signing service: it can ask, it can never hold a key. */
+export interface VaultSigner {
+  /**
+   * Creates a vault key. `refundAddress` is stored with the key and can never be changed:
+   * it is the only address the vault's remaining funds can later be returned to.
+   */
+  createVault(label: string, refundAddress: string): Promise<{ keyId: string; address: string }>;
+  /** Returns the base58 ed25519 signature of the vault over the transaction message. */
+  sign(request: SignRequest): Promise<string>;
+}
+
+export interface VaultKey {
+  /** The 64-byte secret key. */
+  secretKey: Uint8Array;
+  /** Creator wallet bound to this vault at creation. */
+  refundAddress: string;
+}
+
+export interface KeyStore {
+  create(label: string, refundAddress: string): Promise<{ keyId: string; address: string }>;
+  /** Only ever called inside the signing service process. */
+  load(keyId: string): Promise<VaultKey | null>;
+}
+
+export interface SpendLog {
+  /** Lamports signed away for this key since `sinceMs`. */
+  total(keyId: string, sinceMs: number): Promise<bigint>;
+  record(keyId: string, lamports: bigint, atMs: number, signature: string): Promise<void>;
+}
+
+export interface SigningLimits {
+  maxLamportsPerTransaction: bigint;
+  /** Rolling 24-hour ceiling per vault; null = no daily ceiling. */
+  maxLamportsPerDay: bigint | null;
+  maxPriorityFeeMicroLamports: bigint;
+  maxComputeUnits: number;
+  /** Venue programs the signer itself is configured to accept, regardless of what a request claims. */
+  allowedVenuePrograms: ReadonlySet<string>;
+}
+
+export interface SigningAuditEntry {
+  at: string;
+  keyId: string;
+  kind: SigningIntent["kind"];
+  campaignId: string;
+  roundId: string | null;
+  outcome: "SIGNED" | "REJECTED";
+  reason?: string;
+  signature?: string;
+  lamportsOut?: string;
+}
+
+export class SigningRejectedError extends Error {
+  constructor(public readonly reason: string) {
+    super(`Signing rejected: ${reason}`);
+    this.name = "SigningRejectedError";
+  }
+}
+
+export interface SigningCoreDeps {
+  reader: ChainReader;
+  keys: KeyStore;
+  spendLog: SpendLog;
+  limits: SigningLimits;
+  /** Emergency stop. When it returns true nothing is signed. */
+  killSwitch: () => boolean | Promise<boolean>;
+  audit: (entry: SigningAuditEntry) => void | Promise<void>;
+  now?: () => number;
+}
+
+const tokenAmount = (data: Buffer | undefined): bigint => (data && data.length >= 72 ? data.readBigUInt64LE(64) : 0n);
+
+/**
+ * The decision logic of the isolated signing service. It trusts nothing in the request:
+ * the transaction is decompiled with lookup tables fetched from the signer's own RPC,
+ * checked against instruction allowlists, simulated, and measured against the signer's
+ * own per-transaction and rolling 24-hour limits before a signature is produced.
+ */
+export class SigningCore implements VaultSigner {
+  constructor(private readonly deps: SigningCoreDeps) {}
+
+  createVault(label: string, refundAddress: string): Promise<{ keyId: string; address: string }> {
+    // Throws on anything that is not a valid public key.
+    return this.deps.keys.create(label, new PublicKey(refundAddress).toBase58());
+  }
+
+  async sign(request: SignRequest): Promise<string> {
+    const { intent, keyId } = request;
+    const base = { at: new Date(this.now()).toISOString(), keyId, kind: intent.kind, campaignId: intent.campaignId, roundId: intent.kind === "REFUND" ? null : intent.roundId };
+    try {
+      const result = await this.authorize(request);
+      await this.deps.audit({ ...base, outcome: "SIGNED", signature: result.signature, lamportsOut: result.lamportsOut.toString() });
+      return result.signature;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      await this.deps.audit({ ...base, outcome: "REJECTED", reason });
+      throw error instanceof SigningRejectedError ? error : new SigningRejectedError(reason);
+    }
+  }
+
+  private now(): number {
+    return this.deps.now ? this.deps.now() : Date.now();
+  }
+
+  private async authorize(request: SignRequest): Promise<{ signature: string; lamportsOut: bigint }> {
+    const { reader, limits } = this.deps;
+    const { intent } = request;
+    if (await this.deps.killSwitch()) throw new SigningRejectedError("signing is halted by the emergency switch");
+
+    const stored = await this.deps.keys.load(request.keyId);
+    if (!stored) throw new SigningRejectedError("unknown key");
+    const keypair = Keypair.fromSecretKey(stored.secretKey);
+    const vault = keypair.publicKey;
+
+    const transaction = VersionedTransaction.deserialize(Buffer.from(request.transaction, "base64"));
+    const message = transaction.message;
+    if (message.header.numRequiredSignatures !== 1 || !message.staticAccountKeys[0]?.equals(vault)) {
+      throw new SigningRejectedError("the vault must be the fee payer and the only signer");
+    }
+
+    const tables = await reader.getAddressLookupTables(message.addressTableLookups.map((l) => l.accountKey));
+    const instructions = TransactionMessage.decompile(message, { addressLookupTableAccounts: tables }).instructions;
+
+    const mint = new PublicKey(intent.mint);
+    const tokenProgram = new PublicKey(intent.tokenProgram);
+    if (!tokenProgram.equals(TOKEN_PROGRAM_ID) && !tokenProgram.equals(TOKEN_2022_PROGRAM_ID)) {
+      throw new SigningRejectedError("unsupported token program");
+    }
+    const vaultAta = getAssociatedTokenAddressSync(mint, vault, true, tokenProgram);
+
+    if (intent.kind === "SWAP") {
+      const unknown = intent.venuePrograms.filter((p) => !limits.allowedVenuePrograms.has(p));
+      if (unknown.length) throw new SigningRejectedError(`venue program not approved by the signer: ${unknown.join(", ")}`);
+      assertNoViolations(
+        validateSwapInstructions(instructions, {
+          vault,
+          mint,
+          tokenProgram,
+          venuePrograms: new Set(intent.venuePrograms),
+          maxWrapLamports: BigInt(intent.maxLamportsOut),
+          maxPriorityFeeMicroLamports: limits.maxPriorityFeeMicroLamports,
+          maxComputeUnits: limits.maxComputeUnits,
+        }),
+      );
+    } else if (intent.kind === "REFUND") {
+      assertNoViolations(
+        validateRefundInstructions(instructions, {
+          vault,
+          creator: new PublicKey(stored.refundAddress),
+          mint,
+          tokenProgram,
+          decimals: intent.decimals,
+          maxPriorityFeeMicroLamports: limits.maxPriorityFeeMicroLamports,
+          maxComputeUnits: limits.maxComputeUnits,
+        }),
+      );
+    } else {
+      assertNoViolations(
+        validateDistributionInstructions(instructions, {
+          vault,
+          mint,
+          tokenProgram,
+          decimals: intent.decimals,
+          amountPerRecipient: BigInt(intent.amountPerRecipient),
+          allowedRecipients: new Set(intent.recipients),
+          maxPriorityFeeMicroLamports: limits.maxPriorityFeeMicroLamports,
+          maxComputeUnits: limits.maxComputeUnits,
+        }),
+      );
+    }
+
+    // Independent effect check: what does this transaction do to the vault?
+    const [lamportsBefore, ataBefore] = await Promise.all([reader.getBalance(vault), reader.getAccount(vaultAta)]);
+    const simulation = await reader.simulate(transaction, [vault, vaultAta]);
+    if (simulation.err) throw new SigningRejectedError(`simulation failed: ${JSON.stringify(simulation.err)}`);
+    const lamportsAfter = simulation.accounts[0]?.lamports ?? 0n;
+    const tokensBefore = tokenAmount(ataBefore?.data);
+    const tokensAfter = tokenAmount(simulation.accounts[1]?.data);
+    // Simulation with sigVerify disabled may not charge the signature fee; add it explicitly.
+    const lamportsOut = (lamportsBefore > lamportsAfter ? lamportsBefore - lamportsAfter : 0n) + SIGNATURE_FEE_LAMPORTS;
+
+    if (intent.kind === "REFUND") {
+      // A refund can only pay the creator bound to this key, so the spending limits — which
+      // exist to bound what a round can spend — do not apply. Otherwise a large vault could
+      // never be returned.
+      const signatureBytes = nacl.sign.detached(message.serialize(), keypair.secretKey);
+      return { signature: bs58.encode(signatureBytes), lamportsOut };
+    }
+
+    if (lamportsOut > limits.maxLamportsPerTransaction) throw new SigningRejectedError("exceeds the signer's per-transaction limit");
+    if (intent.kind === "SWAP") {
+      if (lamportsOut > BigInt(intent.maxLamportsOut) + SIGNATURE_FEE_LAMPORTS) throw new SigningRejectedError("spends more SOL than the round budget");
+      if (tokensAfter - tokensBefore < BigInt(intent.minTokensIn)) throw new SigningRejectedError("receives fewer tokens than the enforced minimum");
+    } else {
+      const paid = instructions.filter((ix) => ix.programId.equals(tokenProgram)).length;
+      if (tokensBefore - tokensAfter !== BigInt(intent.amountPerRecipient) * BigInt(paid)) {
+        throw new SigningRejectedError("token outflow does not equal the planned distribution");
+      }
+    }
+
+    if (limits.maxLamportsPerDay !== null) {
+      const spent = await this.deps.spendLog.total(request.keyId, this.now() - 86_400_000);
+      if (spent + lamportsOut > limits.maxLamportsPerDay) throw new SigningRejectedError("exceeds the signer's rolling 24-hour limit");
+    }
+
+    const signatureBytes = nacl.sign.detached(message.serialize(), keypair.secretKey);
+    const signature = bs58.encode(signatureBytes);
+    await this.deps.spendLog.record(request.keyId, lamportsOut, this.now(), signature);
+    return { signature, lamportsOut };
+  }
+}
+
+/** HTTP client for the isolated signing service. */
+export class RemoteSigner implements VaultSigner {
+  constructor(
+    private readonly baseUrl: string,
+    private readonly authToken: string,
+    private readonly fetchImpl: typeof fetch = fetch,
+  ) {}
+
+  private async post<T>(path: string, body: unknown): Promise<T> {
+    const response = await this.fetchImpl(new URL(path, this.baseUrl), {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${this.authToken}` },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30_000),
+    });
+    const payload = (await response.json().catch(() => ({}))) as { error?: string } & T;
+    if (!response.ok) throw new SigningRejectedError(payload.error ?? `signer responded ${response.status}`);
+    return payload;
+  }
+
+  createVault(label: string, refundAddress: string): Promise<{ keyId: string; address: string }> {
+    return this.post("/v1/vaults", { label, refundAddress });
+  }
+
+  async sign(request: SignRequest): Promise<string> {
+    return (await this.post<{ signature: string }>("/v1/sign", request)).signature;
+  }
+}
+
+/** Attaches a signature returned by the signer and checks that it is actually valid for the message. */
+export function attachVaultSignature(transaction: VersionedTransaction, vault: PublicKey, signatureBase58: string): void {
+  const signature = bs58.decode(signatureBase58);
+  if (!nacl.sign.detached.verify(transaction.message.serialize(), signature, vault.toBytes())) {
+    throw new Error("Signer returned an invalid signature");
+  }
+  transaction.addSignature(vault, signature);
+}

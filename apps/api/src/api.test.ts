@@ -1,0 +1,498 @@
+/**
+ * API integration tests: the real Fastify app against a real PostgreSQL (embedded) and a
+ * local Solana VM. Redis/BullMQ are replaced by in-process implementations of the same
+ * interfaces; the liquidity venue and Pump state are labeled fixtures (see engine tests).
+ */
+import { SigningCore, type PumpState } from "@holderflow/blockchain";
+import { LiteSvmChainReader, MEMO_PROGRAM_ID, MemoryKeyStore, MemorySpendLog, PUMP_STATE_NOT_PUMP, WrapFixtureAdapter, sendTestTransaction } from "@holderflow/blockchain/testing";
+import { loadEnv } from "@holderflow/config";
+import { startTestDatabase, type TestDatabase } from "@holderflow/database/testing";
+import { DEFAULT_LIMITS, computeCampaignAnalytics, ingestSignature, runCampaignRound, silentLogger, type EngineContext } from "@holderflow/engine";
+import { MemoryNonceStore } from "@holderflow/security";
+import { DEFAULT_CAMPAIGN_SETTINGS, RISK_DISCLOSURE_VERSION, type AuthAction } from "@holderflow/types";
+import { NATIVE_MINT } from "@solana/spl-token";
+import { Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
+import bs58 from "bs58";
+import type { FastifyInstance } from "fastify";
+import nacl from "tweetnacl";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { buildApp } from "./app";
+import { MemoryCache, MemoryHub, MemoryQueue, memoryHealth } from "./memory";
+import { PinataMetadataStorage, sniffImage } from "./metadata";
+
+const SOL = 1_000_000_000n;
+const MINT = NATIVE_MINT.toBase58();
+const WEBHOOK_SECRET = "Bearer webhook-secret-0123456789";
+const csrf = { "x-hf-csrf": "1" };
+
+let database: TestDatabase;
+let app: FastifyInstance;
+let ctx: EngineContext;
+let reader: LiteSvmChainReader;
+let queue: MemoryQueue;
+let hub: MemoryHub;
+let creator: Keypair;
+const owner = Keypair.generate();
+const operator = Keypair.generate();
+
+async function boot() {
+  reader = new LiteSvmChainReader();
+  queue = new MemoryQueue();
+  hub = new MemoryHub();
+  creator = Keypair.generate();
+  const signer = new SigningCore({
+    reader,
+    keys: new MemoryKeyStore(),
+    spendLog: new MemorySpendLog(),
+    limits: { maxLamportsPerTransaction: 2n * SOL, maxLamportsPerDay: 20n * SOL, maxPriorityFeeMicroLamports: 200_000n, maxComputeUnits: 1_400_000, allowedVenuePrograms: new Set([MEMO_PROGRAM_ID.toBase58()]) },
+    killSwitch: () => false,
+    audit: () => {},
+  });
+  // FIXTURE: Pump state naming `creator` as creator of record for the test token.
+  const pump: PumpState = { ...PUMP_STATE_NOT_PUMP, venue: "PUMP_BONDING_CURVE", bondingCurve: "FixtureCurve", quoteIsSol: true, creator: creator.publicKey.toBase58() };
+  const env = loadEnv({
+    NODE_ENV: "test",
+    DATABASE_URL: database.url,
+    REDIS_URL: "redis://unused",
+    SOLANA_RPC_URL: "http://localhost:8899",
+    NEXT_PUBLIC_SOLANA_NETWORK: "localnet",
+    SESSION_SECRET: "s".repeat(48),
+    HELIUS_WEBHOOK_SECRET: WEBHOOK_SECRET,
+    ADMIN_WALLETS: `${owner.publicKey.toBase58()}:OWNER,${operator.publicKey.toBase58()}:OPERATOR`,
+  });
+  ctx = {
+    db: database.db,
+    reader,
+    signer,
+    adapters: [new WrapFixtureAdapter({ reader, signer, sleep: async () => reader.advanceBlocks(200) })],
+    events: hub,
+    limits: { ...DEFAULT_LIMITS, operationalReserveLamports: SOL / 50n, globalMaxRoundLamports: SOL, globalMaxDailyLamports: 5n * SOL, maxSlippageBps: 300n, maxPriceImpactBps: 500n, maxPriorityFeeMicroLamports: 200_000n },
+    network: "localnet",
+    executionBlocks: async () => [],
+    readPumpState: async () => pump,
+    now: () => new Date(),
+    sleep: async () => reader.advanceBlocks(200),
+    logger: silentLogger,
+  };
+  app = await buildApp({ env, ctx, nonces: new MemoryNonceStore(), queue, hub, cache: new MemoryCache(), metadata: null, health: memoryHealth, adminWallets: new Map([[owner.publicKey.toBase58(), "OWNER"], [operator.publicKey.toBase58(), "OPERATOR"]]), inactive: ["test"] });
+}
+
+/** Requests a challenge and signs it with the wallet, exactly as a browser wallet would. */
+async function proofFor(wallet: Keypair, action: AuthAction, resource?: string) {
+  const address = wallet.publicKey.toBase58();
+  const challenge = await app.inject({ method: "POST", url: "/v1/auth/challenge", payload: { address, action, resource } });
+  expect(challenge.statusCode).toBe(200);
+  const { message } = challenge.json() as { message: string };
+  return { address, message, signature: bs58.encode(nacl.sign.detached(new TextEncoder().encode(message), wallet.secretKey)) };
+}
+
+async function signIn(wallet: Keypair, action: "SIGN_IN" | "ADMIN_SIGN_IN" = "SIGN_IN"): Promise<Record<string, string>> {
+  const response = await app.inject({ method: "POST", url: "/v1/auth/verify", payload: await proofFor(wallet, action) });
+  expect(response.statusCode).toBe(200);
+  const cookie = response.cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+  return { cookie, ...csrf };
+}
+
+async function registerCampaign(wallet = creator) {
+  const proof = await proofFor(wallet, "REGISTER_CAMPAIGN", MINT);
+  return app.inject({ method: "POST", url: "/v1/campaigns", payload: { mint: MINT, settings: { ...DEFAULT_CAMPAIGN_SETTINGS, eligibility: { minTransactionCount: 0, minWalletAgeDays: 0, activeWithinDays: 0 }, intervalSeconds: 60 }, acceptedRiskDisclosureVersion: RISK_DISCLOSURE_VERSION, proof } });
+}
+
+beforeAll(async () => {
+  database = await startTestDatabase();
+}, 120_000);
+afterAll(async () => {
+  await app?.close();
+  await database?.stop();
+});
+beforeEach(async () => {
+  await app?.close();
+  await database.reset();
+  await boot();
+});
+
+describe("health and documentation", () => {
+  it("reports component health and that execution is a separate switch", async () => {
+    const response = await app.inject({ method: "GET", url: "/v1/health" });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ status: "ok", network: "localnet", checks: { database: true, redis: true, rpc: true }, demoMode: false });
+  });
+
+  it("serves an OpenAPI document covering the public surface", async () => {
+    const doc = (await app.inject({ method: "GET", url: "/v1/openapi.json" })).json() as { paths: Record<string, unknown> };
+    for (const path of ["/v1/stats", "/v1/tokens/{mint}", "/v1/auth/challenge", "/v1/campaigns", "/v1/recipients/enroll", "/v1/launch/prepare", "/v1/leaderboard"]) expect(doc.paths[path]).toBeDefined();
+  });
+
+  it("sets security headers and a JSON 404 without leaking internals", async () => {
+    const response = await app.inject({ method: "GET", url: "/v1/nope" });
+    expect(response.statusCode).toBe(404);
+    expect(response.headers["x-content-type-options"]).toBe("nosniff");
+    expect(response.headers["content-security-policy"]).toContain("default-src 'none'");
+    expect(response.json()).toEqual({ error: { code: "NOT_FOUND", message: "Route not found." } });
+  });
+});
+
+describe("authentication", () => {
+  it("signs a wallet in with a domain-bound, single-use challenge", async () => {
+    const wallet = Keypair.generate();
+    const proof = await proofFor(wallet, "SIGN_IN");
+    expect(proof.message).toContain("localhost:3000 wants you to sign in with your Solana account:");
+    expect(proof.message).toMatch(/Nonce: \S+\nIssued At: .+\nExpiration Time: .+\nAction: SIGN_IN/);
+
+    const ok = await app.inject({ method: "POST", url: "/v1/auth/verify", payload: proof });
+    expect(ok.statusCode).toBe(200);
+    const cookie = ok.cookies.find((c) => c.name === "hf_session")!;
+    expect(cookie).toMatchObject({ httpOnly: true, sameSite: "Strict" });
+
+    const session = await app.inject({ method: "GET", url: "/v1/auth/session", headers: { cookie: `hf_session=${cookie.value}` } });
+    expect(session.json()).toMatchObject({ address: wallet.publicKey.toBase58() });
+
+    // Replaying the same signed message fails: the nonce is gone.
+    const replay = await app.inject({ method: "POST", url: "/v1/auth/verify", payload: proof });
+    expect(replay.statusCode).toBe(401);
+    expect(replay.json().error.code).toBe("CHALLENGE_UNKNOWN_OR_USED_NONCE");
+  });
+
+  it("rejects a signature by another key and records the failed attempt", async () => {
+    const wallet = Keypair.generate();
+    const proof = await proofFor(wallet, "SIGN_IN");
+    const forged = bs58.encode(nacl.sign.detached(new TextEncoder().encode(proof.message), Keypair.generate().secretKey));
+    const response = await app.inject({ method: "POST", url: "/v1/auth/verify", payload: { ...proof, signature: forged } });
+    expect(response.statusCode).toBe(401);
+    expect(await database.db.auditLog.count({ where: { action: "AUTH_FAILED" } })).toBe(1);
+  });
+
+  it("rate-limits challenge requests", async () => {
+    const address = Keypair.generate().publicKey.toBase58();
+    const codes: number[] = [];
+    for (let i = 0; i < 25; i++) codes.push((await app.inject({ method: "POST", url: "/v1/auth/challenge", payload: { address, action: "SIGN_IN" } })).statusCode);
+    expect(codes.filter((c) => c === 200)).toHaveLength(20);
+    expect(codes.at(-1)).toBe(429);
+  });
+
+  it("validates input and never echoes it back", async () => {
+    const response = await app.inject({ method: "POST", url: "/v1/auth/challenge", payload: { address: "<script>alert(1)</script>", action: "SIGN_IN" } });
+    expect(response.statusCode).toBe(400);
+    expect(response.body).not.toContain("<script>");
+  });
+});
+
+describe("campaign registration and creator controls", () => {
+  it("registers only for the on-chain creator, with a proof bound to the mint", async () => {
+    // A wallet that can sign but is not the creator of record.
+    const impostor = await registerCampaign(Keypair.generate());
+    expect(impostor.statusCode).toBe(403);
+    expect(impostor.json().error.code).toBe("CREATOR_NOT_VERIFIED");
+
+    // A creator proof for a different mint cannot be used for this one.
+    const wrongMint = await proofFor(creator, "REGISTER_CAMPAIGN", Keypair.generate().publicKey.toBase58());
+    const bound = await app.inject({ method: "POST", url: "/v1/campaigns", payload: { mint: MINT, settings: DEFAULT_CAMPAIGN_SETTINGS, acceptedRiskDisclosureVersion: RISK_DISCLOSURE_VERSION, proof: wrongMint } });
+    expect(bound.json().error.code).toBe("CHALLENGE_RESOURCE_MISMATCH");
+
+    // A plain sign-in proof is not a registration proof.
+    const signInProof = await proofFor(creator, "SIGN_IN");
+    const wrongAction = await app.inject({ method: "POST", url: "/v1/campaigns", payload: { mint: MINT, settings: DEFAULT_CAMPAIGN_SETTINGS, acceptedRiskDisclosureVersion: RISK_DISCLOSURE_VERSION, proof: signInProof } });
+    expect(wrongAction.json().error.code).toBe("CHALLENGE_ACTION_MISMATCH");
+
+    const ok = await registerCampaign();
+    expect(ok.statusCode).toBe(201);
+    const { campaignId, vaultAddress } = ok.json() as { campaignId: string; vaultAddress: string };
+    expect(new PublicKey(vaultAddress).toBase58()).toBe(vaultAddress);
+    expect((await registerCampaign()).statusCode).toBe(409);
+
+    const detail = (await app.inject({ method: "GET", url: `/v1/tokens/${MINT}` })).json();
+    expect(detail).toMatchObject({ campaignId, state: "AWAITING_FUNDS", vault: { address: vaultAddress, custody: "CUSTODIAL_ISOLATED_SIGNER" }, feeRouting: { status: "NOT_CONFIGURED" } });
+    expect(detail.vault.custodyExplanation).toContain("Custodial");
+    expect(hub.log.map((e) => e.type)).toContain("campaign.registered");
+  });
+
+  it("requires acceptance of the current risk disclosure", async () => {
+    const proof = await proofFor(creator, "REGISTER_CAMPAIGN", MINT);
+    const response = await app.inject({ method: "POST", url: "/v1/campaigns", payload: { mint: MINT, settings: DEFAULT_CAMPAIGN_SETTINGS, acceptedRiskDisclosureVersion: "1999-01-01", proof } });
+    expect(response.statusCode).toBe(409);
+  });
+
+  it("previews a token with blocking reasons instead of accepting it silently", async () => {
+    const preview = (await app.inject({ method: "GET", url: `/v1/campaigns/preview/${Keypair.generate().publicKey.toBase58()}` })).json();
+    expect(preview.registrable).toBe(false);
+    expect(preview.blocking[0]).toContain("No account exists");
+  });
+
+  it("protects creator endpoints: session, CSRF header, ownership — and audits changes", async () => {
+    const { campaignId } = (await registerCampaign()).json() as { campaignId: string };
+    const url = `/v1/campaigns/${campaignId}`;
+    expect((await app.inject({ method: "POST", url: `${url}/pause` })).statusCode).toBe(401);
+
+    const mine = await signIn(creator);
+    const noCsrf = await app.inject({ method: "POST", url: `${url}/pause`, headers: { cookie: mine.cookie! } });
+    expect(noCsrf.json().error.code).toBe("CSRF");
+
+    const stranger = await signIn(Keypair.generate());
+    expect((await app.inject({ method: "POST", url: `${url}/pause`, headers: stranger })).statusCode).toBe(403);
+    expect((await app.inject({ method: "GET", url, headers: stranger })).statusCode).toBe(403);
+
+    expect((await app.inject({ method: "POST", url: `${url}/pause`, headers: mine })).json()).toEqual({ state: "PAUSED", pauseRequested: true });
+    expect((await app.inject({ method: "POST", url: `${url}/resume`, headers: mine })).json()).toEqual({ state: "AWAITING_FUNDS", pauseRequested: false });
+    expect(queue.rounds).toEqual([{ campaignId, trigger: "MANUAL" }]);
+
+    const patch = await app.inject({ method: "PATCH", url: `${url}/settings`, headers: mine, payload: { ...DEFAULT_CAMPAIGN_SETTINGS, maxRecipientsPerRound: 7 } });
+    expect(patch.statusCode).toBe(200);
+    expect(patch.json()).toMatchObject({ maxRecipientsPerRound: 7, version: 2 });
+    const tooLoose = await app.inject({ method: "PATCH", url: `${url}/settings`, headers: mine, payload: { ...DEFAULT_CAMPAIGN_SETTINGS, slippageBps: 4_000 } });
+    expect(tooLoose.statusCode).toBe(422);
+
+    const view = (await app.inject({ method: "GET", url, headers: mine })).json();
+    expect(view.audit.map((a: { action: string }) => a.action)).toEqual(expect.arrayContaining(["CAMPAIGN_REGISTERED", "CAMPAIGN_PAUSE", "CAMPAIGN_RESUME", "CAMPAIGN_SETTINGS_UPDATED"]));
+  });
+});
+
+describe("closing a campaign", () => {
+  it("queues the return of the vault to the creator, and takes no destination from anyone", async () => {
+    const { campaignId } = (await registerCampaign()).json() as { campaignId: string };
+    const url = `/v1/campaigns/${campaignId}`;
+    const mine = await signIn(creator);
+    const stranger = await signIn(Keypair.generate());
+
+    // Nothing is returned while the campaign is open.
+    expect((await app.inject({ method: "POST", url: `${url}/refund`, headers: mine })).statusCode).toBe(409);
+    expect((await app.inject({ method: "POST", url: `${url}/close`, headers: stranger })).statusCode).toBe(403);
+    expect(queue.refunds).toEqual([]);
+
+    expect((await app.inject({ method: "POST", url: `${url}/close`, headers: mine })).json()).toMatchObject({ state: "CLOSED" });
+    expect(queue.refunds).toEqual([{ campaignId, trigger: "CLOSE" }]);
+
+    expect((await app.inject({ method: "POST", url: `${url}/refund`, headers: stranger })).statusCode).toBe(403);
+    const thief = Keypair.generate().publicKey.toBase58();
+    const manual = await app.inject({ method: "POST", url: `${url}/refund`, headers: mine, payload: { destination: thief, creatorWallet: thief } });
+    expect(manual.statusCode).toBe(202);
+    expect(manual.json()).toEqual({ status: "QUEUED", destination: creator.publicKey.toBase58() });
+    // The queued job carries a campaign id and nothing else: there is no field a destination could travel in.
+    expect(queue.refunds.at(-1)).toEqual({ campaignId, trigger: "MANUAL" });
+    expect((await app.inject({ method: "GET", url: `${url}/refunds`, headers: mine })).json()).toEqual({ destination: creator.publicKey.toBase58(), items: [] });
+    // Closed is final.
+    expect((await app.inject({ method: "POST", url: `${url}/resume`, headers: mine })).statusCode).toBe(409);
+  });
+});
+
+describe("recipient enrollment", () => {
+  it("enrolls and opts out with wallet-signed consent", async () => {
+    const wallet = Keypair.generate();
+    const address = wallet.publicKey.toBase58();
+    const enroll = await app.inject({ method: "POST", url: "/v1/recipients/enroll", payload: { proof: await proofFor(wallet, "ENROLL_RECIPIENT") } });
+    expect(enroll.statusCode).toBe(201);
+    const consent = await database.db.walletConsent.findFirstOrThrow({ where: { walletAddress: address } });
+    expect(consent.signedMessage).toContain("I agree to receive token distributions");
+    expect((await app.inject({ method: "GET", url: `/v1/recipients/eligibility?address=${address}` })).json()).toMatchObject({ enrolled: true });
+
+    // An enrollment proof cannot be used to opt someone out, and vice versa.
+    const crossed = await app.inject({ method: "POST", url: "/v1/recipients/opt-out", payload: { proof: await proofFor(wallet, "ENROLL_RECIPIENT") } });
+    expect(crossed.statusCode).toBe(401);
+
+    const out = await app.inject({ method: "POST", url: "/v1/recipients/opt-out", payload: { proof: await proofFor(wallet, "OPT_OUT_RECIPIENT") } });
+    expect(out.json()).toEqual({ enrolled: false, revokedConsents: 1 });
+    expect((await app.inject({ method: "GET", url: `/v1/wallets/${address}` })).json()).toMatchObject({ enrolled: false, distributions: [] });
+  });
+
+  it("cannot enroll someone else's wallet", async () => {
+    const victim = Keypair.generate();
+    const attacker = Keypair.generate();
+    const proof = await proofFor(attacker, "ENROLL_RECIPIENT");
+    const response = await app.inject({ method: "POST", url: "/v1/recipients/enroll", payload: { proof: { ...proof, address: victim.publicKey.toBase58() } } });
+    expect(response.statusCode).toBe(401);
+    expect(await database.db.walletConsent.count()).toBe(0);
+  });
+});
+
+describe("webhook ingestion", () => {
+  const signature = bs58.encode(Buffer.alloc(64, 3));
+
+  it("rejects deliveries without the configured Authorization header", async () => {
+    expect((await app.inject({ method: "POST", url: "/v1/webhooks/helius", payload: [{ signature }] })).statusCode).toBe(401);
+    expect((await app.inject({ method: "POST", url: "/v1/webhooks/helius", headers: { authorization: "Bearer guess" }, payload: [{ signature }] })).statusCode).toBe(401);
+    expect(queue.signatures).toHaveLength(0);
+  });
+
+  it("queues each valid signature once and ignores everything else in the payload", async () => {
+    const payload = [{ signature, nativeTransfers: [{ amount: 9e18, toUserAccount: "attacker-controlled" }] }, { signature }, { signature: "not base58 !!" }, null, { transaction: { signatures: [bs58.encode(Buffer.alloc(64, 4))] } }];
+    const response = await app.inject({ method: "POST", url: "/v1/webhooks/helius", headers: { authorization: WEBHOOK_SECRET }, payload });
+    expect(response.json()).toEqual({ accepted: 2 });
+    expect(queue.signatures.map((s) => s.hint)).toEqual(["HELIUS_WEBHOOK", "HELIUS_WEBHOOK"]);
+    // Nothing is written from the webhook body: amounts only ever come from RPC.
+    expect(await database.db.feeDeposit.count()).toBe(0);
+  });
+});
+
+describe("operator console", () => {
+  it("denies wallets without a role and enforces role levels on emergency switches", async () => {
+    const nobody = Keypair.generate();
+    const denied = await app.inject({ method: "POST", url: "/v1/auth/verify", payload: await proofFor(nobody, "ADMIN_SIGN_IN") });
+    expect(denied.statusCode).toBe(403);
+
+    // An app session is not an admin session.
+    const appSession = await signIn(operator);
+    expect((await app.inject({ method: "GET", url: "/v1/admin/overview", headers: appSession })).statusCode).toBe(401);
+
+    const op = await signIn(operator, "ADMIN_SIGN_IN");
+    expect((await app.inject({ method: "GET", url: "/v1/admin/overview", headers: op })).statusCode).toBe(200);
+    const pause = await app.inject({ method: "POST", url: "/v1/admin/switches", headers: op, payload: { key: "globalPause", value: true, reason: "incident drill" } });
+    expect(pause.json()).toMatchObject({ globalPause: true });
+    const mainnet = await app.inject({ method: "POST", url: "/v1/admin/switches", headers: op, payload: { key: "mainnetAuthorized", value: true, reason: "go live" } });
+    expect(mainnet.statusCode).toBe(403);
+
+    const own = await signIn(owner, "ADMIN_SIGN_IN");
+    const authorized = await app.inject({ method: "POST", url: "/v1/admin/switches", headers: own, payload: { key: "mainnetAuthorized", value: true, reason: "pilot approved" } });
+    expect(authorized.json()).toMatchObject({ mainnetAuthorizedBy: owner.publicKey.toBase58() });
+    expect((await database.db.auditLog.findMany({ where: { action: { startsWith: "SWITCH_" } } })).length).toBe(2);
+  });
+
+  it("has no route that sends funds to a chosen address or changes a vault", async () => {
+    const routes = app.printRoutes({ commonPrefix: false });
+    expect(routes).not.toMatch(/withdraw|transfer|sweep|vault/i);
+  });
+
+  it("lets only the owner wind a campaign down, which refunds the campaign's own creator", async () => {
+    const { campaignId } = (await registerCampaign()).json() as { campaignId: string };
+    const op = await signIn(operator, "ADMIN_SIGN_IN");
+    expect((await app.inject({ method: "POST", url: `/v1/admin/campaigns/${campaignId}/close`, headers: op })).statusCode).toBe(403);
+    expect(queue.refunds).toEqual([]);
+    const own = await signIn(owner, "ADMIN_SIGN_IN");
+    const closed = await app.inject({ method: "POST", url: `/v1/admin/campaigns/${campaignId}/close`, headers: own, payload: { destination: owner.publicKey.toBase58() } });
+    expect(closed.json()).toMatchObject({ state: "CLOSED" });
+    expect(queue.refunds).toEqual([{ campaignId, trigger: "CLOSE" }]);
+    const audit = await database.db.auditLog.findFirstOrThrow({ where: { action: "CAMPAIGN_CLOSE", targetId: campaignId } });
+    expect(audit).toMatchObject({ actorWallet: owner.publicKey.toBase58(), actorRole: "OWNER" });
+  });
+});
+
+describe("public data after a real round", () => {
+  it("serves stats, rounds, recipients, leaderboard, network and activity from recorded data", async () => {
+    const { campaignId, vaultAddress } = (await registerCampaign()).json() as { campaignId: string; vaultAddress: string };
+    const wallets = Array.from({ length: 5 }, () => Keypair.generate());
+    for (const wallet of wallets) await app.inject({ method: "POST", url: "/v1/recipients/enroll", payload: { proof: await proofFor(wallet, "ENROLL_RECIPIENT") } });
+
+    const funder = Keypair.generate();
+    reader.svm.airdrop(funder.publicKey, 3n * SOL);
+    const deposit = await sendTestTransaction(reader, funder, [SystemProgram.transfer({ fromPubkey: funder.publicKey, toPubkey: new PublicKey(vaultAddress), lamports: SOL })]);
+    await ingestSignature(ctx, deposit);
+    expect(await runCampaignRound(ctx, campaignId, { trigger: "DEPOSIT", jobId: "t1" })).toMatchObject({ outcome: "COMPLETED", recipients: 5 });
+    await computeCampaignAnalytics(ctx, campaignId);
+
+    const stats = (await app.inject({ method: "GET", url: "/v1/stats" })).json();
+    expect(stats).toMatchObject({ uniqueWalletsReached: 5, registeredTokens: 1, completedRounds: 1, totalSolReceivedLamports: SOL.toString(), distributionValueUsdMicros: null });
+    expect(BigInt(stats.totalSolSpentLamports)).toBeGreaterThan(0n);
+
+    const tokens = (await app.inject({ method: "GET", url: "/v1/tokens?search=So11111111111111111111111111111111111111112" })).json();
+    expect(tokens.items).toHaveLength(1);
+    expect(tokens.items[0]).toMatchObject({ walletsReached: 5, marketCapUsd: null });
+
+    const rounds = (await app.inject({ method: "GET", url: `/v1/tokens/${MINT}/rounds` })).json();
+    expect(rounds.items[0]).toMatchObject({ number: 1, status: "COMPLETED", recipients: 5 });
+    expect(rounds.items[0].purchase.solscan).toContain("solscan.io/tx/");
+    expect(rounds.items[0].selection.seed).toMatch(/^[0-9a-f]{64}$/);
+
+    const recipients = (await app.inject({ method: "GET", url: `/v1/tokens/${MINT}/recipients?limit=2` })).json();
+    expect(recipients.items).toHaveLength(2);
+    expect(recipients.nextCursor).toBeTruthy();
+    const page2 = (await app.inject({ method: "GET", url: `/v1/tokens/${MINT}/recipients?limit=10&cursor=${recipients.nextCursor}` })).json();
+    expect(page2.items).toHaveLength(3);
+    expect(new Set([...recipients.items, ...page2.items].map((r: { wallet: string }) => r.wallet)).size).toBe(5);
+
+    const board = (await app.inject({ method: "GET", url: "/v1/leaderboard?window=24h" })).json();
+    expect(board.items[0]).toMatchObject({ rank: 1, walletsReached: 5, completedRounds: 1 });
+    expect(board.note).toContain("Organic purchasers are not identified");
+
+    const network = (await app.inject({ method: "GET", url: "/v1/network?limit=10" })).json();
+    expect(network.edges).toHaveLength(5);
+    expect(network.coverage).toMatchObject({ returned: 5, total: 5, sampled: false });
+
+    const activity = (await app.inject({ method: "GET", url: "/v1/activity" })).json();
+    expect(activity.items.map((i: { type: string }) => i.type)).toEqual(expect.arrayContaining(["deposit.confirmed", "swap.confirmed", "distribution.confirmed", "campaign.registered"]));
+    expect(activity.items.filter((i: { signature: string | null }) => i.signature).every((i: { solscan: string }) => i.solscan.includes("solscan.io/tx/"))).toBe(true);
+
+    const lookup = (await app.inject({ method: "GET", url: `/v1/wallets/${wallets[0]!.publicKey.toBase58()}` })).json();
+    expect(lookup.distributions).toHaveLength(1);
+    expect(lookup.campaigns[0].reasons.map((r: { code: string }) => r.code)).toEqual(expect.arrayContaining(["ALREADY_HOLDS_TOKEN", "ALREADY_RECEIVED"]));
+
+    const analytics = (await app.inject({ method: "GET", url: `/v1/tokens/${MINT}/analytics` })).json();
+    expect(analytics.series.recipientGrowth).toEqual([expect.objectContaining({ round: 1, recipients: 5, cumulative: 5 })]);
+    expect(analytics.unavailable).toEqual(["tokenPrice", "tradingVolume"]);
+
+    const session = await signIn(creator);
+    const csv = await app.inject({ method: "GET", url: `/v1/campaigns/${campaignId}/ledger?format=csv`, headers: session });
+    expect(csv.headers["content-type"]).toContain("text/csv");
+    expect(csv.body.split("\n")[0]).toBe("createdAt,type,asset,amount_base_units,signature,memo");
+    expect(csv.body).toContain("DEPOSIT,SOL,1000000000");
+  });
+});
+
+describe("live events (SSE)", () => {
+  it("streams events with ids and replays missed ones on reconnect", async () => {
+    const address = await app.listen({ port: 0, host: "127.0.0.1" });
+    await hub.publish({ type: "system.status", data: { n: 1 } });
+    await hub.publish({ type: "system.status", data: { n: 2 } });
+
+    const controller = new AbortController();
+    const response = await fetch(`${address}/v1/events`, { headers: { "last-event-id": "1" }, signal: controller.signal });
+    expect(response.headers.get("content-type")).toContain("text/event-stream");
+    const stream = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    const readUntil = async (needle: string) => {
+      while (!text.includes(needle)) {
+        const { value, done } = await stream.read();
+        if (done) break;
+        text += decoder.decode(value);
+      }
+    };
+    await readUntil('"n":2');
+    expect(text).toContain("retry: 3000");
+    expect(text).toContain("id: 2\nevent: system.status");
+    expect(text).not.toContain('"n":1'); // already seen by this client
+
+    await hub.publish({ type: "deposit.confirmed", amount: "5", amountKind: "LAMPORTS" });
+    await readUntil("deposit.confirmed");
+    expect(text).toContain("id: 3\nevent: deposit.confirmed");
+    controller.abort();
+  });
+});
+
+describe("upload protection", () => {
+  it("identifies images by content and rejects SVG, HTML and disguised files", () => {
+    expect(sniffImage(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]))).toBe("image/png");
+    expect(sniffImage(Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(12)]))).toBe("image/jpeg");
+    expect(sniffImage(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'))).toBeNull();
+    expect(sniffImage(Buffer.from("<!doctype html><html></html>"))).toBeNull();
+    expect(sniffImage(Buffer.from("MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00"))).toBeNull();
+  });
+});
+
+describe("IPFS metadata storage (Pinata request and response shape from their API reference; no live call)", () => {
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32, 1)]);
+  const CID_IMAGE = "bafkreih5aznjvttude6c3wbvqeebb6rlx5wkbzyppv7garjiubll2ceym4";
+  const CID_JSON = "bafkreidvbhs33ighmljlvr7zbv2ywwzcmp5adtf4kqvlly67cy56bdtmve";
+
+  it("pins the image, then a document that points at it, and returns gateway links", async () => {
+    const seen: Array<{ url: string; auth: string | null; network: unknown; file: Blob }> = [];
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      const form = init!.body as FormData;
+      seen.push({ url: String(url), auth: new Headers(init!.headers).get("authorization"), network: form.get("network"), file: form.get("file") as Blob });
+      return new Response(JSON.stringify({ data: { id: "x", cid: seen.length === 1 ? CID_IMAGE : CID_JSON } }), { status: 200 });
+    }) as typeof fetch;
+    const storage = new PinataMetadataStorage({ jwt: "jwt-token", gatewayUrl: "https://ipfs.io/ipfs/", fetchImpl });
+    const stored = await storage.put({ image: png, contentType: "image/png", document: { name: "Test", symbol: "TST" } });
+
+    expect(stored).toEqual({ uri: `https://ipfs.io/ipfs/${CID_JSON}`, imageUri: `https://ipfs.io/ipfs/${CID_IMAGE}` });
+    expect(seen.map((s) => s.url)).toEqual(["https://uploads.pinata.cloud/v3/files", "https://uploads.pinata.cloud/v3/files"]);
+    expect(seen.every((s) => s.auth === "Bearer jwt-token" && s.network === "public")).toBe(true);
+    expect(seen[0]!.file.type).toBe("image/png");
+    expect(JSON.parse(await seen[1]!.file.text())).toEqual({ name: "Test", symbol: "TST", image: `https://ipfs.io/ipfs/${CID_IMAGE}` });
+  });
+
+  it("fails loudly on a refused upload or a response without a usable content identifier", async () => {
+    const answering = (status: number, body: unknown) => new PinataMetadataStorage({ jwt: "j", gatewayUrl: "https://ipfs.io/ipfs", fetchImpl: (async () => new Response(JSON.stringify(body), { status })) as typeof fetch });
+    const input = { image: png, contentType: "image/png", document: {} };
+    await expect(answering(401, {}).put(input)).rejects.toThrow(/HTTP 401/);
+    await expect(answering(200, { data: {} }).put(input)).rejects.toThrow(/no content identifier/);
+    await expect(answering(200, { data: { cid: "../../evil?x=<script>" } }).put(input)).rejects.toThrow(/no content identifier/);
+  });
+});

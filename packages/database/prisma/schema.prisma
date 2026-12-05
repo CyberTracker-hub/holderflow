@@ -1,0 +1,548 @@
+// HOLDERFLOW data model.
+// Conventions:
+//   * Lamports are BIGINT. Token base units are DECIMAL(40,0) because u64 exceeds BIGINT.
+//   * Financial history (LedgerEntry, CampaignStateTransition, AuditLog) is append-only;
+//     a database trigger rejects UPDATE/DELETE on LedgerEntry (see migrations).
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum CampaignState {
+  DRAFT
+  VERIFYING
+  AWAITING_FUNDS
+  READY
+  QUOTING
+  PURCHASING
+  PURCHASE_CONFIRMED
+  SELECTING_RECIPIENTS
+  DISTRIBUTING
+  RECONCILING
+  COMPLETED
+  PAUSED
+  FAILED
+  CLOSED
+}
+
+enum DepositSource {
+  VERIFIED_CREATOR_FEE
+  DIRECT_DEPOSIT
+  UNCLASSIFIED
+}
+
+enum CommitmentLevel {
+  CONFIRMED
+  FINALIZED
+}
+
+enum RoundStatus {
+  PLANNED
+  PURCHASING
+  PURCHASED
+  SELECTING
+  DISTRIBUTING
+  RECONCILING
+  COMPLETED
+  DEFERRED
+  FAILED
+}
+
+enum RecipientStatus {
+  SELECTED
+  SUBMITTED
+  CONFIRMED
+  FAILED
+}
+
+enum TxKind {
+  SWAP
+  DISTRIBUTION_BATCH
+  /// Remaining vault funds returned to the campaign creator after the campaign was closed.
+  REFUND
+}
+
+enum TxStatus {
+  BUILT
+  SUBMITTED
+  CONFIRMED
+  FINALIZED
+  FAILED
+  EXPIRED
+  AMBIGUOUS
+}
+
+enum SwapStatus {
+  QUOTED
+  REJECTED
+  SUBMITTED
+  CONFIRMED
+  FAILED
+  AMBIGUOUS
+}
+
+enum LedgerType {
+  DEPOSIT
+  SWAP_SOL_OUT
+  SWAP_TOKEN_IN
+  NETWORK_FEE
+  ACCOUNT_RENT
+  DISTRIBUTION_TOKEN_OUT
+  PROTOCOL_FEE
+  WITHDRAWAL
+  ADJUSTMENT
+}
+
+enum LedgerAsset {
+  SOL
+  TOKEN
+}
+
+enum ConsentStatus {
+  ACTIVE
+  REVOKED
+}
+
+enum VaultCustody {
+  CUSTODIAL_ISOLATED_SIGNER
+  PROGRAM_CONTROLLED
+}
+
+enum AdminRoleKind {
+  OWNER
+  OPERATOR
+  VIEWER
+}
+
+enum JobStatus {
+  PENDING
+  ACTIVE
+  COMPLETED
+  FAILED
+  DEAD
+}
+
+model User {
+  id            String         @id @default(cuid())
+  plan          String         @default("FREE")
+  email         String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  wallets       Wallet[]
+  notifications Notification[]
+}
+
+model Wallet {
+  address         String           @id
+  userId          String?
+  user            User?            @relation(fields: [userId], references: [id], onDelete: SetNull)
+  firstSeenAt     DateTime?
+  lastActiveAt    DateTime?
+  observedTxCount Int              @default(0)
+  isPlainWallet   Boolean?
+  accountCheckedAt DateTime?
+  denylisted      Boolean          @default(false)
+  denylistReason  String?
+  underReview     Boolean          @default(false)
+  reviewNote      String?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  consents        WalletConsent[]
+  activity        WalletActivity[]
+
+  @@index([userId])
+}
+
+model WalletConsent {
+  id              String        @id @default(cuid())
+  walletAddress   String
+  wallet          Wallet        @relation(fields: [walletAddress], references: [address], onDelete: Cascade)
+  status          ConsentStatus @default(ACTIVE)
+  scope           String        @default("ALL_CAMPAIGNS")
+  signedMessage   String
+  signature       String
+  grantedAt       DateTime      @default(now())
+  expiresAt       DateTime
+  revokedAt       DateTime?
+  revokeMessage   String?
+  revokeSignature String?
+
+  @@index([walletAddress, status])
+  @@index([status, expiresAt])
+}
+
+model WalletActivity {
+  id            String   @id @default(cuid())
+  walletAddress String
+  wallet        Wallet   @relation(fields: [walletAddress], references: [address], onDelete: Cascade)
+  signature     String
+  slot          BigInt
+  blockTime     DateTime
+  kind          String
+  source        String
+  createdAt     DateTime @default(now())
+
+  @@unique([walletAddress, signature])
+  @@index([walletAddress, blockTime])
+}
+
+model Token {
+  mint            String    @id
+  name            String?
+  symbol          String?
+  decimals        Int
+  tokenProgram    String
+  supply          Decimal   @db.Decimal(40, 0)
+  logoUri         String?
+  metadataUri     String?
+  mintAuthority   String?
+  freezeAuthority String?
+  extensions      Json      @default("[]")
+  venue           String
+  warnings        Json      @default("[]")
+  validatedAt     DateTime
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  campaign        Campaign?
+}
+
+model Campaign {
+  id                    String                    @id @default(cuid())
+  mint                  String                    @unique
+  token                 Token                     @relation(fields: [mint], references: [mint], onDelete: Restrict)
+  creatorWallet         String
+  state                 CampaignState             @default(DRAFT)
+  pauseRequested        Boolean                   @default(false)
+  pausedBy              String?
+  creatorEvidence       Json
+  riskDisclosureVersion String
+  roundCount            Int                       @default(0)
+  lastRoundAt           DateTime?
+  nextEligibleAt        DateTime?
+  lastEvaluatedAt       DateTime?
+  lastDeferReason       String?
+  lockToken             String?
+  lockedUntil           DateTime?
+  createdAt             DateTime                  @default(now())
+  updatedAt             DateTime                  @updatedAt
+  closedAt              DateTime?
+  settings              CampaignSettings?
+  vault                 CampaignVault?
+  deposits              FeeDeposit[]
+  rounds                DistributionRound[]
+  recipients            DistributionRecipient[]
+  swaps                 SwapExecution[]
+  transactions          BlockchainTransaction[]
+  ledger                LedgerEntry[]
+  transitions           CampaignStateTransition[]
+  analytics             AnalyticsSnapshot[]
+
+  @@index([state])
+  @@index([creatorWallet])
+  @@index([createdAt])
+}
+
+model CampaignSettings {
+  campaignId                   String    @id
+  campaign                     Campaign  @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  feeAllocationBps             Int
+  minRoundLamports             BigInt
+  minValuePerRecipientLamports BigInt
+  maxRecipientsPerRound        Int
+  maxRoundLamports             BigInt
+  /// Rolling 24-hour limit; NULL = no daily limit.
+  maxDailyLamports             BigInt?
+  maxPriceImpactBps            Int
+  slippageBps                  Int
+  maxCostToValueBps            Int
+  intervalSeconds              Int
+  minTransactionCount          Int
+  minWalletAgeDays             Int
+  activeWithinDays             Int
+  startAt                      DateTime?
+  stopAt                       DateTime?
+  stopAfterTotalLamports       BigInt?
+  version                      Int       @default(1)
+  updatedAt                    DateTime  @updatedAt
+}
+
+model CampaignVault {
+  campaignId               String       @id
+  campaign                 Campaign     @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  address                  String       @unique
+  custody                  VaultCustody
+  signerKeyId              String       @unique
+  lastSeenSignature        String?
+  confirmedBalanceLamports BigInt       @default(0)
+  balanceObservedAt        DateTime?
+  balanceObservedSlot      BigInt?
+  createdAt                DateTime     @default(now())
+  updatedAt                DateTime     @updatedAt
+}
+
+model FeeDeposit {
+  id             String          @id @default(cuid())
+  campaignId     String
+  campaign       Campaign        @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  signature      String
+  source         DepositSource
+  sourceWallet   String?
+  amountLamports BigInt
+  slot           BigInt
+  blockTime      DateTime?
+  commitment     CommitmentLevel
+  processedAt    DateTime        @default(now())
+
+  @@unique([campaignId, signature])
+  @@index([campaignId, processedAt])
+}
+
+model DistributionRound {
+  id                 String                  @id @default(cuid())
+  campaignId         String
+  campaign           Campaign                @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  number             Int
+  status             RoundStatus             @default(PLANNED)
+  trigger            String
+  availableLamports  BigInt
+  budgetLamports     BigInt
+  purchaseLamports   BigInt                  @default(0)
+  solSpentLamports   BigInt                  @default(0)
+  feesLamports       BigInt                  @default(0)
+  rentLamports       BigInt                  @default(0)
+  tokensPurchased    Decimal?                @db.Decimal(40, 0)
+  tokensDistributed  Decimal                 @default(0) @db.Decimal(40, 0)
+  eligibleCount      Int                     @default(0)
+  plannedRecipients  Int                     @default(0)
+  confirmedRecipients Int                    @default(0)
+  amountPerRecipient Decimal?                @db.Decimal(40, 0)
+  selectionAlgorithm String?
+  selectionSeed      String?
+  eligibleSetHash    String?
+  eligibleSnapshot   Json?
+  deferReason        String?
+  error              String?
+  startedAt          DateTime                @default(now())
+  completedAt        DateTime?
+  recipients         DistributionRecipient[]
+  swap               SwapExecution?
+  transactions       BlockchainTransaction[]
+  ledger             LedgerEntry[]
+
+  @@unique([campaignId, number])
+  @@index([campaignId, startedAt])
+  @@index([status])
+}
+
+model DistributionRecipient {
+  id          String             @id @default(cuid())
+  campaignId  String
+  campaign    Campaign           @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  roundId     String
+  round       DistributionRound  @relation(fields: [roundId], references: [id], onDelete: Restrict)
+  wallet      String
+  amount      Decimal            @db.Decimal(40, 0)
+  status      RecipientStatus    @default(SELECTED)
+  batchIndex  Int?
+  signature   String?
+  confirmedAt DateTime?
+  failure     String?
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  // Critical invariant: a wallet receives at most one distribution per campaign.
+  @@unique([campaignId, wallet])
+  @@index([roundId, status])
+  @@index([wallet])
+  @@index([campaignId, confirmedAt])
+}
+
+model SwapExecution {
+  id              String            @id @default(cuid())
+  campaignId      String
+  campaign        Campaign          @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  roundId         String            @unique
+  round           DistributionRound @relation(fields: [roundId], references: [id], onDelete: Restrict)
+  adapter         String
+  inputLamports   BigInt
+  expectedOut     Decimal           @db.Decimal(40, 0)
+  minOut          Decimal           @db.Decimal(40, 0)
+  actualOut       Decimal?          @db.Decimal(40, 0)
+  priceImpactBps  Int?
+  slippageBps     Int
+  quoteFetchedAt  DateTime
+  routeSummary    Json
+  status          SwapStatus
+  rejection       String?
+  signature       String?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  @@index([campaignId, createdAt])
+}
+
+model BlockchainTransaction {
+  id                   String             @id @default(cuid())
+  signature            String             @unique
+  campaignId           String?
+  campaign             Campaign?          @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  roundId              String?
+  round                DistributionRound? @relation(fields: [roundId], references: [id], onDelete: Restrict)
+  kind                 TxKind
+  status               TxStatus
+  batchIndex           Int?
+  slot                 BigInt?
+  blockTime            DateTime?
+  feeLamports          BigInt?
+  lastValidBlockHeight BigInt?
+  error                String?
+  submittedAt          DateTime?
+  confirmedAt          DateTime?
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+
+  @@index([campaignId, createdAt])
+  @@index([roundId])
+  @@index([status])
+}
+
+model TokenBalanceSnapshot {
+  id         String   @id @default(cuid())
+  mint       String
+  wallet     String
+  balance    Decimal  @db.Decimal(40, 0)
+  slot       BigInt?
+  observedAt DateTime @default(now())
+
+  @@index([mint, wallet, observedAt])
+  @@index([mint, observedAt])
+}
+
+model PriceSnapshot {
+  id         String   @id @default(cuid())
+  asset      String
+  quote      String
+  price      Decimal  @db.Decimal(40, 18)
+  source     String
+  observedAt DateTime
+
+  @@index([asset, quote, observedAt])
+}
+
+model AnalyticsSnapshot {
+  id         String   @id @default(cuid())
+  campaignId String
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  data       Json
+  computedAt DateTime @default(now())
+
+  @@index([campaignId, computedAt])
+}
+
+model LedgerEntry {
+  id             String             @id @default(cuid())
+  campaignId     String
+  campaign       Campaign           @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  roundId        String?
+  round          DistributionRound? @relation(fields: [roundId], references: [id], onDelete: Restrict)
+  type           LedgerType
+  asset          LedgerAsset
+  /// Signed: positive = into the vault, negative = out of the vault.
+  amount         Decimal            @db.Decimal(40, 0)
+  signature      String?
+  /// Deterministic key (e.g. "deposit:<sig>") making every write idempotent.
+  idempotencyKey String             @unique
+  memo           String?
+  createdAt      DateTime           @default(now())
+
+  @@index([campaignId, createdAt])
+  @@index([campaignId, asset])
+}
+
+model CampaignStateTransition {
+  id         String        @id @default(cuid())
+  campaignId String
+  campaign   Campaign      @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  fromState  CampaignState
+  toState    CampaignState
+  trigger    String
+  jobId      String?
+  roundId    String?
+  error      String?
+  createdAt  DateTime      @default(now())
+
+  @@index([campaignId, createdAt])
+}
+
+model WorkerJob {
+  id         String    @id @default(cuid())
+  queue      String
+  jobId      String
+  name       String
+  campaignId String?
+  status     JobStatus @default(PENDING)
+  attempts   Int       @default(0)
+  error      String?
+  payload    Json
+  createdAt  DateTime  @default(now())
+  startedAt  DateTime?
+  finishedAt DateTime?
+
+  @@unique([queue, jobId])
+  @@index([status, createdAt])
+  @@index([campaignId])
+}
+
+model Notification {
+  id         String    @id @default(cuid())
+  userId     String?
+  user       User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  wallet     String?
+  campaignId String?
+  type       String
+  title      String
+  body       String
+  readAt     DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([wallet, createdAt])
+  @@index([userId, createdAt])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorWallet String?
+  actorRole  String?
+  action     String
+  targetType String
+  targetId   String?
+  before     Json?
+  after      Json?
+  ip         String?
+  createdAt  DateTime @default(now())
+
+  @@index([targetType, targetId, createdAt])
+  @@index([actorWallet, createdAt])
+  @@index([action, createdAt])
+}
+
+model SystemConfiguration {
+  key       String   @id
+  value     Json
+  updatedBy String?
+  updatedAt DateTime @updatedAt
+}
+
+model AdministrativeRole {
+  id        String        @id @default(cuid())
+  wallet    String        @unique
+  role      AdminRoleKind
+  grantedBy String
+  createdAt DateTime      @default(now())
+  revokedAt DateTime?
+}

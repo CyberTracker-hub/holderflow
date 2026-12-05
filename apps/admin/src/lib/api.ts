@@ -1,0 +1,41 @@
+export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
+export const NETWORK = process.env.NEXT_PUBLIC_SOLANA_NETWORK ?? "devnet";
+export const RPC_URL = process.env.NEXT_PUBLIC_SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
+
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+    public readonly details?: unknown,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+/** JSON fetch against the HOLDERFLOW API. Sends the session cookie and the CSRF header on writes. */
+export async function api<T>(path: string, init: { method?: "GET" | "POST" | "PATCH"; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
+  const method = init.method ?? "GET";
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}${path}`, {
+      method,
+      credentials: "include",
+      signal: init.signal,
+      headers: { ...(init.body !== undefined ? { "content-type": "application/json" } : {}), ...(method !== "GET" ? { "x-hf-csrf": "1" } : {}) },
+      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+    });
+  } catch {
+    throw new ApiError(0, "NETWORK", "The HOLDERFLOW API is unreachable. Check your connection and try again.");
+  }
+  const text = await response.text();
+  const payload = text ? (JSON.parse(text) as { error?: { code: string; message: string; details?: unknown } }) : {};
+  if (!response.ok) {
+    throw new ApiError(response.status, payload.error?.code ?? "UNKNOWN", payload.error?.message ?? `Request failed (${response.status}).`, payload.error?.details);
+  }
+  return payload as T;
+}
+
+export const solscanTx = (signature: string) => `https://solscan.io/tx/${signature}${NETWORK === "mainnet-beta" ? "" : `?cluster=${NETWORK === "localnet" ? "custom" : NETWORK}`}`;
+export const solscanAccount = (address: string) => `https://solscan.io/account/${address}${NETWORK === "mainnet-beta" ? "" : `?cluster=${NETWORK === "localnet" ? "custom" : NETWORK}`}`;

@@ -1,0 +1,68 @@
+import type { ChainReader, PumpState, SwapAdapter, VaultSigner } from "@holderflow/blockchain";
+import type { ExecutionBlock } from "@holderflow/config";
+import type { Db } from "@holderflow/database";
+import type { RealtimeEvent } from "@holderflow/types";
+
+export type PublishableEvent = Omit<RealtimeEvent, "seq" | "at">;
+
+export interface EventPublisher {
+  publish(event: PublishableEvent): Promise<void>;
+}
+
+/** Collects events in memory. Used by tests and by processes that have no Redis. */
+export class MemoryEventPublisher implements EventPublisher {
+  readonly events: PublishableEvent[] = [];
+  async publish(event: PublishableEvent): Promise<void> {
+    this.events.push(event);
+  }
+}
+
+export interface Logger {
+  info(obj: Record<string, unknown>, msg: string): void;
+  warn(obj: Record<string, unknown>, msg: string): void;
+  error(obj: Record<string, unknown>, msg: string): void;
+}
+
+export const silentLogger: Logger = { info: () => {}, warn: () => {}, error: () => {} };
+
+export interface EngineLimits {
+  operationalReserveLamports: bigint;
+  globalMaxRoundLamports: bigint;
+  /** null = no deployment-wide daily ceiling. */
+  globalMaxDailyLamports: bigint | null;
+  /** Operator ceilings; campaign settings can be stricter but never looser. */
+  maxSlippageBps: bigint;
+  maxPriceImpactBps: bigint;
+  maxPriorityFeeMicroLamports: bigint;
+  priorityFeeMicroLamports: bigint;
+  maxComputeUnits: number;
+  maxQuoteAgeMs: number;
+  /** Hard cap on candidates examined per round, to bound RPC usage. */
+  maxCandidatesPerRound: number;
+}
+
+export interface EngineContext {
+  db: Db;
+  reader: ChainReader;
+  signer: VaultSigner;
+  /** Liquidity adapters in order of preference; the first that supports the token is used. */
+  adapters: SwapAdapter[];
+  events: EventPublisher;
+  limits: EngineLimits;
+  network: string;
+  /** Returns the reasons spending is currently blocked; an empty list means execution is allowed. */
+  executionBlocks: () => Promise<ExecutionBlock[]>;
+  readPumpState: (mint: string) => Promise<PumpState>;
+  now: () => Date;
+  sleep?: (ms: number) => Promise<void>;
+  logger: Logger;
+  /** Test hook, called at named points so tests can simulate a process crash. */
+  checkpoint?: (name: string) => void | Promise<void>;
+}
+
+export const DEFAULT_LIMITS: Omit<EngineLimits, "operationalReserveLamports" | "globalMaxRoundLamports" | "globalMaxDailyLamports" | "maxSlippageBps" | "maxPriceImpactBps" | "maxPriorityFeeMicroLamports"> = {
+  priorityFeeMicroLamports: 10_000n,
+  maxComputeUnits: 1_400_000,
+  maxQuoteAgeMs: 15_000,
+  maxCandidatesPerRound: 20_000,
+};

@@ -1,0 +1,156 @@
+# APP SERVER: website, API, worker, indexer, database, queue and TLS proxy.
+# The signing service is NOT here — it runs on its own server (compose.signer.yml).
+#
+#   ./scripts/app-up.sh        (wraps: docker compose --env-file .env.production -f this-file up -d --build)
+#
+# Only Caddy publishes ports (80, 443). Everything else is reachable only inside this file's network.
+name: holderflow
+
+# api, worker and indexer all run the same image. Only `migrate` builds it (it runs first);
+# the others reuse the result, so the image is built once, not four times.
+x-services-image: &services-image
+  image: holderflow-services
+  pull_policy: never
+
+x-next-args: &next-args
+  NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:?}
+  NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?}
+  NEXT_PUBLIC_SOLANA_NETWORK: ${NEXT_PUBLIC_SOLANA_NETWORK:?}
+  NEXT_PUBLIC_SOLANA_RPC_URL: ${NEXT_PUBLIC_SOLANA_RPC_URL:?}
+
+x-service: &service
+  <<: *services-image
+  env_file: ../../.env.production
+  environment: &service-env
+    NODE_ENV: production
+    DATABASE_URL: postgresql://holderflow:${POSTGRES_PASSWORD:?}@postgres:5432/holderflow
+    REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379
+  restart: unless-stopped
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+    migrate: { condition: service_completed_successfully }
+  logging: &logging
+    driver: json-file
+    options: { max-size: "20m", max-file: "5" }
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: holderflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: holderflow
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U holderflow -d holderflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    # AOF: queued jobs survive a restart. noeviction: the job queue must never drop keys.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction", "--requirepass", "${REDIS_PASSWORD:?}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?}
+    volumes: ["redisdata:/data"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging: *logging
+
+  migrate:
+    image: holderflow-services
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.service
+    working_dir: /repo/packages/database
+    command: ["/repo/node_modules/.bin/tsx", "src/migrate.ts"]
+    environment:
+      DATABASE_URL: postgresql://holderflow:${POSTGRES_PASSWORD:?}@postgres:5432/holderflow
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+
+  api:
+    <<: *service
+    working_dir: /repo/apps/api
+    healthcheck:
+      # Liveness only: /v1/health answers 503 when e.g. the RPC provider is down, which a restart would not fix.
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/v1/health').then(()=>process.exit(0)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 8s
+      retries: 5
+      start_period: 40s
+
+  worker:
+    <<: *service
+    working_dir: /repo/apps/worker
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4200/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 8s
+      retries: 5
+      start_period: 40s
+
+  indexer:
+    <<: *service
+    working_dir: /repo/apps/indexer
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4300/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 8s
+      retries: 5
+      start_period: 40s
+
+  web:
+    image: holderflow-web
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.next
+      args: { <<: *next-args, APP: web, PORT: "3000" }
+    env_file: ../../.env.production
+    environment: { NODE_ENV: production }
+    restart: unless-stopped
+    depends_on: [api]
+    logging: *logging
+
+  admin:
+    image: holderflow-admin
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.next
+      args: { <<: *next-args, APP: admin, PORT: "3100" }
+    env_file: ../../.env.production
+    environment: { NODE_ENV: production }
+    restart: unless-stopped
+    depends_on: [api]
+    logging: *logging
+
+  caddy:
+    image: caddy:2-alpine
+    ports: ["${HTTP_PORT:-80}:80", "${HTTPS_PORT:-443}:443"]
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?}
+      API_DOMAIN: ${API_DOMAIN:?}
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:?}
+      ACME_EMAIL: ${ACME_EMAIL:-admin@example.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    restart: unless-stopped
+    depends_on: [web, api, admin]
+    logging: *logging
+
+volumes:
+  pgdata:
+  redisdata:
+  caddydata:
+  caddyconfig:

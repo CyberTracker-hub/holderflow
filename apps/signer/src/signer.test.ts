@@ -1,0 +1,169 @@
+import { MEMO_PROGRAM_ID, LiteSvmChainReader, MemorySpendLog, createTestMint } from "@holderflow/blockchain/testing";
+import { buildDistributionTransaction, buildSolRefundTransaction } from "@holderflow/blockchain";
+import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { Keypair, PublicKey } from "@solana/web3.js";
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { buildSignerApp } from "./app";
+import { EncryptedFileKeyStore, FileSpendLog, LocalAesEncryptor } from "./keystore";
+import { readSecret } from "./secrets";
+
+const masterKey = Buffer.alloc(32, 7).toString("base64");
+const TOKEN = "t".repeat(40);
+const auth = { authorization: `Bearer ${TOKEN}` };
+
+function setup() {
+  const dir = mkdtempSync(join(tmpdir(), "hf-signer-"));
+  const reader = new LiteSvmChainReader();
+  const keys = new EncryptedFileKeyStore(join(dir, "keys"), new LocalAesEncryptor(masterKey));
+  const app = buildSignerApp({
+    reader,
+    keys,
+    spendLog: new MemorySpendLog(),
+    limits: { maxLamportsPerTransaction: 1_000_000_000n, maxLamportsPerDay: 2_000_000_000n, maxPriorityFeeMicroLamports: 200_000n, maxComputeUnits: 1_400_000, allowedVenuePrograms: new Set([MEMO_PROGRAM_ID.toBase58()]) },
+    authToken: TOKEN,
+    haltFile: join(dir, "HALT"),
+    auditFile: join(dir, "audit.jsonl"),
+  });
+  return { dir, reader, keys, app };
+}
+
+const CREATOR = Keypair.generate().publicKey.toBase58();
+
+describe("key store", () => {
+  it("never writes a secret key in plaintext and round-trips through encryption", async () => {
+    const { dir, keys } = setup();
+    const { keyId, address } = await keys.create("campaign", CREATOR);
+    const stored = (await keys.load(keyId))!;
+    const secret = stored.secretKey;
+    expect(Keypair.fromSecretKey(secret).publicKey.toBase58()).toBe(address);
+    expect(stored.refundAddress).toBe(CREATOR);
+    const file = readFileSync(join(dir, "keys", `${keyId}.json`), "utf8");
+    expect(file).not.toContain(Buffer.from(secret).toString("base64"));
+    expect(file).not.toContain(Buffer.from(secret.slice(0, 32)).toString("hex"));
+  });
+
+  it("refuses a tampered key file and a wrong master key", async () => {
+    const { dir, keys } = setup();
+    const { keyId } = await keys.create("campaign", CREATOR);
+    const path = join(dir, "keys", `${keyId}.json`);
+    const record = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify({ ...record, address: Keypair.generate().publicKey.toBase58() }));
+    await expect(keys.load(keyId)).rejects.toThrow();
+    // Someone with write access to the signer's disk still cannot redirect a vault's refund.
+    writeFileSync(path, JSON.stringify({ ...record, refundAddress: Keypair.generate().publicKey.toBase58() }));
+    await expect(keys.load(keyId)).rejects.toThrow();
+    writeFileSync(path, JSON.stringify(record));
+    const other = new EncryptedFileKeyStore(join(dir, "keys"), new LocalAesEncryptor(Buffer.alloc(32, 9).toString("base64")));
+    await expect(other.load(keyId)).rejects.toThrow();
+    expect(await keys.load("does-not-exist")).toBeNull();
+    await expect(keys.load("../../etc/passwd")).rejects.toThrow(/invalid key id/);
+  });
+
+  it("proves at start-up that every key on disk opens with the configured master key", async () => {
+    const { dir, keys } = setup();
+    await keys.create("a", CREATOR);
+    const { keyId } = await keys.create("b", CREATOR);
+    expect(await keys.verifyAll()).toEqual({ total: 2, failed: [] });
+    // A restored backup with the wrong master key must be caught before anything depends on it.
+    const wrong = new EncryptedFileKeyStore(join(dir, "keys"), new LocalAesEncryptor(Buffer.alloc(32, 9).toString("base64")));
+    expect((await wrong.verifyAll()).failed).toHaveLength(2);
+    writeFileSync(join(dir, "keys", `${keyId}.json`), "{ not json");
+    expect(await keys.verifyAll()).toEqual({ total: 2, failed: [keyId] });
+  });
+
+  it("reads secrets from a private file in preference to the environment", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-secret-"));
+    const file = join(dir, "master.key");
+    writeFileSync(file, "from-file\n", { mode: 0o600 });
+    expect(readSecret("K", { K: "from-env", K_FILE: file })).toBe("from-file");
+    expect(readSecret("K", { K: " from-env " })).toBe("from-env");
+    expect(readSecret("K", {})).toBeUndefined();
+    chmodSync(file, 0o644);
+    expect(() => readSecret("K", { K_FILE: file })).toThrow(/readable by everyone/);
+    chmodSync(file, 0o600);
+    writeFileSync(file, "\n");
+    expect(() => readSecret("K", { K_FILE: file })).toThrow(/empty/);
+  });
+
+  it("persists the spend log across restarts", async () => {
+    const file = join(mkdtempSync(join(tmpdir(), "hf-spend-")), "spend.jsonl");
+    await new FileSpendLog(file).record("k", 500n, 1_000, "sig");
+    expect(await new FileSpendLog(file).total("k", 0)).toBe(500n);
+  });
+});
+
+describe("signing service API", () => {
+  it("requires the bearer token on everything but /health", async () => {
+    const { app } = setup();
+    expect((await app.inject({ method: "GET", url: "/health" })).statusCode).toBe(200);
+    expect((await app.inject({ method: "POST", url: "/v1/vaults", payload: { label: "x", refundAddress: CREATOR } })).statusCode).toBe(401);
+    expect((await app.inject({ method: "POST", url: "/v1/sign", headers: { authorization: "Bearer wrong" }, payload: {} })).statusCode).toBe(401);
+  });
+
+  it("creates a vault, signs a conforming distribution and rejects a tampered one with 422", async () => {
+    const { app, reader, dir } = setup();
+    // A vault cannot be created without the address its funds will be returnable to.
+    expect((await app.inject({ method: "POST", url: "/v1/vaults", headers: auth, payload: { label: "campaign" } })).statusCode).toBe(400);
+    expect((await app.inject({ method: "POST", url: "/v1/vaults", headers: auth, payload: { label: "campaign", refundAddress: "not-an-address" } })).statusCode).toBe(400);
+    const created = await app.inject({ method: "POST", url: "/v1/vaults", headers: auth, payload: { label: "campaign", refundAddress: CREATOR } });
+    const { keyId, address } = created.json() as { keyId: string; address: string };
+    const vault = new PublicKey(address);
+    reader.svm.airdrop(vault, 5_000_000_000n);
+    const { mint } = await createTestMint(reader, { supplyTo: vault, supply: 1_000_000n });
+    const recipients = [Keypair.generate().publicKey.toBase58(), Keypair.generate().publicKey.toBase58()];
+    const params = { vault, mint, tokenProgram: TOKEN_PROGRAM_ID, decimals: 6, amountPerRecipient: 100n, computeUnitPriceMicroLamports: 1_000n, maxPriorityFeeMicroLamports: 200_000n, maxComputeUnits: 1_400_000 };
+    const { blockhash } = await reader.getLatestBlockhash();
+    const intent = { kind: "DISTRIBUTION", campaignId: "c", roundId: "r", mint: mint.toBase58(), tokenProgram: TOKEN_PROGRAM_ID.toBase58(), decimals: 6, amountPerRecipient: "100", recipients };
+    const tx = (wallets: string[]) => Buffer.from(buildDistributionTransaction(params, wallets, blockhash, 200_000).serialize()).toString("base64");
+
+    const ok = await app.inject({ method: "POST", url: "/v1/sign", headers: auth, payload: { keyId, transaction: tx(recipients), intent } });
+    expect(ok.statusCode).toBe(200);
+    expect((ok.json() as { signature: string }).signature.length).toBeGreaterThan(80);
+
+    const bad = await app.inject({ method: "POST", url: "/v1/sign", headers: auth, payload: { keyId, transaction: tx([recipients[0]!, Keypair.generate().publicKey.toBase58()]), intent } });
+    expect(bad.statusCode).toBe(422);
+
+    const log = readFileSync(join(dir, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(log.map((l) => l.outcome)).toEqual(["SIGNED", "REJECTED"]);
+    // No endpoint returns key material.
+    expect(JSON.stringify(created.json())).not.toMatch(/secret|ciphertext/i);
+    expect(readdirSync(join(dir, "keys"))).toHaveLength(1);
+  });
+
+  it("signs a refund only to the creator bound at vault creation, over HTTP", async () => {
+    const { app, reader } = setup();
+    const created = await app.inject({ method: "POST", url: "/v1/vaults", headers: auth, payload: { label: "campaign", refundAddress: CREATOR } });
+    const { keyId, address } = created.json() as { keyId: string; address: string };
+    const vault = new PublicKey(address);
+    reader.svm.airdrop(vault, 3_000_000_000n);
+    const { mint } = await createTestMint(reader);
+    const { blockhash } = await reader.getLatestBlockhash();
+    const base = { vault, mint, tokenProgram: TOKEN_PROGRAM_ID, decimals: 6, computeUnitPriceMicroLamports: 1_000n, maxPriorityFeeMicroLamports: 200_000n, maxComputeUnits: 1_400_000 };
+    const intent = { kind: "REFUND", campaignId: "c", mint: mint.toBase58(), tokenProgram: TOKEN_PROGRAM_ID.toBase58(), decimals: 6 };
+    const tx = (creator: PublicKey) => Buffer.from(buildSolRefundTransaction({ ...base, creator }, 2_000_000_000n, blockhash).serialize()).toString("base64");
+
+    // 2 SOL is above this signer's 1 SOL per-transaction limit: refunds are exempt from it.
+    expect((await app.inject({ method: "POST", url: "/v1/sign", headers: auth, payload: { keyId, transaction: tx(new PublicKey(CREATOR)), intent } })).statusCode).toBe(200);
+    const stolen = await app.inject({ method: "POST", url: "/v1/sign", headers: auth, payload: { keyId, transaction: tx(Keypair.generate().publicKey), intent } });
+    expect(stolen.statusCode).toBe(422);
+    expect((stolen.json() as { error: string }).error).toContain("REFUND_DESTINATION");
+    // A request cannot smuggle in a destination of its own.
+    expect((await app.inject({ method: "POST", url: "/v1/sign", headers: auth, payload: { keyId, transaction: tx(new PublicKey(CREATOR)), intent: { ...intent, creator: Keypair.generate().publicKey.toBase58() } } })).statusCode).toBe(200);
+  });
+
+  it("halts on request and stays halted", async () => {
+    const { app } = setup();
+    expect((await app.inject({ method: "POST", url: "/v1/halt", headers: auth })).json()).toEqual({ status: "halted" });
+    expect((await app.inject({ method: "GET", url: "/health" })).json()).toEqual({ status: "halted" });
+    expect((await app.inject({ method: "POST", url: "/v1/vaults", headers: auth, payload: { label: "x", refundAddress: CREATOR } })).statusCode).toBe(503);
+  });
+
+  it("rejects malformed requests before touching any key", async () => {
+    const { app } = setup();
+    const response = await app.inject({ method: "POST", url: "/v1/sign", headers: auth, payload: { keyId: "../x", transaction: "AAAA", intent: { kind: "TRANSFER_EVERYTHING" } } });
+    expect(response.statusCode).toBe(400);
+  });
+});

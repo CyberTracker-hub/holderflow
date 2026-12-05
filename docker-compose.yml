@@ -1,0 +1,35 @@
+# LOCAL DEVELOPMENT ONLY: the two data stores `pnpm dev` needs.
+#
+#   docker compose up -d
+#
+# The services themselves run from source with `pnpm dev`. For a real deployment use
+# infrastructure/deployment/compose.app.yml and compose.signer.yml (see LANSERING.md).
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: holderflow
+      POSTGRES_PASSWORD: holderflow
+      POSTGRES_DB: holderflow
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U holderflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    ports: ["127.0.0.1:6379:6379"]
+    volumes: ["redisdata:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
+  redisdata:

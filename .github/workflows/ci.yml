@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: postgres, POSTGRES_DB: holderflow_test }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      # Tests use this server instead of starting an embedded PostgreSQL.
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/holderflow_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - name: Dependency audit
+        run: pnpm audit --prod --audit-level high
+      - run: pnpm db:generate
+      - name: Migrations match the schema
+        run: |
+          pnpm --filter @holderflow/database run sql > /tmp/schema.sql
+          diff /tmp/schema.sql packages/database/prisma/migrations/20261128000000_init/migration.sql
+      - run: pnpm typecheck
+      - run: pnpm lint
+      # --concurrency=1: test suites share the one PostgreSQL service database.
+      - run: pnpm test -- --concurrency=1
+      - run: pnpm build
+
+  e2e:
+    runs-on: ubuntu-latest
+    needs: verify
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: holderflow, POSTGRES_PASSWORD: holderflow, POSTGRES_DB: holderflow }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U holderflow" --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    env:
+      DATABASE_URL: postgresql://holderflow:holderflow@localhost:5432/holderflow
+      REDIS_URL: redis://localhost:6379
+      SOLANA_RPC_URL: http://localhost:8899
+      NEXT_PUBLIC_SOLANA_NETWORK: localnet
+      SESSION_SECRET: ci-only-session-secret-0123456789abcdef
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm db:generate
+      - run: pnpm db:deploy
+      - name: Fill the database through the real pipeline (local VM)
+        run: pnpm --filter @holderflow/testing run local-pipeline
+      - run: pnpm --filter @holderflow/web run build
+      - run: pnpm --filter @holderflow/web exec playwright install --with-deps chromium
+      - name: Start API and web
+        run: |
+          pnpm --filter @holderflow/api run start &
+          pnpm --filter @holderflow/web run start &
+          npx --yes wait-on http://localhost:4000/v1/stats http://localhost:3000
+      - run: pnpm --filter @holderflow/web run e2e

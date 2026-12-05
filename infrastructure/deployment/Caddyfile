@@ -1,0 +1,32 @@
+# Reverse proxy and TLS for the app server. Caddy obtains and renews certificates
+# automatically for the three host names, which must already point at this server.
+{
+	email {$ACME_EMAIL:admin@example.com}
+}
+
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+}
+
+{$APP_DOMAIN} {
+	import security_headers
+	encode zstd gzip
+	reverse_proxy web:3000
+}
+
+{$API_DOMAIN} {
+	import security_headers
+	# Server-sent events must not be buffered.
+	reverse_proxy api:4000 {
+		flush_interval -1
+	}
+}
+
+{$ADMIN_DOMAIN} {
+	import security_headers
+	encode zstd gzip
+	reverse_proxy admin:3100
+}

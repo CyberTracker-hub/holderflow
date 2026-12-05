@@ -1,0 +1,45 @@
+{
+  "name": "holderflow",
+  "private": true,
+  "version": "0.1.0",
+  "description": "HOLDERFLOW — automated, consent-based token distribution infrastructure on Solana",
+  "packageManager": "pnpm@10.28.0",
+  "engines": { "node": ">=22" },
+  "type": "module",
+  "scripts": {
+    "dev": "turbo run dev --parallel",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "lint": "turbo run lint",
+    "test": "turbo run test",
+    "db:generate": "pnpm --filter @holderflow/database run generate",
+    "db:sql": "pnpm --filter @holderflow/database run sql",
+    "db:deploy": "pnpm --filter @holderflow/database run deploy",
+    "preflight": "pnpm --filter @holderflow/worker run preflight",
+    "format": "prettier --write ."
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "@types/node": "^22.19.0",
+    "eslint": "^9.39.0",
+    "prettier": "^3.6.2",
+    "tsup": "^8.5.0",
+    "tsx": "^4.20.6",
+    "turbo": "^2.6.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.46.0",
+    "vitest": "^3.2.4"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@embedded-postgres/linux-x64",
+      "@embedded-postgres/linux-arm64",
+      "@embedded-postgres/darwin-arm64",
+      "@embedded-postgres/darwin-x64",
+      "@prisma/engines",
+      "prisma",
+      "esbuild",
+      "sharp"
+    ]
+  }
+}

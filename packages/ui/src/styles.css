@@ -1,0 +1,112 @@
+/*
+ * HOLDERFLOW design tokens (Tailwind v4 theme). Import after `@import "tailwindcss"`.
+ * Palette and type are fixed by the brand brief; everything else derives from them.
+ */
+@theme {
+  --color-ink: #07090d;
+  --color-ink-2: #0d1117;
+  --color-surface: #111820;
+  --color-line: #202a35;
+  --color-line-soft: #18212b;
+  --color-flow: #00e5a0;
+  --color-flow-dim: #0a3d30;
+  --color-sky: #35bfff;
+  --color-sky-dim: #0f3145;
+  --color-text: #f4f7fa;
+  --color-muted: #8492a6;
+  --color-warn: #f5b942;
+  --color-bad: #ff5263;
+
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* Type scale: 1.2 minor third from a 15px body. */
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.9375rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.35rem;
+  --text-2xl: 1.62rem;
+  --text-3xl: 1.95rem;
+  --text-4xl: 2.6rem;
+  --text-5xl: 3.5rem;
+
+  --radius-sm: 3px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+
+  --animate-ticker: ticker 60s linear infinite;
+  --animate-pulse-dot: pulse-dot 2.4s ease-in-out infinite;
+
+  @keyframes ticker {
+    to {
+      transform: translateX(-50%);
+    }
+  }
+  @keyframes pulse-dot {
+    50% {
+      opacity: 0.35;
+    }
+  }
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    background: var(--color-ink);
+  }
+  body {
+    background: var(--color-ink);
+    color: var(--color-text);
+    font-family: var(--font-sans);
+    font-size: var(--text-base);
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: "ss01", "cv11";
+  }
+  h1,
+  h2,
+  h3 {
+    letter-spacing: -0.02em;
+    line-height: 1.12;
+    font-weight: 600;
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-sky);
+    outline-offset: 2px;
+    border-radius: var(--radius-sm);
+  }
+  ::selection {
+    background: var(--color-flow);
+    color: var(--color-ink);
+  }
+  /* Figures line up in tables and counters. */
+  .tabular {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.001ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.001ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/*
+ * Grid and flex items refuse to shrink below their content by default, so one wide table
+ * or one long address pushes the whole page sideways on a phone. Children of a grid may
+ * always shrink; wide content scrolls inside its own box instead.
+ */
+:where(.grid) > * {
+  min-width: 0;
+}

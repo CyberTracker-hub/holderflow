@@ -1,0 +1,188 @@
+/** Response shapes of the public API. Amounts are integer strings in base units. */
+export interface CampaignSummary {
+  campaignId: string;
+  mint: string;
+  name: string | null;
+  symbol: string | null;
+  logoUri: string | null;
+  venue: string;
+  state: string;
+  registeredAt: string;
+  vaultAddress: string | null;
+  roundCount: number;
+  lastRoundAt: string | null;
+  walletsReached: number;
+  retainedRecipients: number | null;
+  observedRecipients: number | null;
+  retentionBps: string | null;
+  solReceivedLamports: string;
+  solSpentLamports: string;
+  distributionValueUsdMicros: string | null;
+  analyticsComputedAt: string | null;
+  marketCapUsd: number | null;
+  volume24hUsd: number | null;
+  liquidityUsd: number | null;
+}
+
+export interface RetentionWindowResult {
+  observed: number;
+  retained: number;
+  notYetDue: number;
+  unobserved: number;
+  rateBps: string | null;
+}
+
+export interface CampaignAnalytics {
+  computedAt: string;
+  walletsReached: number;
+  retainedRecipients: number;
+  observedRecipients: number;
+  retentionBps: string | null;
+  retention: Record<"1h" | "24h" | "7d" | "30d", RetentionWindowResult>;
+  solReceivedLamports: { total: string; verifiedCreatorFee: string; directDeposit: string; unclassified: string };
+  solSpentLamports: { total: string; purchases: string; networkFees: string; accountRent: string };
+  tokensDistributed: string;
+  rounds: { completed: number; failed: number; total: number };
+  transactions: { total: number; failed: number; failureRateBps: string | null; averageFeeLamports: string | null };
+  completionRateBps: string | null;
+  costPerRecipientLamports: string | null;
+  costPerRetainedRecipientLamports: string | null;
+  distributionValueUsdMicros: string | null;
+  lastDistributionAt: string | null;
+  lastBalanceObservationAt: string | null;
+}
+
+export interface CampaignDetail extends CampaignSummary {
+  decimals: number;
+  tokenProgram: string;
+  warnings: string[];
+  creatorWallet: string;
+  creatorEvidence: { kind: string | null; detail: string };
+  pauseRequested: boolean;
+  lastDeferReason: string | null;
+  lastEvaluatedAt: string | null;
+  nextEligibleAt: string | null;
+  vault: { address: string; custody: string; custodyExplanation: string; confirmedBalanceLamports: string; balanceObservedAt: string | null; bookBalanceLamports: string; bookTokenBalance: string; solscan: string } | null;
+  feeRouting: { status: string; vaultShareBps: number; locked: boolean; targetShareBps: number | null; shareholders: Array<{ address: string; shareBps: number }> } | null;
+  bondingCurve: { migrated: boolean; venue: string } | null;
+  settings: Record<string, string | number | null> | null;
+  analytics: CampaignAnalytics | null;
+  definitions: Record<string, string>;
+}
+
+export interface Stats {
+  uniqueWalletsReached: number;
+  registeredTokens: number;
+  activeCampaigns: number;
+  totalSolReceivedLamports: string;
+  totalSolSpentLamports: string;
+  completedRounds: number;
+  retainedRecipients: number;
+  observedRecipients: number;
+  distributionValueUsdMicros: string | null;
+  definitions: Record<string, string>;
+  asOf: string;
+}
+
+export interface ActivityItem {
+  type: string;
+  at: string;
+  mint: string;
+  symbol: string | null;
+  name: string | null;
+  logoUri: string | null;
+  amount: string | null;
+  amountKind: string | null;
+  signature: string | null;
+  status: string;
+  detail: string | null;
+  solscan: string | null;
+}
+
+export interface Round {
+  id: string;
+  number: number;
+  status: string;
+  startedAt: string;
+  completedAt: string | null;
+  solSpentLamports: string;
+  feesLamports: string;
+  rentLamports: string;
+  tokensPurchased: string | null;
+  tokensDistributed: string;
+  eligibleCount: number;
+  recipients: number;
+  amountPerRecipient: string | null;
+  selection: { algorithm: string; seed: string; eligibleSetHash: string } | null;
+  note: string | null;
+  purchase: { adapter: string; status: string; signature: string | null; solscan: string | null } | null;
+  distributionTransactions: Array<{ signature: string; solscan: string }>;
+}
+
+export interface Recipient {
+  wallet: string;
+  amount: string;
+  distributedAt: string | null;
+  currentBalance: string | null;
+  balanceObservedAt: string | null;
+  retention: string;
+  signature: string | null;
+  solscan: string | null;
+}
+
+export interface Page<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  campaignId: string;
+  mint: string;
+  name: string | null;
+  symbol: string | null;
+  state: string;
+  walletsReached: number;
+  observedRecipients: number;
+  retainedRecipients: number;
+  retentionBps: number | null;
+  solDistributedLamports: string;
+  distributionValueUsdMicros: string | null;
+  completedRounds: number;
+}
+
+export interface NetworkGraph {
+  tokens: Array<{ id: string; symbol: string | null; name: string | null; state: string }>;
+  wallets: Array<{ id: string }>;
+  edges: Array<{ token: string; wallet: string; round: number; at: string | null; signature: string | null; retained: boolean | null }>;
+  coverage: { returned: number; total: number; sampled: boolean; note: string };
+  asOf: string;
+}
+
+export interface WalletLookupResult {
+  address: string;
+  enrolled: boolean;
+  enrollmentExpiresAt: string | null;
+  campaigns: Array<{ campaignId: string; mint: string; symbol: string | null; eligible: boolean; reasons: Array<{ code: string; message: string }> }>;
+  distributions: Array<{ mint: string; symbol: string | null; decimals: number; amount: string; distributedAt: string | null; signature: string | null; solscan: string | null; lastObservedBalance: string | null; balanceObservedAt: string | null }>;
+  privacy: string;
+}
+
+export interface TokenPreview {
+  mint: { address: string; supported: boolean; tokenProgram: string | null; decimals: number | null; supply: string | null; mintAuthority: string | null; freezeAuthority: string | null; extensions: string[]; name: string | null; symbol: string | null; metadataUri: string | null };
+  pump: { venue: string; migrated: boolean; quoteIsSol: boolean; creator: string | null; feeSharing: { adminRevoked: boolean; shareholders: Array<{ address: string; shareBps: number }> } | null };
+  routeSupported: boolean;
+  blocking: string[];
+  warnings: string[];
+  existingCampaignId: string | null;
+  registrable: boolean;
+  riskDisclosureVersion: string;
+}
+
+export interface Health {
+  status: string;
+  network: string;
+  checks: { database: boolean; redis: boolean; rpc: boolean };
+  execution: { enabled: boolean; blockedBy: string[] };
+  demoMode: boolean;
+}

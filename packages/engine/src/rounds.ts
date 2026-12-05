@@ -1,0 +1,756 @@
+import {
+  estimateFeeLamports,
+  packBatches,
+  readTokenBalances,
+  reconcileSwapSettlement,
+  runSwap,
+  sendDistributionBatch,
+  waitForConfirmation,
+  type DistributionParams,
+  type Settlement,
+  type SwapAdapter,
+  type SwapRequest,
+} from "@holderflow/blockchain";
+import {
+  allocateTokens,
+  capRoundBudget,
+  computeSpendable,
+  minBig,
+  planRound,
+  selectRecipients,
+  type CampaignState,
+  type RoundPlan,
+} from "@holderflow/core";
+import {
+  acquireCampaignLock,
+  appendLedger,
+  bigToDec,
+  decToBig,
+  lamportsSpentSince,
+  ledgerBalance,
+  releaseCampaignLock,
+  transitionCampaign,
+  writeAudit,
+  type DbTx,
+  type Prisma,
+} from "@holderflow/database";
+import { TOKEN_2022_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { PublicKey } from "@solana/web3.js";
+import type { EngineContext } from "./context";
+import { buildEligibleSet, type EligibleSet } from "./eligibility";
+
+export type RoundResult =
+  | { outcome: "SKIPPED"; reason: string }
+  | { outcome: "DEFERRED"; reason: string }
+  | { outcome: "PENDING"; roundId: string; detail: string }
+  | { outcome: "COMPLETED"; roundId: string; recipients: number }
+  | { outcome: "FAILED"; roundId: string | null; error: string };
+
+export interface RoundOptions {
+  trigger: "DEPOSIT" | "SCHEDULE" | "RECOVERY" | "MANUAL";
+  jobId: string;
+}
+
+const LOCK_TTL_MS = 10 * 60_000;
+const MAX_STEPS = 60;
+const MAX_EXPIRED_BATCHES = 3;
+const DISTRIBUTION_CU_ESTIMATE = 300_000;
+const SWAP_CU_ESTIMATE = 400_000;
+/** Conservative number of recipients per transaction used to amortise network fees when planning. */
+const FEE_AMORTISATION = 6n;
+
+type LoadedCampaign = Prisma.CampaignGetPayload<{ include: { settings: true; vault: true; token: true } }>;
+type LoadedRound = Prisma.DistributionRoundGetPayload<{ include: { swap: true } }>;
+
+type PurchaseResolution =
+  | { status: "REJECTED"; reason: string; adapter: string | null }
+  | { status: "EXPIRED" | "FAILED" | "AMBIGUOUS"; signature: string }
+  | { status: "CONFIRMED"; settlement: Settlement };
+
+/**
+ * Runs — or resumes — one distribution round for a campaign.
+ *
+ * The runner is a loop over the persisted campaign state: every step reads the state
+ * from the database, performs exactly one stage, and commits the stage's writes together
+ * with a compare-and-swap state transition. A worker that dies at any point leaves the
+ * campaign in a state from which the next invocation continues. Anything that may have
+ * been broadcast is reconciled from its persisted signature before anything new is sent.
+ */
+export async function runCampaignRound(ctx: EngineContext, campaignId: string, options: RoundOptions): Promise<RoundResult> {
+  const blocks = await ctx.executionBlocks();
+  if (blocks.length > 0) return { outcome: "SKIPPED", reason: `execution blocked: ${blocks.join(", ")}` };
+  if (!(await acquireCampaignLock(ctx.db, campaignId, options.jobId, LOCK_TTL_MS, ctx.now()))) {
+    return { outcome: "SKIPPED", reason: "another worker holds the campaign lock" };
+  }
+  try {
+    return await new RoundRunner(ctx, campaignId, options).run();
+  } finally {
+    await releaseCampaignLock(ctx.db, campaignId, options.jobId);
+  }
+}
+
+class RoundRunner {
+  private freshRoundId: string | null = null;
+  private plan: Extract<RoundPlan, { kind: "EXECUTE" }> | null = null;
+  private adapter: SwapAdapter | null = null;
+  private finished: RoundResult | null = null;
+  private readonly isolate = new Set<string>();
+  private expiredBatches = 0;
+
+  constructor(
+    private readonly ctx: EngineContext,
+    private readonly campaignId: string,
+    private readonly options: RoundOptions,
+  ) {}
+
+  async run(): Promise<RoundResult> {
+    for (let step = 0; step < MAX_STEPS; step++) {
+      const campaign = await this.load();
+      let result: RoundResult | null;
+      switch (campaign.state) {
+        case "AWAITING_FUNDS":
+        case "READY":
+        case "COMPLETED":
+          if (this.finished) return this.finished;
+          result = await this.startRound(campaign);
+          break;
+        case "QUOTING":
+          result = await this.purchase(campaign);
+          break;
+        case "PURCHASING":
+          result = await this.recoverPurchase(campaign);
+          break;
+        case "PURCHASE_CONFIRMED":
+          await this.transition(campaign.state, "SELECTING_RECIPIENTS", "purchase settled");
+          result = null;
+          break;
+        case "SELECTING_RECIPIENTS":
+          result = await this.select(campaign);
+          break;
+        case "DISTRIBUTING":
+          result = await this.distribute(campaign);
+          break;
+        case "RECONCILING":
+          result = await this.reconcile(campaign);
+          break;
+        default:
+          return this.finished ?? { outcome: "SKIPPED", reason: `campaign is ${campaign.state}` };
+      }
+      if (result) return result;
+    }
+    return { outcome: "FAILED", roundId: this.freshRoundId, error: "round did not converge" };
+  }
+
+  // ───────────────────────────── helpers ─────────────────────────────
+
+  private async load(): Promise<LoadedCampaign> {
+    return this.ctx.db.campaign.findUniqueOrThrow({ where: { id: this.campaignId }, include: { settings: true, vault: true, token: true } });
+  }
+
+  private async currentRound(): Promise<LoadedRound> {
+    const round = await this.ctx.db.distributionRound.findFirst({ where: { campaignId: this.campaignId }, orderBy: { number: "desc" }, include: { swap: true } });
+    if (!round) throw new Error(`Campaign ${this.campaignId} is in flight without a round`);
+    return round;
+  }
+
+  private transition(from: CampaignState, to: CampaignState, trigger: string, extra?: (db: DbTx) => Promise<void>, roundId?: string, error?: string): Promise<void> {
+    return this.ctx.db.$transaction(async (db) => {
+      if (extra) await extra(db);
+      await transitionCampaign(db, { campaignId: this.campaignId, from, to, trigger, jobId: this.options.jobId, roundId: roundId ?? null, error: error ?? null });
+    });
+  }
+
+  private keys(c: LoadedCampaign) {
+    const vault = new PublicKey(c.vault!.address);
+    const mint = new PublicKey(c.mint);
+    const tokenProgram = new PublicKey(c.token.tokenProgram);
+    return { vault, mint, tokenProgram, vaultAta: getAssociatedTokenAddressSync(mint, vault, true, tokenProgram) };
+  }
+
+  private swapRequest(c: LoadedCampaign, inputLamports: bigint): SwapRequest {
+    const { vault, mint, tokenProgram } = this.keys(c);
+    const { limits } = this.ctx;
+    return {
+      vault,
+      mint,
+      tokenProgram,
+      decimals: c.token.decimals,
+      inputLamports,
+      slippageBps: minBig(BigInt(c.settings!.slippageBps), limits.maxSlippageBps),
+      maxPriorityFeeMicroLamports: limits.maxPriorityFeeMicroLamports,
+      maxComputeUnits: limits.maxComputeUnits,
+    };
+  }
+
+  private distributionParams(c: LoadedCampaign, amountPerRecipient: bigint): DistributionParams {
+    const { vault, mint, tokenProgram } = this.keys(c);
+    const { limits } = this.ctx;
+    return {
+      vault,
+      mint,
+      tokenProgram,
+      decimals: c.token.decimals,
+      amountPerRecipient,
+      computeUnitPriceMicroLamports: limits.priorityFeeMicroLamports,
+      maxPriorityFeeMicroLamports: limits.maxPriorityFeeMicroLamports,
+      maxComputeUnits: limits.maxComputeUnits,
+    };
+  }
+
+  private async defer(c: LoadedCampaign, reason: string, toAwaitingFunds: boolean): Promise<RoundResult> {
+    const now = this.ctx.now();
+    const data = { lastEvaluatedAt: now, lastDeferReason: reason, nextEligibleAt: new Date(now.getTime() + c.settings!.intervalSeconds * 1000) };
+    if (toAwaitingFunds && c.state === "READY") {
+      await this.transition("READY", "AWAITING_FUNDS", `deferred: ${reason}`, async (db) => void (await db.campaign.update({ where: { id: c.id }, data })));
+    } else {
+      await this.ctx.db.campaign.update({ where: { id: c.id }, data });
+    }
+    return { outcome: "DEFERRED", reason };
+  }
+
+  // ───────────────────────────── stage 1: plan ─────────────────────────────
+
+  private async startRound(c: LoadedCampaign): Promise<RoundResult | null> {
+    const { ctx } = this;
+    const settings = c.settings;
+    if (!settings || !c.vault) return { outcome: "SKIPPED", reason: "campaign is not fully configured" };
+    const now = ctx.now();
+
+    if (c.pauseRequested) {
+      await this.transition(c.state, "PAUSED", "pause requested");
+      return { outcome: "SKIPPED", reason: "campaign paused" };
+    }
+    if (c.state === "COMPLETED") {
+      await this.transition("COMPLETED", "READY", "next round");
+      return null;
+    }
+    if (settings.startAt && settings.startAt > now) return { outcome: "SKIPPED", reason: "campaign has not started yet" };
+    if (settings.stopAt && settings.stopAt <= now) {
+      await this.transition(c.state, "PAUSED", "stop time reached");
+      return { outcome: "SKIPPED", reason: "campaign stop time reached" };
+    }
+    if (c.nextEligibleAt && c.nextEligibleAt > now && this.options.trigger !== "MANUAL") {
+      return { outcome: "SKIPPED", reason: "distribution interval has not elapsed" };
+    }
+    if (settings.stopAfterTotalLamports !== null) {
+      const total = await lamportsSpentSince(ctx.db, c.id, new Date(0));
+      if (total >= settings.stopAfterTotalLamports) {
+        await this.transition(c.state, "PAUSED", "total spend limit reached");
+        return { outcome: "SKIPPED", reason: "campaign total spend limit reached" };
+      }
+    }
+
+    const { vault, tokenProgram, vaultAta } = this.keys(c);
+    const balance = await ctx.reader.getBalance(vault);
+    await ctx.db.campaignVault.update({ where: { campaignId: c.id }, data: { confirmedBalanceLamports: balance, balanceObservedAt: now } });
+
+    const spendable = computeSpendable({
+      confirmedBalanceLamports: balance,
+      reservedTransactionFeesLamports: 0n,
+      accountCreationCostsLamports: 0n,
+      pendingReservationsLamports: 0n, // the campaign lock guarantees no other round is in flight
+      operationalReserveLamports: ctx.limits.operationalReserveLamports,
+    });
+    const spentToday = await lamportsSpentSince(ctx.db, c.id, new Date(now.getTime() - 86_400_000));
+    const budget = capRoundBudget(spendable.spendableLamports, {
+      maxRoundLamports: settings.maxRoundLamports,
+      maxDailyLamports: settings.maxDailyLamports,
+      spentTodayLamports: spentToday,
+      globalMaxRoundLamports: ctx.limits.globalMaxRoundLamports,
+      globalMaxDailyLamports: ctx.limits.globalMaxDailyLamports,
+    });
+    if (budget.budgetLamports < settings.minRoundLamports) {
+      const daily = budget.limitedBy === "DAILY_LIMIT" || budget.limitedBy === "GLOBAL_DAILY_LIMIT";
+      return this.defer(c, daily ? "DAILY_LIMIT_REACHED" : "BELOW_MINIMUM_BALANCE", !daily);
+    }
+
+    const pump = await ctx.readPumpState(c.mint);
+    const adapter = ctx.adapters.find((a) => a.supports(pump));
+    if (!adapter) return this.defer(c, "NO_SUPPORTED_ROUTE", false);
+
+    const eligible = await buildEligibleSet(ctx, {
+      id: c.id,
+      mint: c.mint,
+      tokenProgramId: c.token.tokenProgram,
+      rules: { minTransactionCount: settings.minTransactionCount, minWalletAgeDays: settings.minWalletAgeDays, activeWithinDays: settings.activeWithinDays },
+    });
+
+    const accountSize = tokenProgram.equals(TOKEN_2022_PROGRAM_ID) ? 170 : 165;
+    const [rent, vaultAtaAccount] = await Promise.all([ctx.reader.getMinimumBalanceForRentExemption(accountSize), ctx.reader.getAccount(vaultAta)]);
+    const feePerBatch = estimateFeeLamports(DISTRIBUTION_CU_ESTIMATE, ctx.limits.priorityFeeMicroLamports);
+    const plan = planRound({
+      budgetLamports: budget.budgetLamports,
+      minRoundLamports: settings.minRoundLamports,
+      eligibleCount: eligible.eligible.length,
+      maxRecipients: settings.maxRecipientsPerRound,
+      minValuePerRecipientLamports: settings.minValuePerRecipientLamports,
+      perRecipientCostLamports: rent + (feePerBatch + FEE_AMORTISATION - 1n) / FEE_AMORTISATION,
+      swapFeeReserveLamports: estimateFeeLamports(SWAP_CU_ESTIMATE, ctx.limits.maxPriorityFeeMicroLamports) + (vaultAtaAccount ? 0n : rent),
+      maxCostToValueBps: BigInt(settings.maxCostToValueBps),
+    });
+    if (plan.kind === "DEFER") return this.defer(c, plan.reason, plan.reason === "BELOW_MINIMUM_BALANCE");
+
+    const round = await ctx.db.$transaction(async (db) => {
+      if (c.state === "AWAITING_FUNDS") await transitionCampaign(db, { campaignId: c.id, from: "AWAITING_FUNDS", to: "READY", trigger: "funds available", jobId: this.options.jobId });
+      const updated = await db.campaign.update({ where: { id: c.id }, data: { roundCount: { increment: 1 }, lastEvaluatedAt: now, lastDeferReason: null } });
+      const created = await db.distributionRound.create({
+        data: {
+          campaignId: c.id,
+          number: updated.roundCount,
+          status: "PLANNED",
+          trigger: this.options.trigger,
+          availableLamports: spendable.spendableLamports,
+          budgetLamports: budget.budgetLamports,
+          purchaseLamports: plan.purchaseLamports,
+          eligibleCount: eligible.eligible.length,
+          plannedRecipients: plan.recipients,
+          eligibleSnapshot: eligible as unknown as Prisma.InputJsonValue,
+          startedAt: now,
+        },
+      });
+      await transitionCampaign(db, { campaignId: c.id, from: "READY", to: "QUOTING", trigger: this.options.trigger, jobId: this.options.jobId, roundId: created.id });
+      return created;
+    });
+
+    this.freshRoundId = round.id;
+    this.plan = plan;
+    this.adapter = adapter;
+    await ctx.events.publish({ type: "round.started", campaignId: c.id, mint: c.mint, symbol: c.token.symbol, data: { round: round.number, plannedRecipients: plan.recipients } });
+    return null;
+  }
+
+  // ───────────────────────────── stage 2: purchase ─────────────────────────────
+
+  private async purchase(c: LoadedCampaign): Promise<RoundResult | null> {
+    const { ctx } = this;
+    const round = await this.currentRound();
+
+    if (round.id !== this.freshRoundId || !this.plan || !this.adapter) {
+      // A previous worker died while quoting. The signature is persisted in the same
+      // transaction that leaves QUOTING, so nothing can have been broadcast.
+      await this.transition("QUOTING", "READY", "recovered: interrupted before purchase", async (db) => {
+        await db.distributionRound.update({ where: { id: round.id }, data: { status: "FAILED", error: "Interrupted before the purchase was signed; nothing was spent.", completedAt: ctx.now() } });
+      }, round.id);
+      return null;
+    }
+
+    const plan = this.plan;
+    const adapter = this.adapter;
+    const settings = c.settings!;
+    const request = this.swapRequest(c, plan.purchaseLamports);
+
+    const outcome = await runSwap({
+      adapter,
+      request,
+      policy: {
+        maxPriceImpactBps: minBig(BigInt(settings.maxPriceImpactBps), ctx.limits.maxPriceImpactBps),
+        maxSlippageBps: minBig(BigInt(settings.slippageBps), ctx.limits.maxSlippageBps),
+        maxQuoteAgeMs: ctx.limits.maxQuoteAgeMs,
+        requirePriceImpact: true,
+      },
+      keyId: c.vault!.signerKeyId,
+      campaignId: c.id,
+      roundId: round.id,
+      maxLamportsOut: plan.purchaseLamports + plan.swapFeeReserveLamports,
+      now: () => ctx.now().getTime(),
+      onQuoted: async (quote) => {
+        await ctx.db.swapExecution.create({
+          data: {
+            campaignId: c.id,
+            roundId: round.id,
+            adapter: quote.quote.adapter,
+            inputLamports: quote.quote.inputLamports,
+            expectedOut: bigToDec(quote.quote.expectedOut),
+            minOut: bigToDec(quote.quote.minOut),
+            priceImpactBps: quote.quote.priceImpactBps === null ? null : Number(quote.quote.priceImpactBps),
+            slippageBps: Number(quote.quote.slippageBps),
+            quoteFetchedAt: new Date(quote.quote.fetchedAtMs),
+            routeSummary: quote.routeSummary,
+            status: "QUOTED",
+          },
+        });
+      },
+      onSigned: async (signature, lastValidBlockHeight) => {
+        await this.transition("QUOTING", "PURCHASING", "purchase signed", async (db) => {
+          await db.swapExecution.update({ where: { roundId: round.id }, data: { status: "SUBMITTED", signature } });
+          await db.blockchainTransaction.create({
+            data: { signature, campaignId: c.id, roundId: round.id, kind: "SWAP", status: "SUBMITTED", lastValidBlockHeight: BigInt(lastValidBlockHeight), submittedAt: ctx.now() },
+          });
+          await db.distributionRound.update({ where: { id: round.id }, data: { status: "PURCHASING" } });
+        }, round.id);
+        await ctx.checkpoint?.("purchase:signed");
+      },
+    });
+    await ctx.checkpoint?.("purchase:broadcast");
+
+    if (outcome.status === "REJECTED") {
+      const detail = [outcome.reason, ...outcome.quoteRejections, ...outcome.violations.map((v) => v.rule)].join("; ");
+      return this.resolvePurchase(c, round, { status: "REJECTED", reason: detail, adapter: outcome.quote?.quote.adapter ?? adapter.name });
+    }
+    if (outcome.status === "CONFIRMED") return this.resolvePurchase(c, round, { status: "CONFIRMED", settlement: outcome.settlement });
+    return this.resolvePurchase(c, round, { status: outcome.status, signature: outcome.signature });
+  }
+
+  /** A previous worker died after the purchase was signed. Resolve it from the persisted signature. */
+  private async recoverPurchase(c: LoadedCampaign): Promise<RoundResult | null> {
+    const { ctx } = this;
+    const round = await this.currentRound();
+    const signature = round.swap?.signature;
+    if (!signature) throw new Error(`Round ${round.id} is PURCHASING without a persisted signature`);
+    const txRow = await ctx.db.blockchainTransaction.findUniqueOrThrow({ where: { signature } });
+    const confirmation = await waitForConfirmation({ reader: ctx.reader, sleep: ctx.sleep, confirmTimeoutMs: 20_000 }, signature, Number(txRow.lastValidBlockHeight ?? 0n));
+    if (confirmation === "UNKNOWN") return this.resolvePurchase(c, round, { status: "AMBIGUOUS", signature });
+    if (confirmation !== "CONFIRMED") return this.resolvePurchase(c, round, { status: confirmation, signature });
+    const settlement = await reconcileSwapSettlement(ctx.reader, signature, this.keys(c));
+    return this.resolvePurchase(c, round, settlement ? { status: "CONFIRMED", settlement } : { status: "AMBIGUOUS", signature });
+  }
+
+  private async resolvePurchase(c: LoadedCampaign, round: LoadedRound, resolution: PurchaseResolution): Promise<RoundResult | null> {
+    const { ctx } = this;
+    const now = ctx.now();
+    const retryAt = new Date(now.getTime() + c.settings!.intervalSeconds * 1000);
+
+    if (resolution.status === "REJECTED") {
+      await this.transition("QUOTING", "READY", "purchase rejected", async (db) => {
+        const existing = await db.swapExecution.findUnique({ where: { roundId: round.id } });
+        if (existing) await db.swapExecution.update({ where: { roundId: round.id }, data: { status: "REJECTED", rejection: resolution.reason } });
+        await db.distributionRound.update({ where: { id: round.id }, data: { status: "FAILED", error: `Purchase rejected: ${resolution.reason}`, completedAt: now } });
+        await db.campaign.update({ where: { id: c.id }, data: { nextEligibleAt: retryAt, lastDeferReason: "PURCHASE_REJECTED" } });
+      }, round.id);
+      return { outcome: "DEFERRED", reason: `purchase rejected: ${resolution.reason}` };
+    }
+
+    if (resolution.status === "AMBIGUOUS") {
+      await ctx.db.blockchainTransaction.update({ where: { signature: resolution.signature }, data: { status: "AMBIGUOUS" } });
+      await ctx.db.swapExecution.update({ where: { roundId: round.id }, data: { status: "AMBIGUOUS" } });
+      return { outcome: "PENDING", roundId: round.id, detail: "purchase outcome not yet known; it will be reconciled, not resent" };
+    }
+
+    if (resolution.status === "EXPIRED") {
+      await this.transition("PURCHASING", "READY", "purchase expired", async (db) => {
+        await db.blockchainTransaction.update({ where: { signature: resolution.signature }, data: { status: "EXPIRED" } });
+        await db.swapExecution.update({ where: { roundId: round.id }, data: { status: "FAILED", rejection: "blockhash expired before the transaction landed" } });
+        await db.distributionRound.update({ where: { id: round.id }, data: { status: "FAILED", error: "Purchase never landed; nothing was spent.", completedAt: now } });
+        await db.campaign.update({ where: { id: c.id }, data: { nextEligibleAt: retryAt } });
+      }, round.id);
+      return { outcome: "DEFERRED", reason: "purchase transaction expired without landing" };
+    }
+
+    if (resolution.status === "FAILED") {
+      const facts = await ctx.reader.getTransaction(resolution.signature);
+      const fee = facts?.feeLamports ?? 0n;
+      await this.transition("PURCHASING", "READY", "purchase failed on-chain", async (db) => {
+        await appendLedger(db, [{ campaignId: c.id, roundId: round.id, type: "NETWORK_FEE", asset: "SOL", amount: -fee, signature: resolution.signature, idempotencyKey: `fee:${resolution.signature}` }]);
+        await db.blockchainTransaction.update({ where: { signature: resolution.signature }, data: { status: "FAILED", feeLamports: fee, error: String(facts?.err ?? "failed") } });
+        await db.swapExecution.update({ where: { roundId: round.id }, data: { status: "FAILED", rejection: "transaction failed on-chain" } });
+        await db.distributionRound.update({ where: { id: round.id }, data: { status: "FAILED", feesLamports: fee, error: "Purchase transaction failed on-chain; only the network fee was spent.", completedAt: now } });
+        await db.campaign.update({ where: { id: c.id }, data: { nextEligibleAt: retryAt } });
+      }, round.id);
+      return { outcome: "FAILED", roundId: round.id, error: "purchase transaction failed on-chain" };
+    }
+
+    if (resolution.status !== "CONFIRMED") throw new Error(`Unhandled purchase resolution ${resolution.status}`);
+    const s = resolution.settlement;
+    await this.transition("PURCHASING", "PURCHASE_CONFIRMED", "purchase confirmed", async (db) => {
+      await appendLedger(db, [
+        { campaignId: c.id, roundId: round.id, type: "SWAP_SOL_OUT", asset: "SOL", amount: -s.solSpentLamports, signature: s.signature, idempotencyKey: `swap:${s.signature}:sol` },
+        { campaignId: c.id, roundId: round.id, type: "SWAP_TOKEN_IN", asset: "TOKEN", amount: s.tokensReceived, signature: s.signature, idempotencyKey: `swap:${s.signature}:token` },
+        { campaignId: c.id, roundId: round.id, type: "NETWORK_FEE", asset: "SOL", amount: -s.feeLamports, signature: s.signature, idempotencyKey: `fee:${s.signature}` },
+        { campaignId: c.id, roundId: round.id, type: "ACCOUNT_RENT", asset: "SOL", amount: -s.rentLamports, signature: s.signature, idempotencyKey: `rent:${s.signature}`, memo: "vault token account" },
+      ]);
+      await db.swapExecution.update({ where: { roundId: round.id }, data: { status: "CONFIRMED", actualOut: bigToDec(s.tokensReceived) } });
+      await db.blockchainTransaction.update({
+        where: { signature: s.signature },
+        data: { status: "CONFIRMED", slot: BigInt(s.slot), blockTime: s.blockTime ? new Date(s.blockTime * 1000) : null, feeLamports: s.feeLamports, confirmedAt: now },
+      });
+      await db.distributionRound.update({
+        where: { id: round.id },
+        data: { status: "PURCHASED", solSpentLamports: s.solSpentLamports, tokensPurchased: bigToDec(s.tokensReceived), feesLamports: { increment: s.feeLamports }, rentLamports: { increment: s.rentLamports } },
+      });
+    }, round.id);
+    await ctx.events.publish({ type: "swap.confirmed", campaignId: c.id, mint: c.mint, symbol: c.token.symbol, signature: s.signature, amount: s.solSpentLamports.toString(), amountKind: "LAMPORTS", data: { tokensReceived: s.tokensReceived.toString() } });
+    await ctx.checkpoint?.("purchase:settled");
+    return null;
+  }
+
+  // ───────────────────────────── stage 3: select ─────────────────────────────
+
+  private async select(c: LoadedCampaign): Promise<RoundResult | null> {
+    const { ctx } = this;
+    const round = await this.currentRound();
+    const existing = await ctx.db.distributionRecipient.count({ where: { roundId: round.id } });
+    if (existing > 0) {
+      await this.transition("SELECTING_RECIPIENTS", "DISTRIBUTING", "resume distribution", undefined, round.id);
+      return null;
+    }
+
+    const snapshot = round.eligibleSnapshot as unknown as EligibleSet | null;
+    const { vault, mint, tokenProgram } = this.keys(c);
+    const available = (await readTokenBalances(ctx.reader, mint, tokenProgram, [vault.toBase58()])).get(vault.toBase58()) ?? 0n;
+
+    // Consent is re-checked at selection time: anyone who opted out since the snapshot is dropped.
+    const stillConsenting = snapshot?.eligible.length
+      ? new Set((await ctx.db.walletConsent.findMany({ where: { walletAddress: { in: snapshot.eligible }, status: "ACTIVE", expiresAt: { gt: ctx.now() } }, select: { walletAddress: true } })).map((r) => r.walletAddress))
+      : new Set<string>();
+    const pool = (snapshot?.eligible ?? []).filter((w) => stillConsenting.has(w));
+    const count = Math.min(round.plannedRecipients, pool.length);
+
+    if (count === 0 || available === 0n || !round.swap?.signature) {
+      await this.transition("SELECTING_RECIPIENTS", "RECONCILING", "nothing to distribute", async (db) => {
+        await db.distributionRound.update({ where: { id: round.id }, data: { plannedRecipients: 0, deferReason: "No eligible recipient at selection time; purchased tokens carry over." } });
+      }, round.id);
+      return null;
+    }
+
+    const selection = selectRecipients({ campaignId: c.id, roundId: round.id, entropy: round.swap.signature, eligibleWallets: pool, count });
+    const allocation = allocateTokens(available, selection.selected.length);
+
+    await this.transition("SELECTING_RECIPIENTS", "DISTRIBUTING", "recipients selected", async (db) => {
+      // The (campaignId, wallet) unique constraint is the final guard against double allocation.
+      const inserted = await db.distributionRecipient.createMany({
+        data: selection.selected.map((wallet) => ({ campaignId: c.id, roundId: round.id, wallet, amount: bigToDec(allocation.amountPerRecipient) })),
+        skipDuplicates: true,
+      });
+      await db.distributionRound.update({
+        where: { id: round.id },
+        data: {
+          status: "DISTRIBUTING",
+          plannedRecipients: inserted.count,
+          amountPerRecipient: bigToDec(allocation.amountPerRecipient),
+          selectionAlgorithm: selection.algorithm,
+          selectionSeed: selection.seed,
+          eligibleSetHash: selection.eligibleSetHash,
+          eligibleSnapshot: { ...(snapshot as object), eligibleAtSelection: pool } as Prisma.InputJsonValue,
+        },
+      });
+    }, round.id);
+    return null;
+  }
+
+  // ───────────────────────────── stage 4: distribute ─────────────────────────────
+
+  private async distribute(c: LoadedCampaign): Promise<RoundResult | null> {
+    const { ctx } = this;
+    const round = await this.currentRound();
+    const amount = decToBig(round.amountPerRecipient);
+    if (!amount) {
+      await this.transition("DISTRIBUTING", "RECONCILING", "no allocation", undefined, round.id);
+      return null;
+    }
+    const params = this.distributionParams(c, amount);
+
+    // 1. Anything already signed must be resolved from its signature before sending more.
+    const submitted = await ctx.db.distributionRecipient.findMany({ where: { roundId: round.id, status: "SUBMITTED" } });
+    const bySignature = new Map<string, string[]>();
+    for (const r of submitted) if (r.signature) bySignature.set(r.signature, [...(bySignature.get(r.signature) ?? []), r.wallet]);
+    for (const [signature, wallets] of bySignature) {
+      const txRow = await ctx.db.blockchainTransaction.findUniqueOrThrow({ where: { signature } });
+      const outcome = await waitForConfirmation({ reader: ctx.reader, sleep: ctx.sleep, confirmTimeoutMs: 20_000 }, signature, Number(txRow.lastValidBlockHeight ?? 0n));
+      const pending = await this.applyBatchOutcome(c, round, params, wallets, outcome, signature);
+      if (pending) return pending;
+    }
+
+    // 2. Send what is still unsent, one batch at a time.
+    for (;;) {
+      const remaining = (await ctx.db.distributionRecipient.findMany({ where: { roundId: round.id, status: "SELECTED" }, orderBy: { id: "asc" }, select: { wallet: true } })).map((r) => r.wallet);
+      if (remaining.length === 0) break;
+      const first = remaining[0]!;
+      const batch = this.isolate.has(first) ? [first] : packBatches(params, remaining.filter((w) => !this.isolate.has(w)))[0]!;
+      const batchIndex = await ctx.db.blockchainTransaction.count({ where: { roundId: round.id, kind: "DISTRIBUTION_BATCH" } });
+
+      const outcome = await sendDistributionBatch({
+        runtime: { reader: ctx.reader, signer: ctx.signer, sleep: ctx.sleep },
+        params,
+        recipients: batch,
+        keyId: c.vault!.signerKeyId,
+        campaignId: c.id,
+        roundId: round.id,
+        onSigned: async ({ signature, lastValidBlockHeight }) => {
+          await ctx.db.$transaction(async (db) => {
+            await db.blockchainTransaction.create({
+              data: { signature, campaignId: c.id, roundId: round.id, kind: "DISTRIBUTION_BATCH", status: "SUBMITTED", batchIndex, lastValidBlockHeight: BigInt(lastValidBlockHeight), submittedAt: ctx.now() },
+            });
+            await db.distributionRecipient.updateMany({ where: { roundId: round.id, wallet: { in: batch }, status: "SELECTED" }, data: { status: "SUBMITTED", signature, batchIndex } });
+          });
+          await ctx.checkpoint?.("distribution:signed");
+        },
+      });
+      await ctx.checkpoint?.("distribution:broadcast");
+
+      if (outcome.status === "SIGNING_REJECTED") {
+        await this.transition("DISTRIBUTING", "FAILED", "signer rejected distribution", async (db) => {
+          await db.distributionRound.update({ where: { id: round.id }, data: { status: "FAILED", error: `Signer rejected a distribution batch: ${outcome.error}` } });
+          await writeAudit(db, { action: "SIGNER_REJECTED_DISTRIBUTION", targetType: "DistributionRound", targetId: round.id, after: { error: outcome.error } });
+        }, round.id, outcome.error);
+        return { outcome: "FAILED", roundId: round.id, error: outcome.error };
+      }
+      if (outcome.status === "SIMULATION_FAILED") {
+        await this.failOrIsolate(round, batch, `simulation failed: ${outcome.error}`);
+        continue;
+      }
+      const pending = await this.applyBatchOutcome(c, round, params, batch, outcome.status, outcome.signature);
+      if (pending) return pending;
+    }
+
+    await this.transition("DISTRIBUTING", "RECONCILING", "all batches resolved", async (db) => {
+      await db.distributionRound.update({ where: { id: round.id }, data: { status: "RECONCILING" } });
+    }, round.id);
+    return null;
+  }
+
+  /** Marks a batch that cannot be delivered: split it up, or fail the single recipient. */
+  private async failOrIsolate(round: LoadedRound, wallets: string[], reason: string): Promise<void> {
+    if (wallets.length > 1) {
+      for (const wallet of wallets) this.isolate.add(wallet);
+      await this.ctx.db.distributionRecipient.updateMany({ where: { roundId: round.id, wallet: { in: wallets } }, data: { status: "SELECTED", signature: null, batchIndex: null } });
+      return;
+    }
+    await this.ctx.db.distributionRecipient.updateMany({ where: { roundId: round.id, wallet: { in: wallets } }, data: { status: "FAILED", failure: reason.slice(0, 500) } });
+  }
+
+  private async applyBatchOutcome(c: LoadedCampaign, round: LoadedRound, params: DistributionParams, wallets: string[], outcome: "CONFIRMED" | "FAILED" | "EXPIRED" | "UNKNOWN", signature: string): Promise<RoundResult | null> {
+    const { ctx } = this;
+    if (outcome === "UNKNOWN") {
+      await ctx.db.blockchainTransaction.update({ where: { signature }, data: { status: "AMBIGUOUS" } });
+      return { outcome: "PENDING", roundId: round.id, detail: "a distribution batch is unconfirmed; it will be reconciled, not resent" };
+    }
+    if (outcome === "EXPIRED") {
+      // Definitely dead: the blockhash expired and the signature never appeared. Safe to rebuild.
+      await ctx.db.$transaction(async (db) => {
+        await db.blockchainTransaction.update({ where: { signature }, data: { status: "EXPIRED" } });
+        await db.distributionRecipient.updateMany({ where: { roundId: round.id, signature, status: "SUBMITTED" }, data: { status: "SELECTED", signature: null, batchIndex: null } });
+      });
+      if (++this.expiredBatches > MAX_EXPIRED_BATCHES) {
+        return { outcome: "PENDING", roundId: round.id, detail: "distribution batches keep expiring; will retry on the next run" };
+      }
+      return null;
+    }
+
+    const facts = await ctx.reader.getTransaction(signature);
+    if (!facts) {
+      await ctx.db.blockchainTransaction.update({ where: { signature }, data: { status: "AMBIGUOUS" } });
+      return { outcome: "PENDING", roundId: round.id, detail: "confirmed batch not yet readable from RPC" };
+    }
+    const vaultIndex = facts.accountKeys.indexOf(params.vault.toBase58());
+    const lamportsOut = vaultIndex === -1 ? 0n : (facts.preBalances[vaultIndex] ?? 0n) - (facts.postBalances[vaultIndex] ?? 0n);
+    const rent = lamportsOut > facts.feeLamports ? lamportsOut - facts.feeLamports : 0n;
+    const now = ctx.now();
+    const blockTime = facts.blockTime ? new Date(facts.blockTime * 1000) : now;
+
+    if (outcome === "FAILED" || facts.err) {
+      await ctx.db.$transaction(async (db) => {
+        await appendLedger(db, [{ campaignId: c.id, roundId: round.id, type: "NETWORK_FEE", asset: "SOL", amount: -facts.feeLamports, signature, idempotencyKey: `fee:${signature}` }]);
+        await db.blockchainTransaction.update({ where: { signature }, data: { status: "FAILED", feeLamports: facts.feeLamports, slot: BigInt(facts.slot), error: String(facts.err) } });
+        await db.distributionRound.update({ where: { id: round.id }, data: { feesLamports: { increment: facts.feeLamports } } });
+      });
+      await this.failOrIsolate(round, wallets, `transaction failed on-chain: ${String(facts.err)}`);
+      return null;
+    }
+
+    // Verify every recipient from the landed transaction's own token balances.
+    const delivered: string[] = [];
+    const postBalances = new Map<string, bigint>();
+    for (const wallet of wallets) {
+      const ata = getAssociatedTokenAddressSync(params.mint, new PublicKey(wallet), false, params.tokenProgram).toBase58();
+      const pre = facts.preTokenBalances.find((b) => b.account === ata)?.amount ?? 0n;
+      const post = facts.postTokenBalances.find((b) => b.account === ata)?.amount ?? 0n;
+      if (post - pre === params.amountPerRecipient) {
+        delivered.push(wallet);
+        postBalances.set(wallet, post);
+      }
+    }
+    const tokensOut = params.amountPerRecipient * BigInt(delivered.length);
+
+    await ctx.db.$transaction(async (db) => {
+      await appendLedger(db, [
+        { campaignId: c.id, roundId: round.id, type: "DISTRIBUTION_TOKEN_OUT", asset: "TOKEN", amount: -tokensOut, signature, idempotencyKey: `distribution:${signature}`, memo: `${delivered.length} recipients` },
+        { campaignId: c.id, roundId: round.id, type: "NETWORK_FEE", asset: "SOL", amount: -facts.feeLamports, signature, idempotencyKey: `fee:${signature}` },
+        { campaignId: c.id, roundId: round.id, type: "ACCOUNT_RENT", asset: "SOL", amount: -rent, signature, idempotencyKey: `rent:${signature}`, memo: "recipient token accounts" },
+      ]);
+      const updated = await db.distributionRecipient.updateMany({ where: { roundId: round.id, wallet: { in: delivered }, status: "SUBMITTED", signature }, data: { status: "CONFIRMED", confirmedAt: blockTime } });
+      await db.blockchainTransaction.update({ where: { signature }, data: { status: "CONFIRMED", slot: BigInt(facts.slot), blockTime, feeLamports: facts.feeLamports, confirmedAt: now } });
+      // `updated.count` is zero when this batch was already settled by an earlier run: counters stay untouched.
+      if (updated.count > 0) {
+        await db.distributionRound.update({
+          where: { id: round.id },
+          data: { confirmedRecipients: { increment: updated.count }, tokensDistributed: { increment: bigToDec(params.amountPerRecipient * BigInt(updated.count)) }, feesLamports: { increment: facts.feeLamports }, rentLamports: { increment: rent } },
+        });
+        await db.tokenBalanceSnapshot.createMany({ data: delivered.map((wallet) => ({ mint: c.mint, wallet, balance: bigToDec(postBalances.get(wallet) ?? 0n), slot: BigInt(facts.slot), observedAt: blockTime })) });
+      }
+    });
+    const undelivered = wallets.filter((w) => !delivered.includes(w));
+    if (undelivered.length) await this.failOrIsolate(round, undelivered, "transfer not observed in the confirmed transaction");
+
+    await ctx.events.publish({ type: "distribution.confirmed", campaignId: c.id, mint: c.mint, symbol: c.token.symbol, signature, amount: tokensOut.toString(), amountKind: "TOKEN_BASE_UNITS", data: { recipients: delivered.length, round: round.number } });
+    await ctx.checkpoint?.("distribution:settled");
+    return null;
+  }
+
+  // ───────────────────────────── stage 5: reconcile ─────────────────────────────
+
+  private async reconcile(c: LoadedCampaign): Promise<RoundResult | null> {
+    const { ctx } = this;
+    const round = await this.currentRound();
+    const now = ctx.now();
+
+    // A purchase whose outcome was ambiguous re-enters here; resolve it first.
+    if (round.swap && (round.swap.status === "SUBMITTED" || round.swap.status === "AMBIGUOUS")) {
+      throw new Error(`Round ${round.id} reached RECONCILING with an unresolved purchase`);
+    }
+
+    const unresolved = await ctx.db.distributionRecipient.count({ where: { roundId: round.id, status: { in: ["SELECTED", "SUBMITTED"] } } });
+    if (unresolved > 0) {
+      await this.transition("RECONCILING", "DISTRIBUTING", "unresolved recipients", undefined, round.id);
+      return null;
+    }
+
+    // Recipients that could not be paid received nothing; release them so a later round may select them.
+    const failed = await ctx.db.distributionRecipient.findMany({ where: { roundId: round.id, status: "FAILED" } });
+    const { vault, mint, tokenProgram } = this.keys(c);
+    const [lamports, tokenBalances, book] = await Promise.all([
+      ctx.reader.getBalance(vault),
+      readTokenBalances(ctx.reader, mint, tokenProgram, [vault.toBase58()]),
+      ledgerBalance(ctx.db, c.id),
+    ]);
+    const tokens = tokenBalances.get(vault.toBase58()) ?? 0n;
+
+    // On-chain may exceed the books (a deposit not ingested yet, an unsolicited token transfer).
+    // It must never be LESS than the books: that would mean funds left without a ledger entry.
+    const problems: string[] = [];
+    if (lamports < book.sol) problems.push(`vault holds ${lamports} lamports but the ledger expects at least ${book.sol}`);
+    if (tokens < book.token) problems.push(`vault holds ${tokens} token units but the ledger expects at least ${book.token}`);
+
+    if (problems.length) {
+      const error = `Reconciliation discrepancy: ${problems.join("; ")}`;
+      await this.transition("RECONCILING", "FAILED", "reconciliation discrepancy", async (db) => {
+        await db.distributionRound.update({ where: { id: round.id }, data: { status: "FAILED", error, completedAt: now } });
+        await writeAudit(db, { action: "RECONCILIATION_DISCREPANCY", targetType: "Campaign", targetId: c.id, after: { roundId: round.id, problems } });
+      }, round.id, error);
+      ctx.logger.error({ campaignId: c.id, roundId: round.id, problems }, "reconciliation discrepancy");
+      return { outcome: "FAILED", roundId: round.id, error };
+    }
+
+    const confirmed = await ctx.db.distributionRecipient.count({ where: { roundId: round.id, status: "CONFIRMED" } });
+    await this.transition("RECONCILING", "COMPLETED", "round reconciled", async (db) => {
+      if (failed.length) await db.distributionRecipient.deleteMany({ where: { roundId: round.id, status: "FAILED" } });
+      await db.distributionRound.update({
+        where: { id: round.id },
+        data: {
+          status: "COMPLETED",
+          completedAt: now,
+          error: failed.length ? `${failed.length} recipient(s) could not be paid and were released: ${failed.map((f) => `${f.wallet} (${f.failure ?? "unknown"})`).join(", ").slice(0, 1_500)}` : null,
+        },
+      });
+      await db.campaign.update({ where: { id: c.id }, data: { lastRoundAt: now, nextEligibleAt: new Date(now.getTime() + c.settings!.intervalSeconds * 1000) } });
+      await db.campaignVault.update({ where: { campaignId: c.id }, data: { confirmedBalanceLamports: lamports, balanceObservedAt: now } });
+    }, round.id);
+
+    const available = lamports > ctx.limits.operationalReserveLamports ? lamports - ctx.limits.operationalReserveLamports : 0n;
+    const next: CampaignState = c.pauseRequested ? "PAUSED" : available >= c.settings!.minRoundLamports ? "READY" : "AWAITING_FUNDS";
+    await this.transition("COMPLETED", next, "round complete");
+
+    await ctx.events.publish({ type: "round.completed", campaignId: c.id, mint: c.mint, symbol: c.token.symbol, data: { round: round.number, recipients: confirmed } });
+    this.finished = { outcome: "COMPLETED", roundId: round.id, recipients: confirmed };
+    return this.finished;
+  }
+}

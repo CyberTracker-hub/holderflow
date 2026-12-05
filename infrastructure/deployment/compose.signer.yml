@@ -1,0 +1,50 @@
+# SIGNER SERVER: the only machine that ever holds vault keys. Nothing else runs here.
+#
+#   sudo ./scripts/signer-up.sh
+#
+# The service is published on ONE address — the server's private-network IP — so only the
+# app server can reach it. It must never be reachable from the internet.
+name: holderflow-signer
+
+services:
+  signer:
+    image: holderflow-services
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.service
+    working_dir: /repo/apps/signer
+    env_file: ../../.env.signer
+    environment:
+      NODE_ENV: production
+      SIGNER_HOST: 0.0.0.0
+      SIGNER_PORT: "4100"
+      SIGNER_DATA_DIR: /data
+      # Secrets come from files, never from the environment: they do not appear in `docker inspect`.
+      SIGNER_MASTER_KEY_FILE: /run/secrets/signer_master_key
+      SIGNER_AUTH_TOKEN_FILE: /run/secrets/signer_auth_token
+    secrets: [signer_master_key, signer_auth_token]
+    volumes: ["signerdata:/data"]
+    ports: ["${SIGNER_BIND_IP:?Set SIGNER_BIND_IP to this server's private IP}:4100:4100"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp:mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 8s
+      retries: 5
+      start_period: 40s
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "10" }
+
+secrets:
+  signer_master_key:
+    file: ../../secrets/signer_master.key
+  signer_auth_token:
+    file: ../../secrets/signer_auth.token
+
+volumes:
+  signerdata:

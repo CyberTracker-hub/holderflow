@@ -1,0 +1,286 @@
+import { ASSOCIATED_TOKEN_PROGRAM_ID, NATIVE_MINT, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { ComputeBudgetProgram, PublicKey, SystemProgram, type TransactionInstruction } from "@solana/web3.js";
+
+/**
+ * Instruction allowlists. Every transaction a campaign vault signs is decoded and
+ * checked instruction by instruction — in the worker before requesting a signature and
+ * again, independently, inside the signing service. A transaction built by a third
+ * party (e.g. a swap API) is never signed on trust.
+ */
+
+export interface DistributionPolicy {
+  vault: PublicKey;
+  mint: PublicKey;
+  tokenProgram: PublicKey;
+  decimals: number;
+  amountPerRecipient: bigint;
+  /** Wallets (owners, not token accounts) that may be paid by this transaction. */
+  allowedRecipients: ReadonlySet<string>;
+  maxPriorityFeeMicroLamports: bigint;
+  maxComputeUnits: number;
+}
+
+export interface SwapPolicy {
+  vault: PublicKey;
+  /** The only token the vault may acquire. */
+  mint: PublicKey;
+  tokenProgram: PublicKey;
+  /** Programs that may appear as top-level instructions, in addition to the built-in set. */
+  venuePrograms: ReadonlySet<string>;
+  /** Upper bound on lamports wrapped into the vault's own wSOL account. */
+  maxWrapLamports: bigint;
+  maxPriorityFeeMicroLamports: bigint;
+  maxComputeUnits: number;
+}
+
+export type Violation = { index: number; rule: string; detail: string };
+
+const u64 = (data: Uint8Array, offset: number): bigint => new DataView(data.buffer, data.byteOffset, data.byteLength).getBigUint64(offset, true);
+const u32 = (data: Uint8Array, offset: number): number => new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(offset, true);
+const key = (ix: TransactionInstruction, i: number): PublicKey | undefined => ix.keys[i]?.pubkey;
+const isTokenProgram = (p: PublicKey) => p.equals(TOKEN_PROGRAM_ID) || p.equals(TOKEN_2022_PROGRAM_ID);
+
+function checkComputeBudget(ix: TransactionInstruction, index: number, maxPrice: bigint, maxUnits: number): Violation[] {
+  const tag = ix.data[0];
+  if (tag === 2 && ix.data.length === 5) {
+    return u32(ix.data, 1) <= maxUnits ? [] : [{ index, rule: "COMPUTE_UNIT_LIMIT", detail: `limit ${u32(ix.data, 1)} exceeds ${maxUnits}` }];
+  }
+  if (tag === 3 && ix.data.length === 9) {
+    return u64(ix.data, 1) <= maxPrice ? [] : [{ index, rule: "PRIORITY_FEE_CAP", detail: `price ${u64(ix.data, 1)} exceeds ${maxPrice}` }];
+  }
+  return [{ index, rule: "COMPUTE_BUDGET_INSTRUCTION", detail: `unsupported compute budget instruction ${tag}` }];
+}
+
+/** Only the vault may sign, and nobody else's signature may be required. */
+function checkSigners(instructions: readonly TransactionInstruction[], vault: PublicKey): Violation[] {
+  const violations: Violation[] = [];
+  instructions.forEach((ix, index) => {
+    for (const meta of ix.keys) {
+      if (meta.isSigner && !meta.pubkey.equals(vault)) {
+        violations.push({ index, rule: "UNEXPECTED_SIGNER", detail: meta.pubkey.toBase58() });
+      }
+    }
+  });
+  return violations;
+}
+
+/**
+ * A distribution transaction may contain only:
+ *   - compute budget instructions within caps,
+ *   - idempotent associated-token-account creation for an allowed recipient and the campaign mint,
+ *   - TransferChecked of exactly `amountPerRecipient` from the vault's token account to that recipient.
+ * Each recipient may be paid at most once per transaction.
+ */
+export function validateDistributionInstructions(instructions: readonly TransactionInstruction[], policy: DistributionPolicy): Violation[] {
+  const violations = checkSigners(instructions, policy.vault);
+  const vaultAta = getAssociatedTokenAddressSync(policy.mint, policy.vault, true, policy.tokenProgram);
+  const paid = new Set<string>();
+  const ataFor = (owner: string) => getAssociatedTokenAddressSync(policy.mint, new PublicKey(owner), false, policy.tokenProgram);
+  const recipientByAta = new Map([...policy.allowedRecipients].map((owner) => [ataFor(owner).toBase58(), owner]));
+
+  if (!isTokenProgram(policy.tokenProgram)) violations.push({ index: -1, rule: "TOKEN_PROGRAM", detail: "policy token program is not an SPL token program" });
+
+  instructions.forEach((ix, index) => {
+    if (ix.programId.equals(ComputeBudgetProgram.programId)) {
+      violations.push(...checkComputeBudget(ix, index, policy.maxPriorityFeeMicroLamports, policy.maxComputeUnits));
+      return;
+    }
+
+    if (ix.programId.equals(ASSOCIATED_TOKEN_PROGRAM_ID)) {
+      const [payer, ata, owner, mint, , tokenProgram] = [0, 1, 2, 3, 4, 5].map((i) => key(ix, i));
+      const okShape = ix.data.length === 1 && ix.data[0] === 1 && ix.keys.length === 6;
+      if (!okShape) violations.push({ index, rule: "ATA_INSTRUCTION", detail: "only CreateIdempotent is allowed" });
+      else if (!payer?.equals(policy.vault)) violations.push({ index, rule: "ATA_PAYER", detail: "payer must be the vault" });
+      else if (!mint?.equals(policy.mint)) violations.push({ index, rule: "ATA_MINT", detail: "wrong mint" });
+      else if (!tokenProgram?.equals(policy.tokenProgram)) violations.push({ index, rule: "ATA_TOKEN_PROGRAM", detail: "wrong token program" });
+      else if (!owner || !policy.allowedRecipients.has(owner.toBase58())) violations.push({ index, rule: "ATA_OWNER", detail: "owner is not a selected recipient" });
+      else if (!ata?.equals(ataFor(owner.toBase58()))) violations.push({ index, rule: "ATA_ADDRESS", detail: "address is not the canonical ATA" });
+      return;
+    }
+
+    if (ix.programId.equals(policy.tokenProgram)) {
+      const [source, mint, destination, authority] = [0, 1, 2, 3].map((i) => key(ix, i));
+      if (ix.data[0] !== 12 || ix.data.length !== 10 || ix.keys.length !== 4) {
+        violations.push({ index, rule: "TOKEN_INSTRUCTION", detail: "only TransferChecked is allowed" });
+        return;
+      }
+      const amount = u64(ix.data, 1);
+      const owner = destination ? recipientByAta.get(destination.toBase58()) : undefined;
+      if (!source?.equals(vaultAta)) violations.push({ index, rule: "TRANSFER_SOURCE", detail: "source must be the vault token account" });
+      if (!mint?.equals(policy.mint)) violations.push({ index, rule: "TRANSFER_MINT", detail: "wrong mint" });
+      if (!authority?.equals(policy.vault)) violations.push({ index, rule: "TRANSFER_AUTHORITY", detail: "authority must be the vault" });
+      if (ix.data[9] !== policy.decimals) violations.push({ index, rule: "TRANSFER_DECIMALS", detail: "wrong decimals" });
+      if (amount !== policy.amountPerRecipient) violations.push({ index, rule: "TRANSFER_AMOUNT", detail: `amount ${amount} differs from the planned amount` });
+      if (!owner) violations.push({ index, rule: "TRANSFER_DESTINATION", detail: "destination is not a selected recipient's token account" });
+      else if (paid.has(owner)) violations.push({ index, rule: "DUPLICATE_RECIPIENT", detail: owner });
+      else paid.add(owner);
+      return;
+    }
+
+    violations.push({ index, rule: "PROGRAM_NOT_ALLOWED", detail: ix.programId.toBase58() });
+  });
+
+  return violations;
+}
+
+/**
+ * A swap transaction may contain only:
+ *   - compute budget instructions within caps,
+ *   - creation of the vault's OWN associated token accounts,
+ *   - wrapping SOL into the vault's own wSOL account (System transfer + SyncNative),
+ *   - closing the vault's own wSOL account back to the vault,
+ *   - instructions of explicitly approved venue programs.
+ * It may never transfer, approve or re-assign tokens or lamports to any other party at
+ * the top level. What the venue program itself does is bounded by simulation: the
+ * executor and the signer both require SOL out ≤ budget and tokens in ≥ minimum.
+ */
+export function validateSwapInstructions(instructions: readonly TransactionInstruction[], policy: SwapPolicy): Violation[] {
+  const violations = checkSigners(instructions, policy.vault);
+  const wsolAta = getAssociatedTokenAddressSync(NATIVE_MINT, policy.vault, true, TOKEN_PROGRAM_ID);
+  const allowedAtaMints = [NATIVE_MINT.toBase58(), policy.mint.toBase58()];
+  let wrapped = 0n;
+  let venueInstructions = 0;
+
+  instructions.forEach((ix, index) => {
+    const program = ix.programId;
+
+    if (program.equals(ComputeBudgetProgram.programId)) {
+      violations.push(...checkComputeBudget(ix, index, policy.maxPriorityFeeMicroLamports, policy.maxComputeUnits));
+      return;
+    }
+
+    if (program.equals(SystemProgram.programId)) {
+      const isTransfer = ix.data.length === 12 && u32(ix.data, 0) === 2;
+      if (!isTransfer) violations.push({ index, rule: "SYSTEM_INSTRUCTION", detail: "only a transfer into the vault's own wSOL account is allowed" });
+      else if (!key(ix, 0)?.equals(policy.vault) || !key(ix, 1)?.equals(wsolAta)) {
+        violations.push({ index, rule: "SYSTEM_TRANSFER_DESTINATION", detail: "lamports may only be wrapped into the vault's own wSOL account" });
+      } else wrapped += u64(ix.data, 4);
+      return;
+    }
+
+    if (program.equals(ASSOCIATED_TOKEN_PROGRAM_ID)) {
+      const [payer, , owner, mint] = [0, 1, 2, 3].map((i) => key(ix, i));
+      const okShape = (ix.data.length === 0 || (ix.data.length === 1 && (ix.data[0] === 0 || ix.data[0] === 1))) && ix.keys.length === 6;
+      if (!okShape) violations.push({ index, rule: "ATA_INSTRUCTION", detail: "only Create/CreateIdempotent is allowed" });
+      else if (!payer?.equals(policy.vault) || !owner?.equals(policy.vault)) violations.push({ index, rule: "ATA_OWNER", detail: "token accounts may only be created for the vault itself" });
+      else if (!mint || !allowedAtaMints.includes(mint.toBase58())) violations.push({ index, rule: "ATA_MINT", detail: "only wSOL and the campaign mint are allowed" });
+      return;
+    }
+
+    if (isTokenProgram(program)) {
+      const tag = ix.data[0];
+      if (tag === 17 && key(ix, 0)?.equals(wsolAta)) return; // SyncNative on own wSOL account
+      if (tag === 9 && key(ix, 0)?.equals(wsolAta) && key(ix, 1)?.equals(policy.vault) && key(ix, 2)?.equals(policy.vault)) return; // close own wSOL → vault
+      violations.push({ index, rule: "TOKEN_INSTRUCTION", detail: `top-level token instruction ${tag} is not allowed in a swap` });
+      return;
+    }
+
+    if (policy.venuePrograms.has(program.toBase58())) {
+      venueInstructions++;
+      return;
+    }
+
+    violations.push({ index, rule: "PROGRAM_NOT_ALLOWED", detail: program.toBase58() });
+  });
+
+  if (wrapped > policy.maxWrapLamports) violations.push({ index: -1, rule: "WRAP_LIMIT", detail: `wraps ${wrapped} lamports, limit ${policy.maxWrapLamports}` });
+  if (venueInstructions === 0) violations.push({ index: -1, rule: "NO_VENUE_INSTRUCTION", detail: "transaction contains no swap instruction" });
+  return violations;
+}
+
+export interface RefundPolicy {
+  vault: PublicKey;
+  /** The creator wallet bound to the vault when its key was created. The only party a refund may pay. */
+  creator: PublicKey;
+  mint: PublicKey;
+  tokenProgram: PublicKey;
+  decimals: number;
+  maxPriorityFeeMicroLamports: bigint;
+  maxComputeUnits: number;
+}
+
+/**
+ * A refund returns what a closed campaign's vault still holds to its creator. The
+ * transaction may contain only:
+ *   - compute budget instructions within caps,
+ *   - idempotent creation of the creator's own associated token account for the campaign mint,
+ *   - one TransferChecked from the vault's token account to that account,
+ *   - closing the vault's token account back to the vault,
+ *   - one System transfer of lamports from the vault to the creator.
+ * No other destination exists in this policy, so a refund cannot be pointed anywhere else.
+ */
+export function validateRefundInstructions(instructions: readonly TransactionInstruction[], policy: RefundPolicy): Violation[] {
+  const violations = checkSigners(instructions, policy.vault);
+  if (!isTokenProgram(policy.tokenProgram)) violations.push({ index: -1, rule: "TOKEN_PROGRAM", detail: "policy token program is not an SPL token program" });
+  const vaultAta = getAssociatedTokenAddressSync(policy.mint, policy.vault, true, policy.tokenProgram);
+  const creatorAta = getAssociatedTokenAddressSync(policy.mint, policy.creator, true, policy.tokenProgram);
+  let solTransfers = 0;
+  let tokenTransfers = 0;
+  let closes = 0;
+
+  instructions.forEach((ix, index) => {
+    if (ix.programId.equals(ComputeBudgetProgram.programId)) {
+      violations.push(...checkComputeBudget(ix, index, policy.maxPriorityFeeMicroLamports, policy.maxComputeUnits));
+      return;
+    }
+
+    if (ix.programId.equals(SystemProgram.programId)) {
+      const isTransfer = ix.data.length === 12 && u32(ix.data, 0) === 2 && ix.keys.length === 2;
+      if (!isTransfer) violations.push({ index, rule: "SYSTEM_INSTRUCTION", detail: "only a transfer to the creator is allowed" });
+      else if (!key(ix, 0)?.equals(policy.vault)) violations.push({ index, rule: "REFUND_SOURCE", detail: "lamports must come from the vault" });
+      else if (!key(ix, 1)?.equals(policy.creator)) violations.push({ index, rule: "REFUND_DESTINATION", detail: "lamports may only be sent to the campaign creator" });
+      else if (++solTransfers > 1) violations.push({ index, rule: "DUPLICATE_INSTRUCTION", detail: "more than one lamport transfer" });
+      return;
+    }
+
+    if (ix.programId.equals(ASSOCIATED_TOKEN_PROGRAM_ID)) {
+      const [payer, ata, owner, mint, , tokenProgram] = [0, 1, 2, 3, 4, 5].map((i) => key(ix, i));
+      const okShape = ix.data.length === 1 && ix.data[0] === 1 && ix.keys.length === 6;
+      if (!okShape) violations.push({ index, rule: "ATA_INSTRUCTION", detail: "only CreateIdempotent is allowed" });
+      else if (!payer?.equals(policy.vault)) violations.push({ index, rule: "ATA_PAYER", detail: "payer must be the vault" });
+      else if (!owner?.equals(policy.creator)) violations.push({ index, rule: "ATA_OWNER", detail: "token accounts may only be created for the campaign creator" });
+      else if (!mint?.equals(policy.mint)) violations.push({ index, rule: "ATA_MINT", detail: "wrong mint" });
+      else if (!tokenProgram?.equals(policy.tokenProgram)) violations.push({ index, rule: "ATA_TOKEN_PROGRAM", detail: "wrong token program" });
+      else if (!ata?.equals(creatorAta)) violations.push({ index, rule: "ATA_ADDRESS", detail: "address is not the creator's canonical ATA" });
+      return;
+    }
+
+    if (ix.programId.equals(policy.tokenProgram)) {
+      const tag = ix.data[0];
+      if (tag === 12 && ix.data.length === 10 && ix.keys.length === 4) {
+        const [source, mint, destination, authority] = [0, 1, 2, 3].map((i) => key(ix, i));
+        if (!source?.equals(vaultAta)) violations.push({ index, rule: "TRANSFER_SOURCE", detail: "source must be the vault token account" });
+        if (!mint?.equals(policy.mint)) violations.push({ index, rule: "TRANSFER_MINT", detail: "wrong mint" });
+        if (!authority?.equals(policy.vault)) violations.push({ index, rule: "TRANSFER_AUTHORITY", detail: "authority must be the vault" });
+        if (ix.data[9] !== policy.decimals) violations.push({ index, rule: "TRANSFER_DECIMALS", detail: "wrong decimals" });
+        if (!destination?.equals(creatorAta)) violations.push({ index, rule: "REFUND_DESTINATION", detail: "tokens may only be sent to the campaign creator's token account" });
+        if (++tokenTransfers > 1) violations.push({ index, rule: "DUPLICATE_INSTRUCTION", detail: "more than one token transfer" });
+        return;
+      }
+      if (tag === 9 && ix.data.length === 1 && ix.keys.length === 3) {
+        if (!key(ix, 0)?.equals(vaultAta) || !key(ix, 1)?.equals(policy.vault) || !key(ix, 2)?.equals(policy.vault)) {
+          violations.push({ index, rule: "CLOSE_ACCOUNT", detail: "only the vault's own token account may be closed, back to the vault" });
+        } else if (++closes > 1) violations.push({ index, rule: "DUPLICATE_INSTRUCTION", detail: "more than one close" });
+        return;
+      }
+      violations.push({ index, rule: "TOKEN_INSTRUCTION", detail: `token instruction ${tag} is not allowed in a refund` });
+      return;
+    }
+
+    violations.push({ index, rule: "PROGRAM_NOT_ALLOWED", detail: ix.programId.toBase58() });
+  });
+
+  if (solTransfers + tokenTransfers + closes === 0) violations.push({ index: -1, rule: "EMPTY_REFUND", detail: "transaction returns nothing to the creator" });
+  return violations;
+}
+
+export class PolicyViolationError extends Error {
+  constructor(public readonly violations: Violation[]) {
+    super(`Transaction rejected by policy: ${violations.map((v) => `#${v.index} ${v.rule} (${v.detail})`).join("; ")}`);
+    this.name = "PolicyViolationError";
+  }
+}
+
+export function assertNoViolations(violations: Violation[]): void {
+  if (violations.length > 0) throw new PolicyViolationError(violations);
+}

@@ -1,0 +1,23 @@
+{
+  "name": "@holderflow/testing",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": {
+    "dev-db": "tsx src/dev-db.ts",
+    "local-pipeline": "tsx src/local-pipeline.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "@holderflow/blockchain": "workspace:*",
+    "@holderflow/database": "workspace:*",
+    "@holderflow/engine": "workspace:*",
+    "@holderflow/types": "workspace:*",
+    "@solana/spl-token": "^0.4.13",
+    "@solana/web3.js": "^1.98.4",
+    "embedded-postgres": "19.0.0-beta.20",
+    "tsx": "^4.20.6"
+  }
+}

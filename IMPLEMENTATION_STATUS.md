@@ -1,0 +1,143 @@
+# Implementation status
+
+Last updated: 2026-11-28, end of the second build session.
+
+**Read this first.** The system is built, tested and packaged for deployment on two servers. What has still **not** happened is any run against a live Solana cluster, Pump.fun, Jupiter, Helius or Pinata — the build environment cannot reach them. Every integration with those services is written against their official documentation and SDK types and is marked below as *unverified live*. The operator has decided to launch; the launch guide (`LANSERING.md`) therefore makes the first deployment the live test: devnet first, then mainnet with small amounts and every spending switch off until turned on by hand.
+
+Status values: **Completed** · **In progress** · **Blocked** · **Requires external credentials** · **Requires security review**
+
+## Changed in the second session
+
+| Change | Status |
+| --- | --- |
+| **Closed campaigns refund the creator.** Remaining SOL and tokens go to the creator wallet verified at registration; that address is bound to the vault key inside the signer and cannot be changed. Repeats automatically for SOL that arrives later. Owner can wind a campaign down the same way | Completed, tested (policy, signer, engine incl. three failure points, API) |
+| **No daily limit.** Deployment and signer 24-hour ceilings default to `unlimited`; a campaign's own daily limit is optional. Per-round and per-transaction limits remain | Completed, tested |
+| **Key custody decided.** Signer on its own server, private address only, encrypted key files, master key and token as file secrets, durable key writes, start-up key check, backup and restore scripts | Completed; run and inspected in containers |
+| **Deployment package.** One image for api/worker/indexer/signer/migrations, one per Next app, two compose files, Caddy TLS proxy, eight scripts | Completed; built and run with stand-in base images (below) |
+| **Preflight check** against live services, read-only | Completed; run in the stack. Its Solana and Jupiter checks could only fail here (no network) |
+| **Migrations** applied by the tested runner under an advisory lock instead of `prisma migrate deploy` | Completed |
+| **Launch-page uploads to IPFS** through Pinata | Completed in code, unverified live |
+| Fixes found on the way: a closed campaign could be "resumed" (flag only, no effect on funds); worker and indexer reported healthy with Redis unreachable; Redis had no password; the services image was built four times | Completed |
+
+## Verification run (this session)
+
+| Check | Result |
+| --- | --- |
+| `pnpm typecheck` | 17/17 packages pass (TypeScript strict, `noUncheckedIndexedAccess`) |
+| `pnpm lint` | 16/16 pass |
+| `pnpm test` | **173 tests pass** in 9 suites (core 28, analytics 5, config 7, security 19, database 9, blockchain 35, engine 36, signer 10, api 24) |
+| `pnpm build` | web and admin production builds succeed |
+| Playwright e2e | 10/10 pass against a locally running stack (installed Chrome) |
+| Docker images | All three build from a clean copy of the source |
+| Signer stack via `signer-init.sh` / `signer-up.sh` | Healthy; reachable only on the configured private address; 401 without the token; vault created; root filesystem read-only; runs as uid 1000; secrets absent from the environment; keys survive a restart |
+| App stack via `app-init.sh` / `app-up.sh` | Migrations applied; api, worker, indexer healthy; site, API and admin answer through Caddy by host name; security headers present; server-sent events stream through the proxy; no internal port published on the host; preflight runs and reaches the signer across the private address |
+| Backup / restore | Key backup made; server "lost"; restore with a wrong master key refused at start-up; restore with the right key brings back the same vault addresses. Database dump produced and inspected |
+| GitHub Actions workflow | **Not executed** |
+| Live devnet/mainnet run | **Not performed** |
+
+**What the container run did not cover.** Docker Hub is unreachable from the build environment, so the base images were local stand-ins: an Ubuntu 24.04 root filesystem with Node 22 in place of `node:22-bookworm-slim`, and Ubuntu's PostgreSQL 16, Redis 7.0 and Caddy 2.6 packages in place of `postgres:16-alpine`, `redis:7-alpine` and `caddy:2-alpine`. The Dockerfiles, compose files, Caddyfile and scripts are the real ones. Not covered: the official images themselves, TLS certificate issuance for a real domain, and `prisma generate` downloading its engine (bypassed here, as before).
+
+What the tests run on: a real PostgreSQL (embedded), real SPL Token program execution in LiteSVM (an in-process Solana VM), the production signing core, validators and ledger. Two things are labeled fixtures: the liquidity venue (`WrapFixtureAdapter`, which wraps SOL 1:1 because no AMM exists in the local VM) and Pump program state (stubbed, because the Pump program cannot run there).
+
+## Definition of done (from the brief)
+
+| Criterion | Status | Evidence / gap |
+| --- | --- | --- |
+| Application builds | Completed | `pnpm build` |
+| Works on desktop and mobile | Completed | Screenshots reviewed at 1440 and 390 px; e2e asserts no horizontal overflow |
+| Wallet authentication works | Completed (server) / In progress (browser) | Challenge, verify, replay, expiry and binding tested at API level. The browser wallet flow was not exercised with a real wallet extension |
+| Real token metadata can be retrieved | Requires external credentials | `inspectMint` is tested against real SPL programs locally; never run against a live RPC |
+| Campaigns persist in PostgreSQL | Completed | engine + api tests |
+| Vault deposits observed and reconciled | Completed (local VM) | Webhook path, RPC polling path, duplicates; `Web3ChainReader` itself unverified live |
+| Distribution jobs execute in a supported test environment | Completed (local VM) | Full rounds in LiteSVM; not yet on devnet or `solana-test-validator` |
+| Confirmed transactions can be verified | Completed (local VM) | Settlement from landed transactions; Solscan links only resolve on public clusters |
+| Duplicate distributions prevented | Completed | DB unique constraint under concurrency; five crash-recovery scenarios |
+| Financial accounting reconciles | Completed | Tests assert ledger == chain to the lamport after every scenario |
+| Analytics from actual data | Completed | No estimated values; unknowns are null |
+| Creators can pause and resume | Completed | engine + api tests, UI controls |
+| Administrative dashboard works | In progress | Built and builds; API tested; UI not exercised with a signed-in operator |
+| Automated tests pass | Completed | see above |
+| Deployment instructions complete | Completed (stand-in base images) | LANSERING.md, docs/DEPLOYMENT.md; scripts run end to end in containers. CI never run |
+| Unsupported integrations documented | Completed | INTEGRATIONS.md |
+| Mainnet execution disabled until authorized | Completed | Three independent gates, tested |
+
+## By phase
+
+### Phase 1 — Foundation: Completed
+Monorepo (pnpm + Turborepo), strict TypeScript, ESLint (bans `parseFloat`), Prisma schema with 23 models, migrations, append-only triggers, Redis wiring, design system, site structure, documentation site.
+
+Deviation: shadcn/ui components are hand-written in the same style (`packages/ui`, cva + tailwind-merge) rather than generated by the shadcn CLI. No Radix primitives; the wallet dialog uses the native `<dialog>`.
+
+### Phase 2 — Blockchain read layer: Completed in code, unverified live
+`ChainReader` with primary/fallback RPC, mint inspection (authorities, Token-2022 extensions, metadata from Token-2022 or Metaplex), Pump state via official SDK decoders, wallet authentication, transaction lookup.
+- **Requires external credentials:** an RPC URL to verify `Web3ChainReader` and `readPumpState` against real accounts.
+
+### Phase 3 — Campaign infrastructure: Completed
+Registration with on-chain creator evidence, settings with deployment ceilings, vault abstraction, append-only ledger, deposit detection (webhook hint + RPC reconciliation), source classification.
+
+### Phase 4 — Distribution infrastructure: Completed (local VM)
+Opt-in enrollment and opt-out, eligibility with transparent reasons, cost-aware planning, auditable selection, batching to the transaction size limit, idempotent ATA creation + checked transfers, reconciliation, crash recovery.
+- Not done: `solana-test-validator` runs (binary unavailable); LiteSVM was used instead.
+- Limitation: address lookup tables are not used for distribution batches (about 8–10 recipients per transaction).
+
+### Phase 5 — Swap integration: In progress
+Unified adapter interface with the seven capabilities, quote policy, simulation, restricted signing, budget enforcement — all tested with the fixture venue.
+- `JupiterAdapter` (Swap API v2 `/build`): **Requires external credentials** (`JUPITER_API_KEY`); request/response handling unit-tested, no live call.
+- `PumpCurveAdapter` (official SDK): type-checked only, **never executed**.
+- PumpSwap direct adapter: **not implemented** (migrated coins route through Jupiter).
+
+### Phase 6 — Analytics: Completed, with gaps
+Dashboards, retention windows (1h/24h/7d/30d) with incomplete-observation accounting, cost metrics, charts, leaderboard, network graph, live activity over SSE.
+- **Blocked on a data source:** token price, market cap, liquidity, trading volume, and SOL/USD history. Shown as unavailable. USD values stay null until a price feed writes `PriceSnapshot` rows.
+- Not implemented: "organic purchases" metric (cannot be identified reliably from recorded data); WebGL rendering (the graph is Canvas 2D with level-of-detail clustering and server-side sampling).
+- Analytics queries load all of a campaign's recipients and snapshots into memory; fine for thousands, needs SQL aggregation beyond that.
+
+### Phase 7 — Launchpad: In progress
+Launch form, preview, validation, upload hardening, `create_v2` transaction built with the official SDK for the user's wallet to sign, verification of the finalized transaction.
+- **Never executed** against the Pump program.
+- Metadata storage: IPFS through Pinata when `PINATA_JWT` is set (**requires external credentials**, unverified live); otherwise the creator pastes a metadata URI.
+- Fee routing is manual by design (verified instructions shown); HOLDERFLOW sends no fee-sharing transactions.
+
+### Phase 8 — Production hardening: In progress
+Done: threat model, RBAC, audit log, emergency switches, signer halt, rate limits, security headers, health endpoints, CI workflow, images and compose stacks built and run, deployment scripts, key backup and restore drill, preflight check, runbooks.
+- **Requires security review:** everything that touches funds — signer, instruction policies, round runner, refunds.
+- Not done: KMS/HSM key protection; error reporting and alerts (nothing notifies anyone when something stops); metrics; image scanning; load tests; Redis/database outage tests (only reasoned about, not simulated); re-validation of mint authorities before each round.
+
+### Phase 9 — Mainnet pilot: Requires external credentials
+The operator has asked for a launchable system. It is delivered with every spending switch off; turning them on is three manual steps (docs/DEPLOYMENT.md, "Activating spending"). Still outstanding, and stated to the operator: live verification of every integration (the devnet and small-amount mainnet steps in LANSERING.md), an independent security review, and legal review. None of these can be done from the build environment.
+
+## Other items from the brief
+
+| Item | Status |
+| --- | --- |
+| `programs/campaign-vault` (Anchor) | Design document only. **Requires security review** before any implementation holds funds |
+| Notifications | In-page live notifications from the event stream. The `Notification` table is unused; no email/push |
+| Theme controls | Not implemented (dark only, as the brand brief specifies) |
+| Protocol fee / business model | **Not implemented.** The platform earns nothing. A fee needs a rate, a treasury wallet and its own signing policy; it was not invented on the operator's behalf |
+| Premium plans, Stripe, SOL payments | Not implemented. `User.plan` column and env placeholders only |
+| Native token module | Not implemented, intentionally. Ticker is configurable branding only |
+| Demo mode | No demo data exists. `DEMO_MODE` is validated (refused in production) but nothing reads it. The local pipeline run fills a `localnet` database with real local-VM transactions instead |
+| Browser e2e of signed flows | Not automated: needs an injected Wallet Standard test wallet. The same flows are tested end to end at API and engine level |
+| Helius webhook address sync | Manual (add vault addresses to the webhook yourself) |
+| Creator-fee cranking | Not implemented (see INTEGRATIONS.md) |
+| Campaign closure refunds | Completed. Automatic, to the creator only (see above) |
+| Daily spending limits | Switched off by operator decision; still available per campaign and by configuration |
+
+## Known issues
+
+- Pump SDKs must be loaded through CommonJS (`pumpSdk.ts`); production bundling of api/worker has not been attempted — services run their TypeScript through `tsx`.
+- Prisma migrations were generated by `schema-to-sql.ts`, not `prisma migrate diff` (schema engine could not be downloaded). A test checks columns and nullability. They are applied by the project's own runner, which records them in `_hf_migrations`, not in Prisma's `_prisma_migrations` table.
+- The init migration was edited in place in this session (nullable daily limit, `REFUND` transaction kind). That is only acceptable because no database had been deployed; from the first deployment on, migrations are append-only.
+- The images are large (about 2.5 GB each unpacked) because services run from source with development dependencies installed.
+- `bigint: Failed to load bindings, pure JS will be used` is printed at start-up by a Solana dependency. It is a performance note, not an error.
+- A refund of leftover tokens needs a little SOL in the vault (fee, and rent if the creator has no token account yet). The 0.02 SOL reserve covers it; if a vault was drained below that, the refund reports what is missing.
+- In the sandbox `prisma generate` needed `PRISMA_ENGINES_CHECKSUM_IGNORE_MISSING=1 PRISMA_SCHEMA_ENGINE_BINARY=/bin/true`. With normal internet access neither is needed.
+- Sybil resistance is weak (SECURITY.md, T9).
+
+## Next steps, in order
+
+1. Operator: follow LANSERING.md on devnet and report what step 4 shows. That is the first live run of the Pump SDK paths (state reading, bonding-curve purchase, launch) and of the real base images.
+2. Operator: mainnet with small amounts; `./scripts/preflight.sh <mint>` checks a real Jupiter route against the purchase rules before anything is spent.
+3. Decide: protocol fee, legal review, security review.
+4. Error reporting and alerts.
+5. Vault keys behind a KMS/HSM `KeyEncryptor`.

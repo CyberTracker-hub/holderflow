@@ -1,0 +1,116 @@
+import { SigningCore, SigningRejectedError, type ChainReader, type KeyStore, type SigningAuditEntry, type SigningLimits, type SpendLog } from "@holderflow/blockchain";
+import { constantTimeEqual } from "@holderflow/security";
+import Fastify, { type FastifyInstance } from "fastify";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { z } from "zod";
+
+export interface SignerAppDeps {
+  reader: ChainReader;
+  keys: KeyStore;
+  spendLog: SpendLog;
+  limits: SigningLimits;
+  authToken: string;
+  /** Presence of this file halts all signing. Removing it requires host access — by design. */
+  haltFile: string;
+  auditFile: string;
+  logger?: boolean;
+}
+
+const IntentSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("SWAP"),
+    campaignId: z.string().min(1).max(64),
+    roundId: z.string().min(1).max(64),
+    mint: z.string().min(32).max(44),
+    tokenProgram: z.string().min(32).max(44),
+    maxLamportsOut: z.string().regex(/^\d+$/),
+    minTokensIn: z.string().regex(/^\d+$/),
+    venuePrograms: z.array(z.string().min(32).max(44)).min(1).max(8),
+  }),
+  z.object({
+    kind: z.literal("DISTRIBUTION"),
+    campaignId: z.string().min(1).max(64),
+    roundId: z.string().min(1).max(64),
+    mint: z.string().min(32).max(44),
+    tokenProgram: z.string().min(32).max(44),
+    decimals: z.number().int().min(0).max(18),
+    amountPerRecipient: z.string().regex(/^\d+$/),
+    recipients: z.array(z.string().min(32).max(44)).min(1).max(64),
+  }),
+  z.object({
+    kind: z.literal("REFUND"),
+    campaignId: z.string().min(1).max(64),
+    mint: z.string().min(32).max(44),
+    tokenProgram: z.string().min(32).max(44),
+    decimals: z.number().int().min(0).max(18),
+  }),
+]);
+
+const SignSchema = z.object({ keyId: z.string().regex(/^[A-Za-z0-9-]+$/), transaction: z.string().min(1).max(4_096), intent: IntentSchema });
+const VaultSchema = z.object({ label: z.string().min(1).max(80), refundAddress: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/) });
+
+/**
+ * The isolated signing service. It exposes exactly three operations — create a vault key
+ * (bound for life to its creator's refund address), sign a policy-conforming transaction,
+ * halt — and has no endpoint that exports a key, signs an arbitrary message, changes a
+ * limit or changes a refund address at runtime.
+ */
+export function buildSignerApp(deps: SignerAppDeps): FastifyInstance {
+  const app = Fastify({ logger: deps.logger ?? false, bodyLimit: 16_384 });
+  const halted = () => existsSync(deps.haltFile);
+
+  const core = new SigningCore({
+    reader: deps.reader,
+    keys: deps.keys,
+    spendLog: deps.spendLog,
+    limits: deps.limits,
+    killSwitch: halted,
+    audit: (entry: SigningAuditEntry) => {
+      appendFileSync(deps.auditFile, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+      app.log.info({ signing: entry }, "signing decision");
+    },
+  });
+
+  app.addHook("onRequest", async (request, reply) => {
+    if (request.url === "/health") return;
+    const header = request.headers.authorization ?? "";
+    if (!constantTimeEqual(header, `Bearer ${deps.authToken}`)) {
+      app.log.warn({ ip: request.ip, url: request.url }, "unauthorized signer request");
+      return reply.code(401).send({ error: "unauthorized" });
+    }
+  });
+
+  app.get("/health", { logLevel: "warn" }, async () => ({ status: halted() ? "halted" : "ok" }));
+
+  app.post("/v1/vaults", async (request, reply) => {
+    const body = VaultSchema.safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: "invalid request" });
+    if (halted()) return reply.code(503).send({ error: "signing is halted" });
+    try {
+      return await core.createVault(body.data.label, body.data.refundAddress);
+    } catch {
+      return reply.code(400).send({ error: "invalid refund address" });
+    }
+  });
+
+  app.post("/v1/sign", async (request, reply) => {
+    const body = SignSchema.safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: "invalid request" });
+    try {
+      return { signature: await core.sign(body.data) };
+    } catch (error) {
+      if (error instanceof SigningRejectedError) return reply.code(422).send({ error: error.reason });
+      app.log.error({ error: String(error) }, "signer failure");
+      return reply.code(500).send({ error: "internal signer error" });
+    }
+  });
+
+  /** Emergency stop. One-way over the network: resuming requires removing the halt file on the host. */
+  app.post("/v1/halt", async (request) => {
+    writeFileSync(deps.haltFile, JSON.stringify({ at: new Date().toISOString(), ip: request.ip }), { mode: 0o600 });
+    app.log.warn({ ip: request.ip }, "signing halted");
+    return { status: "halted" };
+  });
+
+  return app;
+}
