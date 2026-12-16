@@ -46,8 +46,8 @@ jobs:
         continue-on-error: true
         working-directory: packages/blockchain
         run: |
-          free -m; nproc; ulimit -v; ulimit -s; node -v; cat /proc/sys/vm/overcommit_memory
-          node -e "const {LiteSVM}=require('litesvm'); console.log('module loaded'); const a=new LiteSVM(); console.log('bare VM ok'); const b=new LiteSVM().withSigverify(false); console.log('sigverify off ok'); const c=new LiteSVM().withNativeMints(); console.log('native mints ok'); console.log('balance', c.getBalance(new (require('@solana/web3.js').PublicKey)('11111111111111111111111111111111')))"
+          lscpu | grep -E "Model name|Flags" | cut -c1-400
+          npx vitest run --reporter=verbose 2>&1 | tail -40
       - run: pnpm test --concurrency=1
       - run: pnpm build
 
