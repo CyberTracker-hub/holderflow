@@ -42,7 +42,7 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       # --concurrency=1: test suites share the one PostgreSQL service database.
-      - run: pnpm test -- --concurrency=1
+      - run: pnpm test --concurrency=1
       - run: pnpm build
 
   e2e:
