@@ -37,7 +37,7 @@ jobs:
       - run: pnpm db:generate
       - name: Migrations match the schema
         run: |
-          pnpm --filter @holderflow/database run sql > /tmp/schema.sql
+          pnpm --filter @holderflow/database exec tsx scripts/schema-to-sql.ts > /tmp/schema.sql
           diff /tmp/schema.sql packages/database/prisma/migrations/20261128000000_init/migration.sql
       - run: pnpm typecheck
       - run: pnpm lint
