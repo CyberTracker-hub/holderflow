@@ -42,6 +42,12 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       # --concurrency=1: test suites share the one PostgreSQL service database.
+      - name: Local VM diagnostics
+        continue-on-error: true
+        working-directory: packages/blockchain
+        run: |
+          free -m; nproc; ulimit -v; ulimit -s; node -v; cat /proc/sys/vm/overcommit_memory
+          node -e "const {LiteSVM}=require('litesvm'); console.log('module loaded'); const a=new LiteSVM(); console.log('bare VM ok'); const b=new LiteSVM().withSigverify(false); console.log('sigverify off ok'); const c=new LiteSVM().withNativeMints(); console.log('native mints ok'); console.log('balance', c.getBalance(new (require('@solana/web3.js').PublicKey)('11111111111111111111111111111111')))"
       - run: pnpm test --concurrency=1
       - run: pnpm build
 
