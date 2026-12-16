@@ -42,12 +42,6 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       # --concurrency=1: test suites share the one PostgreSQL service database.
-      - name: Local VM diagnostics
-        continue-on-error: true
-        working-directory: packages/blockchain
-        run: |
-          lscpu | grep -E "Model name|Flags" | cut -c1-400
-          npx vitest run --reporter=verbose 2>&1 | tail -40
       - run: pnpm test --concurrency=1
       - run: pnpm build
 
