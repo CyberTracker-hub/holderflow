@@ -98,6 +98,14 @@ No route sends funds to a chosen address, changes a vault address or edits the l
 | T14 | Webhook forgery | Shared-secret header; payload is only a hint | Attacker with the secret can make us look up transactions (cost only) |
 | T15 | Dependency compromise | Lockfile, `pnpm audit` in CI, build scripts allowlisted (`onlyBuiltDependencies`) | Supply-chain risk remains; pin and review before mainnet |
 
+## Third-party packages
+
+CI runs `pnpm audit --prod --audit-level high` and fails on any high or critical advisory. State on 2026-12-16:
+
+- Patched through version overrides in `package.json` (all reached only through other packages): `toml` 3 → 5.0.1 (via the Pump SDK's Anchor dependency), `effect` → 3.22.6 (via Prisma's config loader), `cross-spawn` → 7.1.2 (via the wallet adapter's React Native tooling), `semver` → patched 7.x. The Pump SDK was confirmed to load with the newer TOML parser, and the full test suite passes.
+- **Accepted, not fixed: `bigint-buffer` (GHSA-3gc7-fjrx-p6mg).** Reached through `@solana/spl-token`. No patched version exists. The advisory describes a buffer overflow in `toBigIntLE()` that can crash the process — availability only, no disclosure or tampering. This project does not build the package's native add-on (it is absent from `pnpm.onlyBuiltDependencies`; services print "bigint: Failed to load bindings, pure JS will be used" at start-up), so the JavaScript fallback runs. The advisory itself does not say which code path is affected; reading it as the native path is this project's judgement, not the advisory's statement. A crash here would stop a service, which restarts and resumes from persisted state. Do not add `bigint-buffer` to the build allowlist. Revisit when `@solana/spl-token` drops the dependency.
+- Four moderate advisories remain in `jayson` (a dependency of `@solana/web3.js`): `uuid` and `stream-json`. Their fixes are major-version jumps inside someone else's package and were not forced.
+
 ## Not done yet
 
 - Independent security review. **Strongly advised before holding other people's funds.** The operator has decided to launch; this item is still open.
