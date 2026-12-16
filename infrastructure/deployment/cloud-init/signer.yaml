@@ -8,6 +8,8 @@
 package_update: true
 packages: [git, curl, ca-certificates, openssl]
 runcmd:
+  # Small servers run out of memory while building the images; swap gets them through it.
+  - [bash, -c, "fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab"]
   - [bash, -c, "curl -fsSL https://get.docker.com | sh"]
   - [bash, -c, "git clone --depth 1 https://github.com/CyberTracker-hub/holderflow /opt/holderflow"]
   - [bash, -c, "export HOME=/root; cd /opt/holderflow && SIGNER_NETWORK=devnet SIGNER_RPC_URL=https://api.devnet.solana.com SIGNER_BIND_IP=auto SIGNER_MAX_TX_SOL=5 SIGNER_PAIRING=1 ./scripts/signer-init.sh 2>&1 | tee /root/holderflow-install.log"]

@@ -11,7 +11,9 @@
 package_update: true
 packages: [git, curl, ca-certificates, openssl]
 runcmd:
+  # Small servers run out of memory while building the images; swap gets them through it.
+  - [bash, -c, "fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab"]
   - [bash, -c, "curl -fsSL https://get.docker.com | sh"]
   - [bash, -c, "git clone --depth 1 https://github.com/CyberTracker-hub/holderflow /opt/holderflow"]
   - [bash, -c, "export HOME=/root; cd /opt/holderflow && NETWORK=devnet DOMAIN='DOMAIN' ACME_EMAIL='EMAIL' RPC_URL=https://api.devnet.solana.com BROWSER_RPC_URL=https://api.devnet.solana.com JUPITER_API_KEY=' ' HELIUS_WEBHOOK_SECRET=$(openssl rand -hex 24) SIGNER_URL=http://SIGNER_IP:4100 SIGNER_PAIR=1 OWNER_WALLET='OWNER_WALLET' MAX_ROUND_SOL=5 ./scripts/app-init.sh 2>&1 | tee /root/holderflow-install.log"]
-  - [bash, -c, "export HOME=/root; cd /opt/holderflow && ./scripts/app-up.sh 2>&1 | tee -a /root/holderflow-install.log"]
+  - [bash, -c, "export HOME=/root COMPOSE_PARALLEL_LIMIT=1; cd /opt/holderflow && ./scripts/app-up.sh 2>&1 | tee -a /root/holderflow-install.log"]
