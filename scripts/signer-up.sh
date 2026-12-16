@@ -5,6 +5,14 @@ source "$(dirname "$0")/lib.sh"
 need docker
 [ -f .env.signer ] || die "Run ./scripts/signer-init.sh first."
 compose() { docker compose --env-file .env.signer -f infrastructure/deployment/compose.signer.yml "$@"; }
+if [ -e .pairing-requested ]; then
+  # Open the one-time pairing window in the signer's data volume, then forget the request.
+  compose build signer
+  docker volume create holderflow-signer_signerdata >/dev/null
+  docker run --rm --network none -v holderflow-signer_signerdata:/data --user 0 holderflow-services sh -c ': > /data/PAIRING && chown node:node /data /data/PAIRING'
+  rm -f .pairing-requested
+  note "Pairing window opened: the first request to /v1/pair in the next two hours receives the access token."
+fi
 compose up -d --build
 say "Waiting for the signer to report healthy…"
 for _ in $(seq 1 40); do

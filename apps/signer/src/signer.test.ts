@@ -133,6 +133,44 @@ describe("signing service API", () => {
     expect(readdirSync(join(dir, "keys"))).toHaveLength(1);
   });
 
+  it("hands the token to the first caller exactly once, only while a fresh pairing file exists", async () => {
+    const pair = (app: ReturnType<typeof buildSignerApp>) => app.inject({ method: "POST", url: "/v1/pair" });
+    const build = (dir: string, extra: { pairingFile?: string; pairingTtlMs?: number }) =>
+      buildSignerApp({ reader: new LiteSvmChainReader(), keys: new EncryptedFileKeyStore(join(dir, "keys"), new LocalAesEncryptor(masterKey)), spendLog: new FileSpendLog(join(dir, "spend.jsonl")), limits: { maxLamportsPerTransaction: 1_000_000_000n, maxLamportsPerDay: null, maxPriorityFeeMicroLamports: 200_000n, maxComputeUnits: 1_400_000, allowedVenuePrograms: new Set() }, authToken: TOKEN, haltFile: join(dir, "HALT"), auditFile: join(dir, "audit.jsonl"), ...extra });
+
+    // Not configured (mainnet): the endpoint gives nothing away.
+    const d1 = mkdtempSync(join(tmpdir(), "hf-pair-"));
+    expect((await pair(build(d1, {}))).statusCode).toBe(410);
+
+    // Configured but no pairing file: closed.
+    const d2 = mkdtempSync(join(tmpdir(), "hf-pair-"));
+    const file = join(d2, "PAIRING");
+    const app = build(d2, { pairingFile: file });
+    expect((await pair(app)).statusCode).toBe(410);
+
+    // File present: several callers at once, exactly one gets the token.
+    writeFileSync(file, "");
+    const answers = await Promise.all([pair(app), pair(app), pair(app), pair(app)]);
+    expect(answers.filter((a) => a.statusCode === 200)).toHaveLength(1);
+    expect(answers.filter((a) => a.statusCode === 410)).toHaveLength(3);
+    expect(answers.find((a) => a.statusCode === 200)!.json()).toEqual({ token: TOKEN });
+    expect((await pair(app)).statusCode).toBe(410);
+    expect(readdirSync(d2)).toContain("PAIRING.used");
+    // Pairing unlocks nothing else: every other route still needs the token.
+    expect((await app.inject({ method: "POST", url: "/v1/vaults", payload: { label: "x", refundAddress: CREATOR } })).statusCode).toBe(401);
+    expect((await app.inject({ method: "GET", url: "/v1/pair" })).statusCode).toBe(401);
+    const audit = readFileSync(join(d2, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { kind: string; outcome: string });
+    expect(audit.filter((e) => e.kind === "PAIRING" && e.outcome === "GRANTED")).toHaveLength(1);
+
+    // A pairing file left lying around is refused once it is too old — and is consumed by the attempt.
+    const d3 = mkdtempSync(join(tmpdir(), "hf-pair-"));
+    const stale = join(d3, "PAIRING");
+    writeFileSync(stale, "");
+    const old = build(d3, { pairingFile: stale, pairingTtlMs: -1 });
+    expect((await pair(old)).statusCode).toBe(410);
+    expect((await pair(build(d3, { pairingFile: stale }))).statusCode).toBe(410);
+  });
+
   it("signs a refund only to the creator bound at vault creation, over HTTP", async () => {
     const { app, reader } = setup();
     const created = await app.inject({ method: "POST", url: "/v1/vaults", headers: auth, payload: { label: "campaign", refundAddress: CREATOR } });

@@ -56,6 +56,8 @@ const app = buildSignerApp({
   authToken: env.SIGNER_AUTH_TOKEN,
   haltFile: join(env.SIGNER_DATA_DIR, "HALT"),
   auditFile: join(env.SIGNER_DATA_DIR, "audit.jsonl"),
+  // Never on mainnet: there the token is carried by the operator, not handed out over the network.
+  pairingFile: env.SIGNER_NETWORK === "mainnet-beta" ? undefined : join(env.SIGNER_DATA_DIR, "PAIRING"),
   logger: true,
 });
 

@@ -1,0 +1,17 @@
+#cloud-config
+# APP SERVER, unattended TEST installation (devnet). Paste as "Cloud config" when creating the
+# server, after replacing the four values in capitals. Create the signer server first.
+#
+#   DOMAIN         your domain, e.g. example.com  (DNS for it, api. and admin. must point here)
+#   EMAIL          address for TLS certificate notices
+#   OWNER_WALLET   your Solana wallet address (signs in to the operator console)
+#   SIGNER_IP      the signer server's private address, e.g. 10.0.0.2
+#
+# Spending stays OFF. Nothing here turns it on.
+package_update: true
+packages: [git, curl, ca-certificates, openssl]
+runcmd:
+  - [bash, -c, "curl -fsSL https://get.docker.com | sh"]
+  - [bash, -c, "git clone --depth 1 https://github.com/CyberTracker-hub/holderflow /opt/holderflow"]
+  - [bash, -c, "export HOME=/root; cd /opt/holderflow && NETWORK=devnet DOMAIN='DOMAIN' ACME_EMAIL='EMAIL' RPC_URL=https://api.devnet.solana.com BROWSER_RPC_URL=https://api.devnet.solana.com JUPITER_API_KEY=' ' HELIUS_WEBHOOK_SECRET=$(openssl rand -hex 24) SIGNER_URL=http://SIGNER_IP:4100 SIGNER_PAIR=1 OWNER_WALLET='OWNER_WALLET' MAX_ROUND_SOL=5 ./scripts/app-init.sh 2>&1 | tee /root/holderflow-install.log"]
+  - [bash, -c, "export HOME=/root; cd /opt/holderflow && ./scripts/app-up.sh 2>&1 | tee -a /root/holderflow-install.log"]

@@ -1,7 +1,7 @@
 import { SigningCore, SigningRejectedError, type ChainReader, type KeyStore, type SigningAuditEntry, type SigningLimits, type SpendLog } from "@holderflow/blockchain";
 import { constantTimeEqual } from "@holderflow/security";
 import Fastify, { type FastifyInstance } from "fastify";
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 
 export interface SignerAppDeps {
@@ -13,8 +13,17 @@ export interface SignerAppDeps {
   /** Presence of this file halts all signing. Removing it requires host access — by design. */
   haltFile: string;
   auditFile: string;
+  /**
+   * One-time pairing, for unattended test installations only. While this file exists and is
+   * younger than `pairingTtlMs`, the first caller of POST /v1/pair receives the access token
+   * and the file is consumed. Leave undefined (as on mainnet) to have no such endpoint.
+   */
+  pairingFile?: string;
+  pairingTtlMs?: number;
   logger?: boolean;
 }
+
+export const DEFAULT_PAIRING_TTL_MS = 2 * 60 * 60 * 1000;
 
 const IntentSchema = z.discriminatedUnion("kind", [
   z.object({
@@ -71,8 +80,23 @@ export function buildSignerApp(deps: SignerAppDeps): FastifyInstance {
     },
   });
 
+  /**
+   * Consumes the pairing file. The rename is atomic, so of several simultaneous callers
+   * exactly one succeeds; afterwards — or once the file is too old — pairing is closed for good.
+   */
+  const claimPairing = (): boolean => {
+    if (!deps.pairingFile) return false;
+    try {
+      const age = Date.now() - statSync(deps.pairingFile).mtimeMs;
+      renameSync(deps.pairingFile, `${deps.pairingFile}.used`);
+      return age <= (deps.pairingTtlMs ?? DEFAULT_PAIRING_TTL_MS);
+    } catch {
+      return false;
+    }
+  };
+
   app.addHook("onRequest", async (request, reply) => {
-    if (request.url === "/health") return;
+    if (request.url === "/health" || (request.method === "POST" && request.url === "/v1/pair")) return;
     const header = request.headers.authorization ?? "";
     if (!constantTimeEqual(header, `Bearer ${deps.authToken}`)) {
       app.log.warn({ ip: request.ip, url: request.url }, "unauthorized signer request");
@@ -81,6 +105,20 @@ export function buildSignerApp(deps: SignerAppDeps): FastifyInstance {
   });
 
   app.get("/health", { logLevel: "warn" }, async () => ({ status: halted() ? "halted" : "ok" }));
+
+  /**
+   * Hands the access token to the first caller, once. The service listens only on a private
+   * address, so "the first caller" is the app server being installed next to it. This trades
+   * a human carrying the token between two servers for trust in that private network during
+   * the pairing window — acceptable for a test network, and not offered on mainnet.
+   */
+  app.post("/v1/pair", async (request, reply) => {
+    const granted = claimPairing();
+    appendFileSync(deps.auditFile, `${JSON.stringify({ at: new Date().toISOString(), kind: "PAIRING", outcome: granted ? "GRANTED" : "REFUSED", ip: request.ip })}\n`, { mode: 0o600 });
+    app.log.warn({ ip: request.ip, granted }, "pairing request");
+    if (!granted) return reply.code(410).send({ error: "pairing is closed" });
+    return { token: deps.authToken };
+  });
 
   app.post("/v1/vaults", async (request, reply) => {
     const body = VaultSchema.safeParse(request.body);

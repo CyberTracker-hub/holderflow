@@ -19,6 +19,25 @@ ask JUPITER_API_KEY "Jupiter API key (leave empty on devnet)" " "
 ask HELIUS_WEBHOOK_SECRET "Helius webhook secret (press Enter to generate one)" "$(random_hex 24)"
 ask SIGNER_URL "Signer address from signer-init (http://10.x.x.x:4100)"
 [[ "$SIGNER_URL" =~ ^http://(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|127\.|signer) ]] || die "The signer address must be a private-network address."
+if [ "${SIGNER_PAIR-}" = "1" ] && [ -z "${SIGNER_TOKEN-}" ]; then
+  [ "$NETWORK" = "mainnet-beta" ] && die "Pairing is not available on mainnet: paste the token from signer-init."
+  need curl
+  say "Fetching the access token from the signer (one-time pairing)…"
+  for _ in $(seq 1 120); do
+    # One request per attempt: body, then the status code on the last line.
+    answer="$(curl -s -m 8 -w '\n%{http_code}' -X POST "$SIGNER_URL/v1/pair" 2>/dev/null || true)"
+    status="$(printf '%s' "$answer" | tail -n 1)"
+    if [ "$status" = "200" ]; then
+      SIGNER_TOKEN="$(printf '%s' "$answer" | sed -n 's/.*"token":"\([0-9a-f]\{32,\}\)".*/\1/p')"
+      break
+    fi
+    # 410: the window is closed or already used. Waiting will not help.
+    [ "$status" = "410" ] && die "The signer's pairing window is closed or was already used. Set up a fresh signer, or paste the token by hand."
+    sleep 15
+  done
+  [ -n "$SIGNER_TOKEN" ] || die "The signer at $SIGNER_URL did not answer within 30 minutes."
+  note "Paired."
+fi
 ask SIGNER_TOKEN "Signer token from signer-init"
 [ "${#SIGNER_TOKEN}" -ge 32 ] || die "That token is too short; copy it exactly as signer-init printed it."
 ask OWNER_WALLET "Your own Solana wallet address (becomes the OWNER of the operator console)"

@@ -12,6 +12,7 @@ case "$SIGNER_NETWORK" in devnet|mainnet-beta) ;; *) die "Network must be devnet
 ask SIGNER_RPC_URL "Solana RPC address for the signer (https://…)"
 [[ "$SIGNER_RPC_URL" == https://* ]] || die "The RPC address must start with https://"
 ask SIGNER_BIND_IP "This server's PRIVATE network IP (the app server will call it here, e.g. 10.0.0.3)"
+if [ "$SIGNER_BIND_IP" = "auto" ]; then SIGNER_BIND_IP="$(private_ip)" || die "No private network address (10.x) found on this server."; fi
 [[ "$SIGNER_BIND_IP" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|127\.) ]] || die "$SIGNER_BIND_IP is not a private address. The signer must never listen on a public IP."
 ask SIGNER_MAX_TX_SOL "Largest single transaction the signer will sign, in SOL" "5"
 
@@ -22,6 +23,10 @@ if [ "$SIGNER_NETWORK" = "mainnet-beta" ]; then
   [ "$MAINNET_CONFIRM" = "I_UNDERSTAND_THIS_SIGNS_REAL_SOL" ] || die "Not confirmed."
   SIGNER_MAINNET_ACK="$MAINNET_CONFIRM"
 fi
+
+# Unattended test installations: the app server fetches the access token itself, once, over
+# the private network (see POST /v1/pair in apps/signer). Never on mainnet.
+if [ "${SIGNER_PAIRING-}" = "1" ] && [ "$SIGNER_NETWORK" = "mainnet-beta" ]; then die "Pairing is not available on mainnet: carry the token to the app server yourself."; fi
 
 umask 077
 mkdir -p secrets backups
@@ -46,6 +51,15 @@ SIGNER_MAX_DAILY_SOL=unlimited
 SIGNER_MAX_PRIORITY_FEE_MICROLAMPORTS=200000
 ENV
 chmod 600 .env.signer
+
+if [ "${SIGNER_PAIRING-}" = "1" ]; then
+  : > .pairing-requested
+  say "Done (unattended test installation)."
+  note "The master key is in secrets/signer_master.key on this server and was not printed."
+  note "The app server will fetch the access token once from http://$SIGNER_BIND_IP:4100 within two hours of start."
+  note "Start the signer:  sudo ./scripts/signer-up.sh"
+  exit 0
+fi
 
 say "Done. Two things to do NOW:"
 cat <<MSG

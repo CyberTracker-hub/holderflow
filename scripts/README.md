@@ -13,6 +13,8 @@ Deployment scripts. Each one says at the top which server it runs on. `LANSERING
 | `preflight.sh [mint]` | app | Read-only check of every live dependency. Signs and sends nothing |
 | `app-backup.sh` | app | `pg_dump` into `backups/`, keeps two weeks |
 
+`infrastructure/deployment/cloud-init/signer.yaml` and `app.yaml` run the same scripts unattended at a server's first boot, for a devnet installation: paste them as "Cloud config" when creating the servers (signer first). They rely on one-time pairing between the servers; see SECURITY.md.
+
 All of them were run in a container environment during the build (see IMPLEMENTATION_STATUS.md for what that did and did not cover).
 
 Development scripts live next to their package:

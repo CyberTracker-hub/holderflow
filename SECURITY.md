@@ -16,6 +16,8 @@ The operator's decision for this deployment (2026-11-28):
 - Key files are flushed to disk before a vault address is returned. The signer refuses to start unless the master key opens every key file.
 - Backups (`scripts/signer-backup.sh`) contain only encrypted key files. The master key is written down once at installation and kept off the server. Restore is scripted and was rehearsed (`scripts/signer-restore.sh`).
 
+**Unattended test installations (devnet only).** `infrastructure/deployment/cloud-init/` installs both servers at first boot with nobody typing anything. To avoid a person carrying the access token between the servers, the signer then offers one-time pairing: while a pairing file exists in its data volume and is under two hours old, the first `POST /v1/pair` receives the token and the file is consumed (atomic rename; later calls get 410, also after a restart). This trusts the private network for that window: whoever can reach the signer's private address first gets the token. The endpoint does not exist on mainnet — `signer-init.sh` and `app-init.sh` both refuse pairing there, and the service is started without a pairing file path. In this mode the master key is not printed; it exists only in `secrets/` on the signer server, so a devnet installation made this way has no off-server copy of it.
+
 This is envelope encryption with a locally held master key, not a KMS or HSM: someone with root on the signer server can read vault keys. That is threat T1 and remains the largest single risk.
 
 ## Trust boundaries

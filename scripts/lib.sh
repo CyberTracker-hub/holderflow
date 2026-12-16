@@ -18,3 +18,14 @@ ask() {
 need() { command -v "$1" >/dev/null 2>&1 || die "$1 is not installed. See docs/DEPLOYMENT.md, 'Before you start'."; }
 random_hex()    { openssl rand -hex "$1"; }
 random_base64() { openssl rand -base64 "$1" | tr -d '\n'; }
+
+# First private (RFC 1918, 10.x) address on this machine; waits for the private network interface.
+private_ip() {
+  local ip
+  for _ in $(seq 1 60); do
+    ip="$(ip -4 -o addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -E '^10\.' | head -1 || true)"
+    [ -n "$ip" ] && { printf '%s' "$ip"; return 0; }
+    sleep 2
+  done
+  return 1
+}

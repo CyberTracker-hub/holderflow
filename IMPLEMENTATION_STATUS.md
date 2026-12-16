@@ -17,6 +17,7 @@ Status values: **Completed** · **In progress** · **Blocked** · **Requires ext
 | **Preflight check** against live services, read-only | Completed; run in the stack. Its Solana and Jupiter checks could only fail here (no network) |
 | **Migrations** applied by the tested runner under an advisory lock instead of `prisma migrate deploy` | Completed |
 | **Launch-page uploads to IPFS** through Pinata | Completed in code, unverified live |
+| **Unattended devnet installation** (cloud-init files, automatic private-address detection, one-time signer pairing; not available on mainnet) | Completed; pairing run end to end in containers (single use, closed after restart, token never logged). The cloud-init files themselves have not been run on a real server |
 | Fixes found on the way: a closed campaign could be "resumed" (flag only, no effect on funds); worker and indexer reported healthy with Redis unreachable; Redis had no password; the services image was built four times | Completed |
 
 ## Verification run (this session)

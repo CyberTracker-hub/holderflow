@@ -1,0 +1,14 @@
+#cloud-config
+# SIGNER SERVER, unattended TEST installation (devnet). Paste as "Cloud config" when creating
+# the server. It installs Docker, fetches the code, creates the signer's keys on this machine
+# and opens a one-time pairing window so the app server can fetch the access token itself.
+#
+# Not for mainnet: there, run scripts/signer-init.sh by hand so that you — and only you —
+# see the master key and carry the token.
+package_update: true
+packages: [git, curl, ca-certificates, openssl]
+runcmd:
+  - [bash, -c, "curl -fsSL https://get.docker.com | sh"]
+  - [bash, -c, "git clone --depth 1 https://github.com/CyberTracker-hub/holderflow /opt/holderflow"]
+  - [bash, -c, "export HOME=/root; cd /opt/holderflow && SIGNER_NETWORK=devnet SIGNER_RPC_URL=https://api.devnet.solana.com SIGNER_BIND_IP=auto SIGNER_MAX_TX_SOL=5 SIGNER_PAIRING=1 ./scripts/signer-init.sh 2>&1 | tee /root/holderflow-install.log"]
+  - [bash, -c, "export HOME=/root; cd /opt/holderflow && ./scripts/signer-up.sh 2>&1 | tee -a /root/holderflow-install.log"]
