@@ -52,6 +52,13 @@ async function issue(store: MemoryNonceStore, wallet: Keypair, overrides: Partia
 }
 
 describe("wallet authentication", () => {
+  it("does not open with a Sign-In With Solana header, so wallets show it as a plain message", async () => {
+    const { message } = await issue(new MemoryNonceStore(), Keypair.generate(), { action: "REGISTER_CAMPAIGN", resource: "So11111111111111111111111111111111111111112" });
+    expect(message).not.toMatch(/wants you to sign in with your .* account:/);
+    expect(message).toContain("holderflow.test asks you to approve this request with your Solana wallet:");
+    expect(message).toContain("Action: REGISTER_CAMPAIGN");
+  });
+
   it("accepts a correctly signed challenge exactly once (replay protection)", async () => {
     const store = new MemoryNonceStore();
     const wallet = Keypair.generate();

@@ -46,10 +46,17 @@ export class MemoryNonceStore implements NonceStore {
 
 export const generateNonce = (): string => randomBytes(24).toString("base64url");
 
-/** Human-readable, domain-bound message in the style of Sign-In With Solana. */
+/**
+ * Human-readable, domain-bound message. It deliberately does NOT open with the Sign-In With
+ * Solana header ("… wants you to sign in with your Solana account:"): wallets such as Phantom
+ * recognise that header, parse the rest against the strict SIWS grammar and refuse to show a
+ * message that carries anything else. This challenge has its own fields (Action, Resource), so
+ * it is presented as a plain message, which every wallet displays as written. The binding to
+ * domain, address, nonce, action and expiry is enforced by verifyChallenge, not by the wallet.
+ */
 export function buildChallengeMessage(p: ChallengeParams): string {
   const lines = [
-    `${p.domain} wants you to sign in with your Solana account:`,
+    `${p.domain} asks you to approve this request with your Solana wallet:`,
     p.address,
     "",
     p.statement,

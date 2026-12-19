@@ -136,7 +136,7 @@ describe("authentication", () => {
   it("signs a wallet in with a domain-bound, single-use challenge", async () => {
     const wallet = Keypair.generate();
     const proof = await proofFor(wallet, "SIGN_IN");
-    expect(proof.message).toContain("localhost:3000 wants you to sign in with your Solana account:");
+    expect(proof.message).toContain("localhost:3000 asks you to approve this request with your Solana wallet:");
     expect(proof.message).toMatch(/Nonce: \S+\nIssued At: .+\nExpiration Time: .+\nAction: SIGN_IN/);
 
     const ok = await app.inject({ method: "POST", url: "/v1/auth/verify", payload: proof });
