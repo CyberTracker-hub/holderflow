@@ -4,7 +4,11 @@
 source "$(dirname "$0")/lib.sh"
 need docker
 [ -f .env.production ] || die "Run ./scripts/app-init.sh first."
+# Building the images side by side runs small servers out of memory.
+export COMPOSE_PARALLEL_LIMIT="${COMPOSE_PARALLEL_LIMIT:-1}"
 compose() { docker compose --env-file .env.production -f infrastructure/deployment/compose.app.yml "$@"; }
+browser_rpc="$(sed -n 's/^NEXT_PUBLIC_SOLANA_RPC_URL=//p' .env.production | head -1)"
+[[ "$browser_rpc" == https://* ]] || die "NEXT_PUBLIC_SOLANA_RPC_URL in .env.production must be an https:// address. It is compiled into the website, so never put a private key there."
 compose up -d --build
 say "Waiting for the API…"
 for _ in $(seq 1 60); do

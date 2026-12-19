@@ -15,6 +15,7 @@ ask RPC_URL "Solana RPC address for the servers (https://…, keep this one priv
 [[ "$RPC_URL" == https://* ]] || die "The RPC address must start with https://"
 if [ "$NETWORK" = "mainnet-beta" ]; then public_default="https://api.mainnet-beta.solana.com"; else public_default="https://api.devnet.solana.com"; fi
 ask BROWSER_RPC_URL "Solana RPC address the website may show to visitors (never a private key)" "$public_default"
+[[ "$BROWSER_RPC_URL" == https://* ]] || die "The website's RPC address must start with https:// (press Enter to accept the suggested one)."
 ask JUPITER_API_KEY "Jupiter API key (leave empty on devnet)" " "
 ask PINATA_JWT "Pinata JWT for image and metadata upload (optional, press Enter to skip)" " "
 ask HELIUS_WEBHOOK_SECRET "Helius webhook secret (press Enter to generate one)" "$(random_hex 24)"
