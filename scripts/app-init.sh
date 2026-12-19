@@ -43,6 +43,12 @@ ask SIGNER_TOKEN "Signer token from signer-init"
 ask OWNER_WALLET "Your own Solana wallet address (becomes the OWNER of the operator console)"
 [[ "$OWNER_WALLET" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || die "That is not a Solana address."
 ask MAX_ROUND_SOL "Largest single round, in SOL (must not exceed the signer's limit)" "5"
+# Test installations may start with execution on. It spends devnet SOL only, which has no value.
+EXECUTION=false
+if [ "${DEVNET_EXECUTION-}" = "1" ]; then
+  [ "$NETWORK" = "devnet" ] || die "DEVNET_EXECUTION only applies to devnet. On mainnet, turn spending on by hand as LANSERING.md describes."
+  EXECUTION=true
+fi
 
 umask 077
 cat > .env.production <<ENV
@@ -87,7 +93,7 @@ REDIS_PASSWORD=$(random_hex 24)
 ADMIN_WALLETS=$OWNER_WALLET:OWNER
 
 # --- Spending switches: everything is OFF until you turn it on (see LANSERING.md) -------
-DISTRIBUTION_EXECUTION_ENABLED=false
+DISTRIBUTION_EXECUTION_ENABLED=$EXECUTION
 MAINNET_EXECUTION_ENABLED=false
 MAINNET_EXECUTION_ACK=
 

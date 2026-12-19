@@ -1,0 +1,8 @@
+{
+  "name": "Devnet Test",
+  "symbol": "DTEST",
+  "description": "Test token on Solana devnet for trying a HOLDERFLOW installation. It has no value.",
+  "image": "https://raw.githubusercontent.com/CyberTracker-hub/holderflow/main/docs/devnet-test/token.png",
+  "showName": true,
+  "createdOn": "https://pump.fun"
+}

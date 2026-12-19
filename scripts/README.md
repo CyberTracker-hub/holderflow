@@ -10,6 +10,7 @@ Deployment scripts. Each one says at the top which server it runs on. `LANSERING
 | `signer-restore.sh` | signer | Puts a backup onto a freshly initialised signer server, given the original master key |
 | `app-init.sh` | app | Once: asks for domain, RPC, signer address and owner wallet; writes `.env.production` with generated secrets |
 | `app-up.sh` | app | Builds and starts (or updates) everything, waits for health, then runs the preflight check |
+| `devnet-autoupdate.sh` | both, devnet only | `install` makes a test server follow the main branch (checked every 5 minutes), `remove` stops it. Refuses on mainnet |
 | `preflight.sh [mint]` | app | Read-only check of every live dependency. Signs and sends nothing |
 | `app-backup.sh` | app | `pg_dump` into `backups/`, keeps two weeks |
 
