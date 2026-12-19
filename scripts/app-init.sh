@@ -16,6 +16,7 @@ ask RPC_URL "Solana RPC address for the servers (https://…, keep this one priv
 if [ "$NETWORK" = "mainnet-beta" ]; then public_default="https://api.mainnet-beta.solana.com"; else public_default="https://api.devnet.solana.com"; fi
 ask BROWSER_RPC_URL "Solana RPC address the website may show to visitors (never a private key)" "$public_default"
 ask JUPITER_API_KEY "Jupiter API key (leave empty on devnet)" " "
+ask PINATA_JWT "Pinata JWT for image and metadata upload (optional, press Enter to skip)" " "
 ask HELIUS_WEBHOOK_SECRET "Helius webhook secret (press Enter to generate one)" "$(random_hex 24)"
 ask SIGNER_URL "Signer address from signer-init (http://10.x.x.x:4100)"
 [[ "$SIGNER_URL" =~ ^http://(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|127\.|signer) ]] || die "The signer address must be a private-network address."
@@ -75,6 +76,8 @@ NEXT_PUBLIC_SOLANA_RPC_URL=$BROWSER_RPC_URL
 # --- Integrations ------------------------------------------------------------------
 JUPITER_API_URL=https://api.jup.ag/swap/v2
 JUPITER_API_KEY=$(echo "$JUPITER_API_KEY" | tr -d ' ')
+# Lets "Launch a token" upload the image and metadata. Empty: creators paste their own metadata link.
+PINATA_JWT=$(echo "$PINATA_JWT" | tr -d ' ')
 HELIUS_API_KEY=
 # Use exactly this value as the webhook's authHeader in the Helius dashboard.
 HELIUS_WEBHOOK_SECRET=$HELIUS_WEBHOOK_SECRET

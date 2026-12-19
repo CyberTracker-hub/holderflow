@@ -11,7 +11,7 @@ Dette er oppskriften fra tom server til en plattform som kjører. Følg den oven
 | To Linux-servere i samme private nett | Én til nettsiden, én bare til nøklene | For eksempel Hetzner Cloud: to servere i samme prosjekt med et privat nettverk. Ubuntu 24.04. App-serveren trenger minst 4 GB minne og 40 GB disk, signeringsserveren klarer seg med 2 GB |
 | Et domene | Nettsiden, API og adminpanel | Hvilken som helst registrar. Du trenger tre DNS-pekere: `dittdomene.no`, `api.dittdomene.no`, `admin.dittdomene.no`, alle til app-serverens offentlige IP |
 | Solana RPC-nøkkel | All lesing og sending på Solana | Helius eller en annen leverandør. Lag to nøkler: én til app-serveren og én til signeringsserveren |
-| Jupiter API-nøkkel | Kjøp av tokens som har forlatt bonding curve | Jupiters utviklerportal. Trengs bare på mainnet |
+| Jupiter API-nøkkel | Kjøp av tokens som har forlatt bonding curve | Jupiters utviklerportal (developers.jup.ag/portal). Trengs bare på mainnet |
 | En Solana-lommebok som er din | Du logger inn i adminpanelet med den | Phantom eller Solflare. Bruk en egen lommebok, ikke den du handler med |
 | Pinata-nøkkel (valgfritt) | Så «Launch a token» kan laste opp bilde selv | pinata.cloud. Uten den må den som lanserer lime inn en ferdig metadata-lenke |
 
@@ -75,7 +75,7 @@ cd /opt/holderflow
 sudo ./scripts/app-init.sh
 ```
 
-Skriptet spør om domene, e-post, RPC-adresse, Jupiter-nøkkel, signeringsadressen og tokenet fra steg 2, og din egen lommebokadresse. Det lager alle passord selv.
+Skriptet spør om domene, e-post, RPC-adresse, Jupiter-nøkkel, Pinata-nøkkel (valgfri), signeringsadressen og tokenet fra steg 2, og din egen lommebokadresse. Det lager alle passord selv.
 
 ```bash
 sudo ./scripts/app-up.sh
