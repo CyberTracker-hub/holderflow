@@ -95,6 +95,8 @@ function world(): World {
     events,
     limits: { ...DEFAULT_LIMITS, operationalReserveLamports: SOL / 50n, globalMaxRoundLamports: SOL, globalMaxDailyLamports: 5n * SOL, maxSlippageBps: 300n, maxPriceImpactBps: 500n, maxPriorityFeeMicroLamports: 200_000n },
     network: "localnet",
+    // Off by default in production; on here because most of this suite predates the switch and covers closing.
+    refundsEnabled: true,
     executionBlocks: async () => blocks as never,
     readPumpState: async () => pump,
     now: () => new Date(clock.ms),
@@ -1045,6 +1047,28 @@ describe("closing a campaign returns its funds to the creator", () => {
     expect(await refund(w, campaignId)).toMatchObject({ outcome: "REFUNDED" });
     expect(await w.reader.getBalance(new PublicKey(admin))).toBe(0n);
     expect(await w.reader.getBalance(creatorOf(w))).toBeGreaterThan((SOL * 99n) / 100n);
+  });
+
+  it("where vault funds stay in the coin, a campaign cannot be closed and nothing is ever paid to the creator", async () => {
+    const w = world();
+    w.ctx.refundsEnabled = false;
+    const { campaignId, vault } = await register(w);
+    await ingestSignature(w.ctx, await fund(w, vault, SOL));
+    const creatorBefore = await w.reader.getBalance(w.creator.publicKey);
+
+    await expect(closeAs(w, campaignId)).rejects.toMatchObject({ code: "CLOSING_DISABLED" });
+    await expect(applyCampaignAction(w.ctx, campaignId, "close", { wallet: "Owner", role: "OWNER" })).rejects.toMatchObject({ code: "CLOSING_DISABLED" });
+    expect(await stateOf(campaignId)).toBe("READY");
+    // Pausing still works; it stops rounds and releases nothing.
+    expect(await applyCampaignAction(w.ctx, campaignId, "pause", { wallet: w.creator.publicKey.toBase58(), role: "CREATOR" })).toMatchObject({ state: "PAUSED" });
+
+    // Even a campaign that is somehow CLOSED gets nothing back.
+    await database.db.campaign.update({ where: { id: campaignId }, data: { state: "CLOSED" } });
+    const sentBefore = w.reader.sent.length;
+    expect(await refund(w, campaignId)).toMatchObject({ outcome: "SKIPPED", reason: expect.stringContaining("stay in the coin") });
+    expect(w.reader.sent.length).toBe(sentBefore);
+    expect(await w.reader.getBalance(w.creator.publicKey)).toBe(creatorBefore);
+    await expectBooksMatchChain(w, campaignId, vault);
   });
 
   it("runs with no daily limit when neither the creator nor the deployment sets one", async () => {

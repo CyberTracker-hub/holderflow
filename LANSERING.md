@@ -197,15 +197,21 @@ Med `holders` gjelder dette:
 - Ingen nye holdere kommer til på denne måten. Alle som får, holder tokenet fra før.
 - Noen kan kjøpe rett før en runde, få sin del og selge etterpå. Det kan ikke hindres når holdere belønnes etter saldo.
 
-## Når en kampanje stenges
+## Pengene i vaulten blir i coinen
 
-Pengene går til creator. Slik virker det:
+Det som kommer inn i en vault, kan bare brukes til å kjøpe tokenet og dele det ut. Ingenting betales tilbake til creator.
 
-- Creator trykker «Close campaign». Det kan ikke angres.
-- SOL og tokens som ligger igjen i vaulten, sendes til creator-lommeboken. Det er den lommeboken som ble verifisert som creator da kampanjen ble registrert.
-- Adressen ble låst til vault-nøkkelen da vaulten ble laget. Ingen kan endre den etterpå, heller ikke du eller en som kommer seg inn i databasen.
-- Kommer det mer SOL til vaulten senere, sendes det også tilbake, automatisk, når det er mer enn 0,002 SOL.
-- Du som eier kan stenge en kampanje fra adminpanelet. Pengene går også da til kampanjens creator.
+- En kampanje kan ikke stenges. Creator kan sette den på pause og starte den igjen. Pause stopper rundene, men frigjør ingen penger.
+- Signeringsserveren nekter å signere en utbetaling til creator, uansett hva resten av systemet ber om.
+- `./scripts/preflight.sh` har en linje «Vault funds». Den skal si at signeringsserveren nekter. Sier den WARN, må signeringsserveren oppdateres.
+- Dette gjelder også SOL som noen sender rett til vaulten. Send bare det som skal brukes på coinen.
+
+To ting du ikke kan love noen:
+
+- Det er programvaren og du som drifter den som håndhever dette, ikke et program på kjeden. Du kan selv skru det av (se under).
+- Pump.fun kan flytte creator-feesene til en coin. Creator kan ikke endre en låst fordeling.
+
+Skru på tilbakebetaling igjen (for eksempel hvis siden skal legges ned): sett `CREATOR_REFUNDS_ENABLED=true` i `.env.production` på app-serveren og `SIGNER_REFUNDS_ENABLED=true` i `.env.signer` på signeringsserveren, og kjør `app-up.sh` og `signer-up.sh`. Da kan creator stenge kampanjen og få det som ligger igjen sendt til creator-lommeboken, som er den eneste adressen en vault kan betale til.
 
 ## Backup
 

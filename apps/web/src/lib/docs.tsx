@@ -1,6 +1,6 @@
 import { brand } from "@holderflow/config/branding";
 import type { ReactNode } from "react";
-import { API_URL, PAYS_HOLDERS } from "./api";
+import { API_URL, CREATOR_REFUNDS, PAYS_HOLDERS } from "./api";
 
 export interface DocPage {
   slug: string;
@@ -133,12 +133,23 @@ export const DOCS: DocPage[] = [
     body: (
       <>
         <p><strong>Campaign vaults are custodial.</strong> Each vault is a normal Solana account. Its key is generated and held, encrypted, inside an isolated signing service. No other part of the system has the key, and no API returns it.</p>
-        <p>The signing service signs only three kinds of transaction: a purchase of the campaign's token, transfers of that token to the selected recipients, and — once a campaign is closed — the return of what is left to the campaign's creator. It decodes each transaction itself, applies an instruction allowlist, simulates the effect and enforces its own spending limits before signing.</p>
+        <p>The signing service signs only these kinds of transaction: a purchase of the campaign's token, transfers of that token to the recipients of a round, collection of the coin's Pump.fun creator fees into the vault{CREATOR_REFUNDS ? ", and — once a campaign is closed — the return of what is left to the campaign's creator" : ""}. It decodes each transaction itself, applies an instruction allowlist, simulates the effect and enforces its own spending limits before signing.</p>
         <p>These restrictions are enforced by {B}'s software, not by an on-chain program. If the signing service were compromised, vault funds could be stolen. That is the honest trust assumption of the current design.</p>
-        <h2>Closing a campaign</h2>
-        <p>Closing is final and stops all future rounds. The SOL and tokens left in the vault are then sent to the creator wallet — the wallet that was verified on-chain when the campaign was registered. That address is stored with the vault key when the vault is created and cannot be changed afterwards, by the creator, by an administrator or by anyone with access to the database. The signing service refuses a refund to any other address.</p>
-        <p>If SOL keeps arriving after closing (for example because Pump.fun fee sharing still points at the vault), it is returned the same way, automatically, once it exceeds 0.002 SOL. Smaller amounts wait until the creator asks for them on the campaign page. Each refund pays an ordinary network fee from the vault and appears in the campaign ledger and the activity list.</p>
-        <p>There is no other withdrawal. A campaign has to be closed before anything is returned.</p>
+        {CREATOR_REFUNDS ? (
+          <>
+            <h2>Closing a campaign</h2>
+            <p>Closing is final and stops all future rounds. The SOL and tokens left in the vault are then sent to the creator wallet — the wallet that was verified on-chain when the campaign was registered. That address is stored with the vault key when the vault is created and cannot be changed afterwards, by the creator, by an administrator or by anyone with access to the database. The signing service refuses a refund to any other address.</p>
+            <p>If SOL keeps arriving after closing (for example because Pump.fun fee sharing still points at the vault), it is returned the same way, automatically, once it exceeds 0.002 SOL. Smaller amounts wait until the creator asks for them on the campaign page. Each refund pays an ordinary network fee from the vault and appears in the campaign ledger and the activity list.</p>
+            <p>There is no other withdrawal. A campaign has to be closed before anything is returned.</p>
+          </>
+        ) : (
+          <>
+            <h2>What enters a vault stays in the coin</h2>
+            <p>A campaign on this deployment cannot be closed, and nothing in its vault is ever paid back: not to the creator, not to the operator. SOL that reaches the vault — creator fees routed to it on Pump.fun, or SOL sent to it directly — is only used to buy the campaign's token and to deliver that token to recipients. The signing service refuses to sign a payout to a creator even if the rest of the system asked for one; each campaign page says whether the signer on this deployment does.</p>
+            <p>A creator can pause and resume a campaign. Pausing stops rounds; it does not release funds. Send a vault only what you want spent on the coin.</p>
+            <p>Two limits on that promise, stated plainly. It is enforced by {B}'s software and by whoever operates it, not by an on-chain program: the operator of a deployment could change its configuration. And where creator fees go is decided on Pump.fun: a creator cannot change a locked fee split, but Pump.fun itself can re-point a coin's creator fees.</p>
+          </>
+        )}
         <h2>Planned: program-controlled vaults</h2>
         <p>A Solana program holding vault funds in program-derived accounts could enforce these rules on-chain. It is designed but not deployed, and it will not hold mainnet funds before an independent security audit.</p>
       </>

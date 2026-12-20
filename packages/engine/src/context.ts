@@ -48,6 +48,11 @@ export interface EngineContext {
   db: Db;
   /** Defaults to "ENROLLED". */
   recipientMode?: RecipientMode;
+  /**
+   * Whether a campaign can be closed and its vault paid back to the creator. Unset or false:
+   * what enters a vault stays in the coin.
+   */
+  refundsEnabled?: boolean;
   /** Where accrued creator fees are read from and collected. Absent: fees are never collected. */
   feeSource?: CreatorFeeSource;
   reader: ChainReader;

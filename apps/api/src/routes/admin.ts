@@ -50,6 +50,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: ApiDeps): void {
       queues,
       inactiveIntegrations: deps.inactive,
       recipientMode: deps.env.RECIPIENT_MODE,
+      creatorRefunds: deps.env.CREATOR_REFUNDS_ENABLED,
     };
   });
 

@@ -52,6 +52,8 @@ async function boot() {
   const pump: PumpState = { ...PUMP_STATE_NOT_PUMP, venue: "PUMP_BONDING_CURVE", bondingCurve: "FixtureCurve", quoteIsSol: true, creator: creator.publicKey.toBase58() };
   const env = loadEnv({
     NODE_ENV: "test",
+    // Closing and refunds are off by default; this suite covers them, so they are switched on here.
+    CREATOR_REFUNDS_ENABLED: "true",
     DATABASE_URL: database.url,
     REDIS_URL: "redis://unused",
     SOLANA_RPC_URL: "http://localhost:8899",
@@ -68,6 +70,7 @@ async function boot() {
     events: hub,
     limits: { ...DEFAULT_LIMITS, operationalReserveLamports: SOL / 50n, globalMaxRoundLamports: SOL, globalMaxDailyLamports: 5n * SOL, maxSlippageBps: 300n, maxPriceImpactBps: 500n, maxPriorityFeeMicroLamports: 200_000n },
     network: "localnet",
+    refundsEnabled: true,
     executionBlocks: async () => [],
     readPumpState: async () => pump,
     now: () => new Date(),
@@ -247,6 +250,23 @@ describe("campaign registration and creator controls", () => {
 });
 
 describe("closing a campaign", () => {
+  it("where vault funds stay in the coin, refuses to close and tells the page so", async () => {
+    const { campaignId } = (await registerCampaign()).json() as { campaignId: string };
+    const mine = await signIn(creator);
+    ctx.refundsEnabled = false;
+    try {
+      const closed = await app.inject({ method: "POST", url: `/v1/campaigns/${campaignId}/close`, headers: mine });
+      expect(closed.statusCode).toBe(409);
+      expect(closed.json()).toMatchObject({ error: { code: "CLOSING_DISABLED" } });
+      expect(queue.refunds).toEqual([]);
+      expect((await database.db.campaign.findUniqueOrThrow({ where: { id: campaignId } })).state).not.toBe("CLOSED");
+      // Pausing is still the creator's to use.
+      expect((await app.inject({ method: "POST", url: `/v1/campaigns/${campaignId}/pause`, headers: mine })).statusCode).toBe(200);
+    } finally {
+      ctx.refundsEnabled = true;
+    }
+  });
+
   it("queues the return of the vault to the creator, and takes no destination from anyone", async () => {
     const { campaignId } = (await registerCampaign()).json() as { campaignId: string };
     const url = `/v1/campaigns/${campaignId}`;

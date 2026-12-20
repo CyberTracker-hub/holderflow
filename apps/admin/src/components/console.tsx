@@ -23,6 +23,7 @@ interface Overview {
   queues: Record<string, { waiting: number; active: number; delayed: number; failed: number; completed: number }>;
   inactiveIntegrations: string[];
   recipientMode?: "enrolled" | "holders";
+  creatorRefunds?: boolean;
 }
 interface Switches {
   globalPause: boolean;
@@ -152,6 +153,7 @@ function OverviewTab() {
           ["Reconciliation discrepancies", data.discrepancies.length],
           ["Network", data.execution.network],
           ["Campaigns pay", data.recipientMode === "holders" ? "all holders, by balance" : "enrolled wallets"],
+          ["Vault funds", data.creatorRefunds ? "refundable to creator on close" : "stay in the coin"],
         ].map(([label, value]) => (
           <div key={label} className="bg-ink px-5 py-4">
             <Figure label={String(label)} value={value} />
@@ -202,6 +204,8 @@ function CampaignsTab({ canAct, isOwner }: { canAct: boolean; isOwner: boolean }
   const { data, isLoading, error, refetch } = useQuery({ queryKey: ["admin-campaigns"], queryFn: () => api<{ items: AdminCampaign[] }>("/v1/admin/campaigns"), refetchInterval: 15_000 });
   const accounting = useQuery({ queryKey: ["accounting", open], queryFn: () => api<Accounting>(`/v1/admin/campaigns/${open}/accounting`), enabled: Boolean(open) });
   const pause = useMutation({ mutationFn: (id: string) => api(`/v1/admin/campaigns/${id}/pause`, { method: "POST" }), onSuccess: () => client.invalidateQueries({ queryKey: ["admin-campaigns"] }) });
+  // Shares the overview query: closing only exists where vault funds are refundable.
+  const overview = useQuery({ queryKey: ["overview"], queryFn: () => api<Overview>("/v1/admin/overview"), refetchInterval: 10_000 });
   const closeCampaign = useMutation({ mutationFn: (id: string) => api(`/v1/admin/campaigns/${id}/close`, { method: "POST" }), onSuccess: () => client.invalidateQueries({ queryKey: ["admin-campaigns"] }) });
   if (isLoading) return <Skeleton className="h-80" />;
   if (error || !data) return <ErrorState detail={error?.message} onRetry={() => void refetch()} />;
@@ -255,7 +259,7 @@ function CampaignsTab({ canAct, isOwner }: { canAct: boolean; isOwner: boolean }
                   <Button size="sm" variant="danger" disabled={!canAct || c.state === "PAUSED" || c.state === "CLOSED" || pause.isPending} onClick={() => window.confirm(`Pause campaign ${c.id}? Only its creator can resume it.`) && pause.mutate(c.id)}>
                     Pause
                   </Button>
-                  {isOwner && (
+                  {isOwner && overview.data?.creatorRefunds && (
                     <Button
                       size="sm"
                       variant="danger"

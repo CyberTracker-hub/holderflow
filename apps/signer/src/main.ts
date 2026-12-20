@@ -19,6 +19,8 @@ const Env = z.object({
   SIGNER_DATA_DIR: z.string().default("./data/signer"),
   SIGNER_NETWORK: z.enum(["localnet", "devnet", "mainnet-beta"]).default("devnet"),
   SIGNER_MAINNET_ACK: z.string().optional(),
+  // Off unless set to "true": this signer then never signs a payout from a vault to its creator.
+  SIGNER_REFUNDS_ENABLED: z.string().optional(),
   SOLANA_RPC_URL: z.string().url(),
   SIGNER_MAX_TX_SOL: z.string().default("0.5"),
   /** Rolling 24-hour ceiling per vault. "unlimited" (the default) switches it off. */
@@ -54,6 +56,7 @@ const app = buildSignerApp({
     allowedVenuePrograms: new Set(env.SIGNER_ALLOWED_VENUE_PROGRAMS.split(",").map((s) => s.trim()).filter(Boolean)),
   },
   authToken: env.SIGNER_AUTH_TOKEN,
+  refundsDisabled: env.SIGNER_REFUNDS_ENABLED?.trim().toLowerCase() !== "true",
   haltFile: join(env.SIGNER_DATA_DIR, "HALT"),
   auditFile: join(env.SIGNER_DATA_DIR, "audit.jsonl"),
   // Never on mainnet: there the token is carried by the operator, not handed out over the network.

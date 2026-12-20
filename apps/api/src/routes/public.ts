@@ -87,6 +87,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
       inactiveIntegrations: deps.inactive,
       demoMode: deps.env.DEMO_MODE,
       recipientMode: deps.env.RECIPIENT_MODE,
+      creatorRefunds: deps.env.CREATOR_REFUNDS_ENABLED,
       responseMs: Date.now() - started,
       at: deps.ctx.now().toISOString(),
     });
@@ -147,6 +148,9 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
     const { mint } = parse(MintParams, request.params);
     const campaign = await db.campaign.findUnique({ where: { mint }, include: { token: true, vault: true, settings: true } });
     if (!campaign || campaign.state === "DRAFT") throw notFound("Campaign");
+    const creatorRefunds = deps.env.CREATOR_REFUNDS_ENABLED;
+    // Asked of the signing service itself, so the page only says "refuses" when it does.
+    const signerRefusesRefunds = await cached(deps, "signer:refuses-refunds", 60, async () => (await deps.ctx.signer.refusesRefunds?.()) === true).catch(() => false);
     const analytics = (await latestAnalytics(deps, [campaign.id])).get(campaign.id);
     const [book, pump] = await Promise.all([
       ledgerBalance(db, campaign.id),
@@ -167,8 +171,13 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
       vault: campaign.vault && {
         address: campaign.vault.address,
         custody: campaign.vault.custody,
-        custodyExplanation:
-          "Custodial: this vault is an ordinary Solana account whose key is held by HOLDERFLOW's isolated signing service. The service only signs purchases of this token, transfers of it to the recipients of a round, collection of this coin's Pump.fun creator fees into the vault, and — once the campaign is closed — the return of what is left to the creator, within spending limits — but that restriction is enforced by HOLDERFLOW's software, not by an on-chain program.",
+        custodyExplanation: creatorRefunds
+          ? "Custodial: this vault is an ordinary Solana account whose key is held by HOLDERFLOW's isolated signing service. The service only signs purchases of this token, transfers of it to the recipients of a round, collection of this coin's Pump.fun creator fees into the vault, and — once the campaign is closed — the return of what is left to the creator, within spending limits. That restriction is enforced by HOLDERFLOW's software, not by an on-chain program."
+          : signerRefusesRefunds
+            ? "Custodial: this vault is an ordinary Solana account whose key is held by HOLDERFLOW's isolated signing service. The service only signs purchases of this token, transfers of it to the recipients of a round, and collection of this coin's Pump.fun creator fees into the vault. It refuses any payout to the creator, and the campaign cannot be closed: what enters the vault stays in the coin. That is enforced by HOLDERFLOW's software and its operator, not by an on-chain program."
+            : "Custodial: this vault is an ordinary Solana account whose key is held by HOLDERFLOW's isolated signing service. The campaign cannot be closed and the application never asks for a payout to the creator, but the signing service on this deployment has not yet been updated to refuse one itself. Enforced by HOLDERFLOW's software and its operator, not by an on-chain program.",
+        /** Whether anything can be paid from this vault back to its creator. */
+        fundsPolicy: { creatorRefunds, signerRefusesRefunds },
         confirmedBalanceLamports: campaign.vault.confirmedBalanceLamports,
         balanceObservedAt: campaign.vault.balanceObservedAt,
         bookBalanceLamports: book.sol,

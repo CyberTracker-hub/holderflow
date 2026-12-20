@@ -17,7 +17,7 @@ const REGISTRATION_STATUS: Record<RegistrationError["code"], number> = {
   CREATOR_NOT_VERIFIED: 403,
   INVALID_SETTINGS: 422,
 };
-const ACTION_STATUS = { NOT_FOUND: 404, FORBIDDEN: 403, INVALID_STATE: 409 } as const;
+const ACTION_STATUS = { NOT_FOUND: 404, FORBIDDEN: 403, INVALID_STATE: 409, CLOSING_DISABLED: 409 } as const;
 
 export function registerCampaignRoutes(app: FastifyInstance, deps: ApiDeps): void {
   const { db } = deps.ctx;
@@ -124,6 +124,7 @@ export function registerCampaignRoutes(app: FastifyInstance, deps: ApiDeps): voi
    */
   app.post("/v1/campaigns/:id/refund", { config: { rateLimit: { max: 6, timeWindow: "1 minute" } } }, async (request, reply) => {
     const { campaign } = await ownCampaign(request);
+    if (!deps.env.CREATOR_REFUNDS_ENABLED) throw new HttpError(409, "REFUNDS_DISABLED", "Nothing is paid back from a vault here: what enters it stays in the coin.");
     if (campaign.state !== "CLOSED") throw new HttpError(409, "INVALID_STATE", "Funds are returned after the campaign has been closed.");
     await deps.queue.enqueueRefund({ campaignId: campaign.id, trigger: "MANUAL" });
     return reply.code(202).send({ status: "QUEUED", destination: campaign.creatorWallet });

@@ -14,7 +14,7 @@ const masterKey = Buffer.alloc(32, 7).toString("base64");
 const TOKEN = "t".repeat(40);
 const auth = { authorization: `Bearer ${TOKEN}` };
 
-function setup() {
+function setup(options: { refundsDisabled?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "hf-signer-"));
   const reader = new LiteSvmChainReader();
   const keys = new EncryptedFileKeyStore(join(dir, "keys"), new LocalAesEncryptor(masterKey));
@@ -24,6 +24,7 @@ function setup() {
     spendLog: new MemorySpendLog(),
     limits: { maxLamportsPerTransaction: 1_000_000_000n, maxLamportsPerDay: 2_000_000_000n, maxPriorityFeeMicroLamports: 200_000n, maxComputeUnits: 1_400_000, allowedVenuePrograms: new Set([MEMO_PROGRAM_ID.toBase58()]) },
     authToken: TOKEN,
+    refundsDisabled: options.refundsDisabled,
     haltFile: join(dir, "HALT"),
     auditFile: join(dir, "audit.jsonl"),
   });
@@ -244,6 +245,34 @@ describe("signing service API", () => {
     expect((stolen.json() as { error: string }).error).toContain("REFUND_DESTINATION");
     // A request cannot smuggle in a destination of its own.
     expect((await app.inject({ method: "POST", url: "/v1/sign", headers: auth, payload: { keyId, transaction: tx(new PublicKey(CREATOR)), intent: { ...intent, creator: Keypair.generate().publicKey.toBase58() } } })).statusCode).toBe(200);
+  });
+
+  it("with refunds disabled, refuses to pay a vault's funds even to its own creator, and says so", async () => {
+    const { app, reader, dir } = setup({ refundsDisabled: true });
+    expect((await app.inject({ method: "GET", url: "/health" })).json()).toMatchObject({ features: expect.arrayContaining(["no-refunds"]) });
+    const created = await app.inject({ method: "POST", url: "/v1/vaults", headers: auth, payload: { label: "campaign", refundAddress: CREATOR } });
+    const { keyId, address } = created.json() as { keyId: string; address: string };
+    const vault = new PublicKey(address);
+    reader.svm.airdrop(vault, 3_000_000_000n);
+    const { mint } = await createTestMint(reader);
+    const { blockhash } = await reader.getLatestBlockhash();
+    const base = { vault, mint, tokenProgram: TOKEN_PROGRAM_ID, decimals: 6, computeUnitPriceMicroLamports: 1_000n, maxPriorityFeeMicroLamports: 200_000n, maxComputeUnits: 1_400_000 };
+    const transaction = Buffer.from(buildSolRefundTransaction({ ...base, creator: new PublicKey(CREATOR) }, 2_000_000_000n, blockhash).serialize()).toString("base64");
+    const intent = { kind: "REFUND", campaignId: "c", mint: mint.toBase58(), tokenProgram: TOKEN_PROGRAM_ID.toBase58(), decimals: 6 };
+
+    const refused = await app.inject({ method: "POST", url: "/v1/sign", headers: auth, payload: { keyId, transaction, intent } });
+    expect(refused.statusCode).toBe(422);
+    expect((refused.json() as { error: string }).error).toContain("refunds are disabled");
+    // The same transfer cannot be passed off as another kind of request either.
+    const asCollection = await app.inject({ method: "POST", url: "/v1/sign", headers: auth, payload: { keyId, transaction, intent: { kind: "COLLECT_FEES", campaignId: "c", mint: mint.toBase58(), tokenProgram: TOKEN_PROGRAM_ID.toBase58() } } });
+    expect(asCollection.statusCode).toBe(422);
+    const asDistribution = await app.inject({ method: "POST", url: "/v1/sign", headers: auth, payload: { keyId, transaction, intent: { kind: "DISTRIBUTION", campaignId: "c", roundId: "r", mint: mint.toBase58(), tokenProgram: TOKEN_PROGRAM_ID.toBase58(), decimals: 6, amountPerRecipient: "1", recipients: [CREATOR] } } });
+    expect(asDistribution.statusCode).toBe(422);
+    expect(await reader.getBalance(vault)).toBe(3_000_000_000n);
+    const log = readFileSync(join(dir, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { outcome: string });
+    expect(log.every((entry) => entry.outcome === "REJECTED")).toBe(true);
+    // A signer that allows refunds does not claim otherwise.
+    expect(((await setup().app.inject({ method: "GET", url: "/health" })).json() as { features: string[] }).features).not.toContain("no-refunds");
   });
 
   it("halts on request and stays halted", async () => {

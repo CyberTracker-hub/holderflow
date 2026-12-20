@@ -5,6 +5,8 @@ export const NETWORK = process.env.NEXT_PUBLIC_SOLANA_NETWORK ?? "devnet";
  * of a campaign's token is paid automatically, false when only enrolled wallets are.
  */
 export const PAYS_HOLDERS = process.env.NEXT_PUBLIC_RECIPIENT_MODE === "holders";
+/** Whether a creator can close a campaign and be paid what is left in its vault (CREATOR_REFUNDS_ENABLED on the server). */
+export const CREATOR_REFUNDS = process.env.NEXT_PUBLIC_CREATOR_REFUNDS === "true";
 export const RPC_URL = process.env.NEXT_PUBLIC_SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
 
 export class ApiError extends Error {

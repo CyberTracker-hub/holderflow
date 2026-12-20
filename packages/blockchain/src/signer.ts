@@ -72,6 +72,8 @@ export interface SignRequest {
  * recipient. `collect-fees`: it signs Pump.fun creator-fee collection for a vault.
  */
 export const SIGNER_FEATURES = ["planned-amounts", "collect-fees"] as const;
+/** Reported by a signer that refuses refunds, so the application can say so truthfully. */
+export const SIGNER_NO_REFUNDS = "no-refunds";
 export type SignerFeature = (typeof SIGNER_FEATURES)[number];
 
 /** What the worker sees of the signing service: it can ask, it can never hold a key. */
@@ -85,6 +87,8 @@ export interface VaultSigner {
   sign(request: SignRequest): Promise<string>;
   /** Whether this signer understands `feature`. A signer without this method predates all of them. */
   supports?(feature: SignerFeature): Promise<boolean>;
+  /** Whether this signer refuses every refund, so nothing can be paid from a vault to its creator. */
+  refusesRefunds?(): Promise<boolean>;
 }
 
 export interface VaultKey {
@@ -144,6 +148,11 @@ export interface SigningCoreDeps {
   killSwitch: () => boolean | Promise<boolean>;
   audit: (entry: SigningAuditEntry) => void | Promise<void>;
   now?: () => number;
+  /**
+   * When true the core refuses every REFUND: nothing can leave a vault towards its creator,
+   * whatever the application asks. Unset means refunds are signed (to the bound creator only).
+   */
+  refundsDisabled?: boolean;
 }
 
 /** Maps recipients to their planned amounts; undefined when the intent pays everyone the same. */
@@ -177,6 +186,10 @@ export class SigningCore implements VaultSigner {
 
   async supports(feature: SignerFeature): Promise<boolean> {
     return SIGNER_FEATURES.includes(feature);
+  }
+
+  async refusesRefunds(): Promise<boolean> {
+    return this.deps.refundsDisabled === true;
   }
 
   async sign(request: SignRequest): Promise<string> {
@@ -250,6 +263,7 @@ export class SigningCore implements VaultSigner {
         }),
       );
     } else if (intent.kind === "REFUND") {
+      if (this.deps.refundsDisabled) throw new SigningRejectedError("refunds are disabled on this signer: vault funds stay in the coin");
       assertNoViolations(
         validateRefundInstructions(instructions, {
           vault,
@@ -353,6 +367,17 @@ export class RemoteSigner implements VaultSigner {
   }
 
   private features: readonly string[] | null = null;
+
+  /** Asked fresh every time: the answer backs a public statement about where vault funds can go. */
+  async refusesRefunds(): Promise<boolean> {
+    try {
+      const response = await this.fetchImpl(new URL("/health", this.baseUrl), { signal: AbortSignal.timeout(10_000) });
+      const payload = (await response.json().catch(() => ({}))) as { features?: unknown };
+      return Array.isArray(payload.features) && payload.features.includes(SIGNER_NO_REFUNDS);
+    } catch {
+      return false;
+    }
+  }
 
   /** Asks the signing service what it understands. A positive answer is remembered; anything else is asked again. */
   async supports(feature: SignerFeature): Promise<boolean> {

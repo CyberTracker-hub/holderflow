@@ -169,7 +169,7 @@ The operator has asked for a launchable system. It is delivered with every spend
 | Browser e2e of signed flows | Not automated: needs an injected Wallet Standard test wallet. The same flows are tested end to end at API and engine level |
 | Helius webhook address sync | Manual (add vault addresses to the webhook yourself) |
 | Creator-fee cranking | Not implemented (see INTEGRATIONS.md) |
-| Campaign closure refunds | Completed. Automatic, to the creator only (see above) |
+| Campaign closure refunds | Built and tested, and **switched off by default** by operator decision on 2026-12-20: what enters a vault stays in the coin. Campaigns cannot be closed, the worker schedules no refunds, and the signer refuses `REFUND` unless its own `SIGNER_REFUNDS_ENABLED=true` is set. Not enforced on-chain |
 | Daily spending limits | Switched off by operator decision; still available per campaign and by configuration |
 
 ## Known issues

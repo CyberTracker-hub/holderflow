@@ -50,6 +50,7 @@ type Settled = { status: "CONFIRMED"; lamports: bigint; tokens: bigint } | { sta
 const tokenAmount = (data: Buffer | undefined): bigint => (data && data.length >= 72 ? data.readBigUInt64LE(64) : 0n);
 
 export async function refundToCreator(ctx: EngineContext, campaignId: string, options: RefundOptions): Promise<RefundResult> {
+  if (!ctx.refundsEnabled) return { outcome: "SKIPPED", reason: "refunds are disabled: vault funds stay in the coin" };
   // A pause must never trap a creator's money, so the operator pause switches do not apply.
   // The switches that mean "this deployment may not sign with real SOL at all" still do.
   const blocks = (await ctx.executionBlocks()).filter((b) => b !== "GLOBAL_PAUSE" && b !== "SWAPS_DISABLED");

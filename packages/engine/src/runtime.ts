@@ -60,6 +60,7 @@ export function createRuntime(env: Env, logger: Logger): Runtime {
     },
     recipientMode: env.RECIPIENT_MODE === "holders" ? "HOLDERS" : "ENROLLED",
     feeSource: new PumpCreatorFeeSource(reader.connection),
+    refundsEnabled: env.CREATOR_REFUNDS_ENABLED,
     network: env.NEXT_PUBLIC_SOLANA_NETWORK,
     executionBlocks: async () => executionBlocks(env, await getSwitches(db)),
     readPumpState: (mint) => readPumpState(reader, mint),

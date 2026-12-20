@@ -1,4 +1,4 @@
-import { SIGNER_FEATURES, SigningCore, SigningRejectedError, type ChainReader, type KeyStore, type SigningAuditEntry, type SigningLimits, type SpendLog } from "@holderflow/blockchain";
+import { SIGNER_FEATURES, SIGNER_NO_REFUNDS, SigningCore, SigningRejectedError, type ChainReader, type KeyStore, type SigningAuditEntry, type SigningLimits, type SpendLog } from "@holderflow/blockchain";
 import { constantTimeEqual } from "@holderflow/security";
 import Fastify, { type FastifyInstance } from "fastify";
 import { appendFileSync, existsSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -10,6 +10,8 @@ export interface SignerAppDeps {
   spendLog: SpendLog;
   limits: SigningLimits;
   authToken: string;
+  /** Refuse every refund: nothing leaves a vault towards its creator. */
+  refundsDisabled?: boolean;
   /** Presence of this file halts all signing. Removing it requires host access — by design. */
   haltFile: string;
   auditFile: string;
@@ -81,6 +83,7 @@ export function buildSignerApp(deps: SignerAppDeps): FastifyInstance {
     spendLog: deps.spendLog,
     limits: deps.limits,
     killSwitch: halted,
+    refundsDisabled: deps.refundsDisabled,
     audit: (entry: SigningAuditEntry) => {
       appendFileSync(deps.auditFile, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
       app.log.info({ signing: entry }, "signing decision");
@@ -113,7 +116,7 @@ export function buildSignerApp(deps: SignerAppDeps): FastifyInstance {
 
   // `features` tells the application which request shapes this build understands, so it never
   // buys tokens for a payout this signer would refuse.
-  app.get("/health", { logLevel: "warn" }, async () => ({ status: halted() ? "halted" : "ok", features: SIGNER_FEATURES }));
+  app.get("/health", { logLevel: "warn" }, async () => ({ status: halted() ? "halted" : "ok", features: deps.refundsDisabled ? [...SIGNER_FEATURES, SIGNER_NO_REFUNDS] : SIGNER_FEATURES }));
 
   /**
    * Hands the access token to the first caller, once. The service listens only on a private

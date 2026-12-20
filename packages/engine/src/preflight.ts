@@ -142,6 +142,19 @@ export async function runPreflight(env: Env, runtime: Runtime, options: Prefligh
     return ["PASS", "fees routed to a vault on Pump.fun are collected into it every few minutes"];
   });
 
+  // --- Where vault funds can go -------------------------------------------------------
+  await attempt("Vault funds", async () => {
+    const signerRefuses = (await runtime.ctx.signer.refusesRefunds?.()) === true;
+    if (env.CREATOR_REFUNDS_ENABLED) {
+      return signerRefuses
+        ? ["WARN", "CREATOR_REFUNDS_ENABLED is true, but the signer refuses refunds (SIGNER_REFUNDS_ENABLED is not true): a closed campaign's funds would stay in its vault"]
+        : ["PASS", "a creator can close a campaign and receive what is left in its vault"];
+    }
+    return signerRefuses
+      ? ["PASS", "what enters a vault stays in the coin: campaigns cannot be closed and the signer refuses any payout to a creator"]
+      : ["WARN", "campaigns cannot be closed here, but the signer would still sign a refund if asked. Update it so it refuses too: on the signer server, git pull && ./scripts/signer-up.sh"];
+  });
+
   // --- Who is paid -------------------------------------------------------------------
   await attempt("Recipients", async () => {
     if (env.RECIPIENT_MODE !== "holders") return ["PASS", "only wallets that enrolled on the site are paid, each at most once per campaign"];

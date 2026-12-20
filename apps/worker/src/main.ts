@@ -126,6 +126,8 @@ const REFUND_SCHEDULE_MS = 5 * 60_000;
  * refund can be left unfinished by an outage. Both are picked up here.
  */
 async function scheduleRefunds(): Promise<void> {
+  // Where vault funds stay in the coin there is nothing to return.
+  if (!env.CREATOR_REFUNDS_ENABLED) return;
   const bucket = Math.floor(Date.now() / REFUND_SCHEDULE_MS);
   const closed = await db.campaign.findMany({
     where: {

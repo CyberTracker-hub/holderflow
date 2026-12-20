@@ -200,7 +200,7 @@ export async function registerCampaign(ctx: EngineContext, input: RegisterInput)
 export type CreatorAction = "pause" | "resume" | "close";
 
 export class CampaignActionError extends Error {
-  constructor(public readonly code: "NOT_FOUND" | "FORBIDDEN" | "INVALID_STATE", message: string) {
+  constructor(public readonly code: "NOT_FOUND" | "FORBIDDEN" | "INVALID_STATE" | "CLOSING_DISABLED", message: string) {
     super(message);
     this.name = "CampaignActionError";
   }
@@ -244,6 +244,7 @@ export async function applyCampaignAction(ctx: EngineContext, campaignId: string
         state = "AWAITING_FUNDS";
       }
     } else {
+      if (!ctx.refundsEnabled) throw new CampaignActionError("CLOSING_DISABLED", "Campaigns cannot be closed here: what enters a vault stays in the coin and is never paid back. You can pause the campaign instead.");
       if (campaign.state === "CLOSED") throw new CampaignActionError("INVALID_STATE", "Campaign is already closed.");
       if (!idle && campaign.state !== "PAUSED") throw new CampaignActionError("INVALID_STATE", "A round is in progress. Pause the campaign and close it once the round has been reconciled.");
       await transitionCampaign(db, { campaignId, from: campaign.state, to: "CLOSED", trigger: `closed by ${actor.role === "CREATOR" ? "creator" : "owner"}` });

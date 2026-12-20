@@ -10,9 +10,9 @@
 | `packages/security` (26) | pure | Challenge auth, replay, sessions, webhook auth, instruction policies for purchases, distributions and refunds |
 | `packages/database` (10) | real PostgreSQL | Schema vs. migrations, unique constraint under concurrency, append-only ledger, CAS transitions, locks |
 | `packages/blockchain` (48) | LiteSVM (real SPL programs) | Mint validation incl. Token-2022, creator evidence, deposits, distribution through the signer, purchase pipeline, refunds through the signer (including a forged destination), Jupiter response handling |
-| `packages/engine` (53) | PostgreSQL + LiteSVM | Registration, deposits, full rounds, limits, concurrency, opt-out, five crash-recovery scenarios, reconciliation failure, creator controls, analytics, closing and refunds (books at zero, late deposits, pause, three failure points, owner wind-down), running without a daily limit |
-| `apps/signer` (13) | LiteSVM | Encrypted key store, bound refund address, start-up key check, file secrets, HTTP API, tamper rejection, halt |
-| `apps/api` (25) | PostgreSQL + LiteSVM, HTTP via `inject` | Auth, registration, creator endpoints, closing and refunds, enrollment, webhooks, admin RBAC, public data, SSE, uploads, IPFS storage request shape |
+| `packages/engine` (54) | PostgreSQL + LiteSVM | Registration, deposits, full rounds, limits, concurrency, opt-out, five crash-recovery scenarios, reconciliation failure, creator controls, analytics, closing and refunds (books at zero, late deposits, pause, three failure points, owner wind-down), running without a daily limit |
+| `apps/signer` (14) | LiteSVM | Encrypted key store, bound refund address, start-up key check, file secrets, HTTP API, tamper rejection, halt |
+| `apps/api` (26) | PostgreSQL + LiteSVM, HTTP via `inject` | Auth, registration, creator endpoints, closing and refunds, enrollment, webhooks, admin RBAC, public data, SSE, uploads, IPFS storage request shape |
 | `apps/web/e2e` (10) | browser against a running stack | Public pages, validation, pagination, filters, and no sideways scrolling at phone width on every main page |
 
 ```bash

@@ -62,7 +62,7 @@ export interface CampaignDetail extends CampaignSummary {
   lastDeferReason: string | null;
   lastEvaluatedAt: string | null;
   nextEligibleAt: string | null;
-  vault: { address: string; custody: string; custodyExplanation: string; confirmedBalanceLamports: string; balanceObservedAt: string | null; bookBalanceLamports: string; bookTokenBalance: string; solscan: string } | null;
+  vault: { address: string; custody: string; custodyExplanation: string; fundsPolicy?: { creatorRefunds: boolean; signerRefusesRefunds: boolean }; confirmedBalanceLamports: string; balanceObservedAt: string | null; bookBalanceLamports: string; bookTokenBalance: string; solscan: string } | null;
   feeRouting: { status: string; vaultShareBps: number; locked: boolean; targetShareBps: number | null; shareholders: Array<{ address: string; shareBps: number }> } | null;
   bondingCurve: { migrated: boolean; venue: string } | null;
   settings: Record<string, string | number | null> | null;

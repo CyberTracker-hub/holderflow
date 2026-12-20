@@ -103,6 +103,13 @@ const EnvSchema = z.object({
    * balance, every round; holders can opt out on the site.
    */
   RECIPIENT_MODE: z.enum(["enrolled", "holders"]).default("enrolled"),
+  /**
+   * false (default): what enters a vault stays in the coin. A campaign cannot be closed and
+   * nothing is ever paid back to its creator; the vault only buys the token and distributes it.
+   * true: a creator can close a campaign and receive what is left in its vault. The signing
+   * service has its own switch (SIGNER_REFUNDS_ENABLED) and refuses refunds unless that is on too.
+   */
+  CREATOR_REFUNDS_ENABLED: bool,
   DEMO_MODE: bool,
 
   /** Pinata API JWT: lets the launch page store token images and metadata on public IPFS. */

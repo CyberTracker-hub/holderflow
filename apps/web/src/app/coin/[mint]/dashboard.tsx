@@ -8,7 +8,7 @@ import { Clock, ExternalLink } from "lucide-react";
 import Link from "next/link";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { TokenMark } from "@/components/campaigns";
-import { API_URL, ApiError, PAYS_HOLDERS, api, solscanAccount } from "@/lib/api";
+import { API_URL, ApiError, CREATOR_REFUNDS, PAYS_HOLDERS, api, solscanAccount } from "@/lib/api";
 import { fmtBps, fmtCount, fmtDate, fmtSol, fmtToken, fmtUsdMicros, timeAgo } from "@/lib/format";
 import { useNow, useSession } from "@/lib/hooks";
 import type { CampaignAnalytics, CampaignDetail, Page, Recipient, Round } from "@/lib/types";
@@ -260,15 +260,17 @@ function CreatorControls({ c }: { c: CampaignDetail }) {
             <a className={buttonStyles({ variant: "secondary", size: "sm" })} href={`${API_URL}/v1/campaigns/${c.campaignId}/ledger?format=csv`}>
               Export vault ledger (CSV)
             </a>
-            <Button size="sm" variant="danger" disabled={action.isPending || closed} onClick={() => window.confirm("Close this campaign? No further rounds will run, and the SOL and tokens left in the vault are sent to your creator wallet. This cannot be undone.") && action.mutate("close")}>
+            {CREATOR_REFUNDS && <Button size="sm" variant="danger" disabled={action.isPending || closed} onClick={() => window.confirm("Close this campaign? No further rounds will run, and the SOL and tokens left in the vault are sent to your creator wallet. This cannot be undone.") && action.mutate("close")}>
               Close campaign
-            </Button>
+            </Button>}
           </div>
           {action.isSuccess && action.variables === "refund" && <p className="mt-3 text-sm text-flow">Refund queued. It appears in the activity list once the transaction is confirmed.</p>}
           <p className="mt-3 text-xs text-muted">
             {closed
               ? "This campaign is closed. SOL and tokens left in the vault are returned to the creator wallet, and so is SOL that arrives later. Amounts under 0.002 SOL wait until you ask for them here."
-              : "Pausing takes effect at the next round boundary: a round that has already bought tokens always finishes and reconciles. Closing stops the campaign for good and returns the SOL and tokens left in the vault to the creator wallet — the only address they can be sent to. Every change is written to the audit log."}
+              : CREATOR_REFUNDS
+                ? "Pausing takes effect at the next round boundary: a round that has already bought tokens always finishes and reconciles. Closing stops the campaign for good and returns the SOL and tokens left in the vault to the creator wallet — the only address they can be sent to. Every change is written to the audit log."
+                : "Pausing takes effect at the next round boundary: a round that has already bought tokens always finishes and reconciles. This campaign cannot be closed, and nothing in its vault can be paid back to you or anyone else: it is only ever used to buy this token and send it to recipients. Every change is written to the audit log."}
           </p>
           {action.error && <p className="mt-2 text-sm text-bad">{(action.error as ApiError).message}</p>}
         </>

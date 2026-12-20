@@ -11,7 +11,7 @@ import QRCode from "qrcode";
 import { useEffect, useState } from "react";
 import { create } from "zustand";
 import type { ApiError} from "@/lib/api";
-import { NETWORK, PAYS_HOLDERS, api, solscanAccount } from "@/lib/api";
+import { CREATOR_REFUNDS, NETWORK, PAYS_HOLDERS, api, solscanAccount } from "@/lib/api";
 import { fmtBps, fmtSol, fmtToken } from "@/lib/format";
 import { useProof, useSession } from "@/lib/hooks";
 import type { TokenPreview } from "@/lib/types";
@@ -337,6 +337,7 @@ export function RegisterWizard({ initialMint }: { initialMint: string }) {
             <Row label="HOLDERFLOW protocol fee">None. 100% of vault funds go to purchases and the costs below.</Row>
             <Row label="Costs paid from the vault">{PAYS_HOLDERS ? "Network fees. Holders already have a token account, so rent is rarely needed" : "Network fees, and about 0.002 SOL rent per new recipient token account"}</Row>
             <Row label="Kept in the vault as operating reserve">0.02 SOL</Row>
+            <Row label="Taking SOL back out of the vault">{CREATOR_REFUNDS ? "Only by closing the campaign, which is final: what is left is sent to your creator wallet" : "Not possible. The campaign cannot be closed, and what enters the vault is only ever spent on buying this token and delivering it"}</Row>
           </dl>
           <div className="mt-5 grid gap-3">
             <Notice tone="warn" title={`Risk disclosure, version ${RISK_DISCLOSURE_VERSION}`}>
