@@ -191,27 +191,27 @@ export function Chrome() {
         )}
         <nav className="container-page flex h-20 items-center gap-2 md:h-24 md:gap-4" aria-label="Main">
           <Link href="/" className="flex min-w-0 items-center gap-2 md:gap-3">
-            <Logo size={76} className="h-auto w-11 shrink-0 md:w-[76px]" />
-            <span className="display text-3xl lowercase md:text-5xl">{brand.name}.</span>
+            <Logo size={76} className="h-auto w-11 shrink-0 md:w-16 2xl:w-[76px]" />
+            <span className="display text-3xl lowercase md:text-4xl 2xl:text-5xl">{brand.name}.</span>
           </Link>
-          <ul className="mx-auto hidden items-center gap-1 rounded-full border-2 border-line-soft px-3 py-1.5 lg:flex">
+          <ul className="mx-auto hidden items-center gap-1 rounded-full border-2 border-line-soft px-2 py-1.5 xl:flex 2xl:px-3">
             {LINKS.slice(1).map(([href, label]) => (
               <li key={href}>
-                <Link href={href} aria-current={active(href) ? "page" : undefined} className={cn("block rounded-full px-5 py-2.5 text-lg font-semibold hover:bg-sky-dim", active(href) && "bg-flow-dim text-sky")}>
+                <Link href={href} aria-current={active(href) ? "page" : undefined} className={cn("block rounded-full px-4 py-2.5 text-base font-semibold whitespace-nowrap hover:bg-sky-dim 2xl:px-5 2xl:text-lg", active(href) && "bg-flow-dim text-sky")}>
                   {label}
                 </Link>
               </li>
             ))}
           </ul>
-          <div className="ml-auto flex shrink-0 items-center gap-1 md:gap-2 lg:ml-0">
+          <div className="ml-auto flex shrink-0 items-center gap-1 md:gap-2 xl:ml-0">
             <WalletButton />
-            <button className="grid size-11 place-items-center rounded-full hover:bg-sky-dim lg:hidden" onClick={() => setMobile((m) => !m)} aria-label={mobile ? "Close menu" : "Open menu"} aria-expanded={mobile}>
+            <button className="grid size-11 place-items-center rounded-full hover:bg-sky-dim xl:hidden" onClick={() => setMobile((m) => !m)} aria-label={mobile ? "Close menu" : "Open menu"} aria-expanded={mobile}>
               {mobile ? <X className="size-6" /> : <Menu className="size-6" />}
             </button>
           </div>
         </nav>
         {mobile && (
-          <div className="container-page grid gap-1 pb-4 lg:hidden">
+          <div className="container-page grid gap-1 pb-4 xl:hidden">
             {LINKS.map(([href, label]) => (
               <Link key={href} href={href} onClick={() => setMobile(false)} className={cn("rounded-full px-5 py-3 text-lg font-semibold hover:bg-sky-dim", active(href) && "bg-flow-dim text-sky")}>
                 {label}
