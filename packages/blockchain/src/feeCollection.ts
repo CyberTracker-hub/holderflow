@@ -1,0 +1,134 @@
+import { assertNoViolations, validateFeeCollectionInstructions } from "@holderflow/security";
+import { ComputeBudgetProgram, TransactionMessage, VersionedTransaction, type Connection, type PublicKey, type TransactionInstruction } from "@solana/web3.js";
+import { PUMP_AMM_PROGRAM, PUMP_PROGRAM } from "./constants";
+import { pumpSdk } from "./pumpSdk";
+import type { ChainReader } from "./reader";
+import { attachVaultSignature, type SigningIntent, type VaultSigner } from "./signer";
+import { waitForConfirmation, type ConfirmationOutcome } from "./swap/adapter";
+
+/** Creator fees Pump.fun holds for a coin's shareholders and has not paid out yet. */
+export interface PendingCreatorFees {
+  /** Lamports a distribution would pay out to all shareholders together right now. */
+  distributableLamports: bigint;
+  /** Whether Pump's program would accept a distribution right now. */
+  canDistribute: boolean;
+}
+
+/**
+ * Where accrued creator fees come from. Production reads Pump.fun; tests use a fixture,
+ * because the Pump programs cannot run in the local VM.
+ */
+export interface CreatorFeeSource {
+  pending(mint: PublicKey, vault: PublicKey): Promise<PendingCreatorFees>;
+  /** The permissionless instructions that pay the accrued fees to the coin's shareholders. `payer` signs. */
+  instructions(mint: PublicKey, payer: PublicKey): Promise<TransactionInstruction[]>;
+  /**
+   * Set only by the test fixture, whose instructions are not Pump's: the builder then skips
+   * its own policy check. The production signer applies the policy regardless.
+   */
+  readonly fixture?: true;
+}
+
+/**
+ * Pump.fun's own fee sharing, through the official SDK: `getMinimumDistributableFee` (a
+ * simulated view of the program) and `buildDistributeCreatorFeesInstructions` (sweeps of
+ * fees still on the curve or in the pool, consolidation for graduated coins, and
+ * `distribute_creator_fees`). Nothing here chooses a destination or an amount: the coin's
+ * on-chain sharing config decides who is paid.
+ */
+export class PumpCreatorFeeSource implements CreatorFeeSource {
+  private readonly sdk: InstanceType<typeof pumpSdk.OnlinePumpSdk>;
+
+  constructor(connection: Connection) {
+    this.sdk = new pumpSdk.OnlinePumpSdk(connection);
+  }
+
+  async pending(mint: PublicKey, vault: PublicKey): Promise<PendingCreatorFees> {
+    // The view is simulated with the vault as fee payer: it exists and holds SOL.
+    const result = await this.sdk.getMinimumDistributableFee(mint, vault);
+    return { distributableLamports: BigInt(result.distributableFees.toString()), canDistribute: result.canDistribute };
+  }
+
+  async instructions(mint: PublicKey, payer: PublicKey): Promise<TransactionInstruction[]> {
+    return (await this.sdk.buildDistributeCreatorFeesInstructions(mint, { payer })).instructions;
+  }
+}
+
+export interface FeeCollectionParams {
+  vault: PublicKey;
+  mint: PublicKey;
+  tokenProgram: PublicKey;
+  computeUnitPriceMicroLamports: bigint;
+  maxPriorityFeeMicroLamports: bigint;
+  maxComputeUnits: number;
+}
+
+/** Builds the collection transaction and checks it against the same policy the signer enforces. */
+export function buildFeeCollectionTransaction(params: FeeCollectionParams, collect: readonly TransactionInstruction[], blockhash: string, computeUnitLimit: number, fixture = false): VersionedTransaction {
+  const instructions = [
+    ComputeBudgetProgram.setComputeUnitLimit({ units: Math.min(computeUnitLimit, params.maxComputeUnits) }),
+    ComputeBudgetProgram.setComputeUnitPrice({ microLamports: params.computeUnitPriceMicroLamports }),
+    ...collect,
+  ];
+  if (!fixture) {
+    assertNoViolations(
+    validateFeeCollectionInstructions(instructions, {
+      vault: params.vault,
+      mint: params.mint,
+      sharingConfig: pumpSdk.feeSharingConfigPda(params.mint),
+      pumpProgram: PUMP_PROGRAM,
+      pumpAmmProgram: PUMP_AMM_PROGRAM,
+      maxPriorityFeeMicroLamports: params.maxPriorityFeeMicroLamports,
+      maxComputeUnits: params.maxComputeUnits,
+    }),
+    );
+  }
+  return new VersionedTransaction(new TransactionMessage({ payerKey: params.vault, recentBlockhash: blockhash, instructions }).compileToV0Message());
+}
+
+export interface SendFeeCollectionInput {
+  runtime: { reader: ChainReader; signer: VaultSigner; sleep?: (ms: number) => Promise<void> };
+  source: CreatorFeeSource;
+  params: FeeCollectionParams;
+  keyId: string;
+  campaignId: string;
+  /** Persist the signature BEFORE broadcast, so an interrupted run is reconciled, never resent. */
+  onSigned: (submission: { signature: string; lastValidBlockHeight: number }) => Promise<void>;
+}
+
+export type FeeCollectionOutcome =
+  | { status: "SIMULATION_FAILED"; error: string }
+  | { status: "SIGNING_REJECTED"; error: string }
+  | { status: ConfirmationOutcome; signature: string };
+
+/** Builds, simulates, signs, persists, broadcasts and waits for one fee collection. */
+export async function sendFeeCollection(input: SendFeeCollectionInput): Promise<FeeCollectionOutcome> {
+  const { runtime, params } = input;
+  const collect = await input.source.instructions(params.mint, params.vault);
+  const latest = await runtime.reader.getLatestBlockhash();
+
+  const fixture = input.source.fixture === true;
+  const probe = buildFeeCollectionTransaction(params, collect, latest.blockhash, params.maxComputeUnits, fixture);
+  const simulation = await runtime.reader.simulate(probe, []);
+  if (simulation.err) return { status: "SIMULATION_FAILED", error: JSON.stringify(simulation.err) };
+  const limit = Math.min(params.maxComputeUnits, Math.ceil((simulation.unitsConsumed ?? params.maxComputeUnits) * 1.2) + 2_000);
+  const transaction = buildFeeCollectionTransaction(params, collect, latest.blockhash, limit, fixture);
+
+  const intent: SigningIntent = { kind: "COLLECT_FEES", campaignId: input.campaignId, mint: params.mint.toBase58(), tokenProgram: params.tokenProgram.toBase58() };
+  let signature: string;
+  try {
+    signature = await runtime.signer.sign({ keyId: input.keyId, transaction: Buffer.from(transaction.serialize()).toString("base64"), intent });
+    attachVaultSignature(transaction, params.vault, signature);
+  } catch (error) {
+    return { status: "SIGNING_REJECTED", error: (error as Error).message };
+  }
+
+  await input.onSigned({ signature, lastValidBlockHeight: latest.lastValidBlockHeight });
+  try {
+    await runtime.reader.send(transaction.serialize());
+  } catch {
+    // The broadcast may or may not have reached a leader. Confirmation resolves it as
+    // CONFIRMED, EXPIRED or UNKNOWN — never a blind resend.
+  }
+  return { status: await waitForConfirmation(runtime, signature, latest.lastValidBlockHeight), signature };
+}

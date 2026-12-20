@@ -1,6 +1,7 @@
 import {
   assertNoViolations,
   validateDistributionInstructions,
+  validateFeeCollectionInstructions,
   validateRefundInstructions,
   validateSwapInstructions,
 } from "@holderflow/security";
@@ -8,7 +9,8 @@ import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync 
 import { Keypair, PublicKey, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import bs58 from "bs58";
 import nacl from "tweetnacl";
-import { SIGNATURE_FEE_LAMPORTS } from "./constants";
+import { PUMP_AMM_PROGRAM, PUMP_PROGRAM, SIGNATURE_FEE_LAMPORTS } from "./constants";
+import { pumpSdk } from "./pumpSdk";
 import type { ChainReader } from "./reader";
 
 export type SigningIntent =
@@ -37,6 +39,17 @@ export type SigningIntent =
     }
   | {
       /**
+       * Pulls the coin's accrued Pump.fun creator fees towards its shareholders (of which the
+       * vault is one). The vault only pays the network fee; nothing names an amount or a
+       * destination.
+       */
+      kind: "COLLECT_FEES";
+      campaignId: string;
+      mint: string;
+      tokenProgram: string;
+    }
+  | {
+      /**
        * Returns a closed campaign's remaining SOL and tokens to its creator. The request
        * does not name a destination: the signer uses the address bound to the key at creation.
        */
@@ -54,8 +67,11 @@ export interface SignRequest {
   intent: SigningIntent;
 }
 
-/** Optional abilities a signer can have. `planned-amounts`: a payout may name an amount per recipient. */
-export const SIGNER_FEATURES = ["planned-amounts"] as const;
+/**
+ * Optional abilities a signer can have. `planned-amounts`: a payout may name an amount per
+ * recipient. `collect-fees`: it signs Pump.fun creator-fee collection for a vault.
+ */
+export const SIGNER_FEATURES = ["planned-amounts", "collect-fees"] as const;
 export type SignerFeature = (typeof SIGNER_FEATURES)[number];
 
 /** What the worker sees of the signing service: it can ask, it can never hold a key. */
@@ -137,6 +153,12 @@ function plannedAmounts(recipients: readonly string[], amounts: readonly string[
   return new Map(recipients.map((wallet, index) => [wallet, BigInt(amounts[index]!)]));
 }
 
+/**
+ * The most a fee collection may take out of a vault: signature and priority fees, plus the
+ * rent floor Pump's sweep can ask its payer to put under an empty creator vault.
+ */
+export const MAX_FEE_COLLECTION_COST_LAMPORTS = 1_000_000n;
+
 const tokenAmount = (data: Buffer | undefined): bigint => (data && data.length >= 72 ? data.readBigUInt64LE(64) : 0n);
 
 /**
@@ -159,7 +181,7 @@ export class SigningCore implements VaultSigner {
 
   async sign(request: SignRequest): Promise<string> {
     const { intent, keyId } = request;
-    const base = { at: new Date(this.now()).toISOString(), keyId, kind: intent.kind, campaignId: intent.campaignId, roundId: intent.kind === "REFUND" ? null : intent.roundId };
+    const base = { at: new Date(this.now()).toISOString(), keyId, kind: intent.kind, campaignId: intent.campaignId, roundId: intent.kind === "REFUND" || intent.kind === "COLLECT_FEES" ? null : intent.roundId };
     try {
       const result = await this.authorize(request);
       await this.deps.audit({ ...base, outcome: "SIGNED", signature: result.signature, lamportsOut: result.lamportsOut.toString() });
@@ -215,6 +237,18 @@ export class SigningCore implements VaultSigner {
           maxComputeUnits: limits.maxComputeUnits,
         }),
       );
+    } else if (intent.kind === "COLLECT_FEES") {
+      assertNoViolations(
+        validateFeeCollectionInstructions(instructions, {
+          vault,
+          mint,
+          sharingConfig: pumpSdk.feeSharingConfigPda(mint),
+          pumpProgram: PUMP_PROGRAM,
+          pumpAmmProgram: PUMP_AMM_PROGRAM,
+          maxPriorityFeeMicroLamports: limits.maxPriorityFeeMicroLamports,
+          maxComputeUnits: limits.maxComputeUnits,
+        }),
+      );
     } else if (intent.kind === "REFUND") {
       assertNoViolations(
         validateRefundInstructions(instructions, {
@@ -262,7 +296,12 @@ export class SigningCore implements VaultSigner {
     }
 
     if (lamportsOut > limits.maxLamportsPerTransaction) throw new SigningRejectedError("exceeds the signer's per-transaction limit");
-    if (intent.kind === "SWAP") {
+    if (intent.kind === "COLLECT_FEES") {
+      // Collecting fees may cost the vault the network fee and a small rent top-up, never more,
+      // and it never touches the vault's tokens.
+      if (lamportsOut > MAX_FEE_COLLECTION_COST_LAMPORTS) throw new SigningRejectedError("fee collection would cost the vault more than a network fee");
+      if (tokensAfter !== tokensBefore) throw new SigningRejectedError("fee collection must not move the vault's tokens");
+    } else if (intent.kind === "SWAP") {
       if (lamportsOut > BigInt(intent.maxLamportsOut) + SIGNATURE_FEE_LAMPORTS) throw new SigningRejectedError("spends more SOL than the round budget");
       if (tokensAfter - tokensBefore < BigInt(intent.minTokensIn)) throw new SigningRejectedError("receives fewer tokens than the enforced minimum");
     } else {

@@ -55,6 +55,20 @@ The installation at igloo.fun runs on mainnet-beta with execution off. What has 
 | Launch through the site, registration, a deposit, a bonding-curve purchase and a distribution to one enrolled wallet | **Ran on mainnet** (2026-12-20, one campaign, one round completed). Two earlier rounds failed without spending anything because the signer's RPC address was wrong; the third completed, and both transactions were checked independently against a second RPC provider |
 | Closing a campaign and the refund, purchases through Jupiter (graduated tokens), more than one recipient per round | **Not yet run on mainnet** |
 
+## Creator fees into the vault automatically (2026-12-20)
+
+The operator's concept is a coin whose creator fees all go back into the coin, as a platform others can launch on. The live campaign's coin already routes 100% of its creator fees to its vault, locked (read from chain: sharing config version 2, admin revoked, the vault at 10,000 bps). What was missing was bringing the fees in without anyone doing it by hand.
+
+| Thing | Status |
+| --- | --- |
+| Reading what is waiting and building the collection with the official SDK | Completed. **Simulated read-only against mainnet** for the live coin with its vault as payer: ran to completion, nothing waiting at the time |
+| Signer: new `COLLECT_FEES` intent with its own instruction allowlist, a 0.001 SOL cost ceiling and a no-token-movement check | Completed. Policy tests; over HTTP the signer refuses a transfer, a Pump purchase and another coin's collection under this intent |
+| Bookkeeping: what arrived and the fee as separate ledger entries; signature stored before broadcast; never resent; the indexer does not book it a second time | Completed. Tested in the local VM with a labelled fixture standing in for Pump (books equal the chain after success, crash after landing, lost broadcast, failed simulation) |
+| Worker: every five minutes, each open campaign | Completed. Not run on a server yet |
+| A collection that fails on-chain after passing simulation | Booked as a network fee, by the same code path refunds use. **Not tested** for collections |
+| A collection with real fees waiting; graduated coins | **Not yet run on mainnet** |
+| Setting up the fee split from this site at launch | **Not built.** Creators do it on Pump.fun. Pump itself can still re-point a coin's creator fees (its community-takeover authority); nobody else can change a locked split |
+
 ## Paying holders automatically (2026-12-20)
 
 Asked for by the operator: instead of enrolled wallets, every wallet holding the campaign's token is paid in every round, the more it holds the more it gets. It is a second mode beside the first, switched for the whole deployment with `RECIPIENT_MODE` (`scripts/recipient-mode.sh`); the default stays `enrolled`.

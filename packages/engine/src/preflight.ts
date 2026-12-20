@@ -134,6 +134,14 @@ export async function runPreflight(env: Env, runtime: Runtime, options: Prefligh
     add("Token", "SKIP", "no mint given; pass one to check your own token: pnpm preflight <mint>");
   }
 
+  // --- Creator fees ------------------------------------------------------------------
+  await attempt("Creator fees", async () => {
+    if (!(await runtime.ctx.signer.supports?.("collect-fees"))) {
+      return ["WARN", "the signer runs an older version, so creator fees routed to a vault are not collected automatically. On the signer server: git pull && ./scripts/signer-up.sh"];
+    }
+    return ["PASS", "fees routed to a vault on Pump.fun are collected into it every few minutes"];
+  });
+
   // --- Who is paid -------------------------------------------------------------------
   await attempt("Recipients", async () => {
     if (env.RECIPIENT_MODE !== "holders") return ["PASS", "only wallets that enrolled on the site are paid, each at most once per campaign"];

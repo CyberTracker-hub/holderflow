@@ -19,12 +19,14 @@ import {
   generateNonce,
   isOnCurveAddress,
   validateDistributionInstructions,
+  validateFeeCollectionInstructions,
   validateRefundInstructions,
   validateSwapInstructions,
   verifyChallenge,
   verifySessionToken,
   verifyWebhookAuthorization,
   type DistributionPolicy,
+  type FeeCollectionPolicy,
   type RefundPolicy,
   type SwapPolicy,
 } from "./index";
@@ -285,5 +287,48 @@ describe("signing restrictions: refunds to the creator", () => {
     expect(rules([SystemProgram.assign({ accountPubkey: vault, programId: mallory })])).toContain("SYSTEM_INSTRUCTION");
     expect(rules([ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 })])).toContain("EMPTY_REFUND");
     expect(rules([ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 9_000_000 }), ...tokenRefund])).toContain("PRIORITY_FEE_CAP");
+  });
+});
+
+describe("signing restrictions: collecting Pump.fun creator fees", () => {
+  const vault = Keypair.generate().publicKey;
+  const mint = Keypair.generate().publicKey;
+  const sharingConfig = Keypair.generate().publicKey;
+  const pumpProgram = Keypair.generate().publicKey;
+  const pumpAmmProgram = Keypair.generate().publicKey;
+  const mallory = Keypair.generate().publicKey;
+  const policy: FeeCollectionPolicy = { vault, mint, sharingConfig, pumpProgram, pumpAmmProgram, maxPriorityFeeMicroLamports: 100_000n, maxComputeUnits: 400_000 };
+  const SWEEP = [32, 246, 191, 52, 8, 201, 73, 186];
+  const DISTRIBUTE = [165, 114, 103, 0, 121, 206, 247, 81];
+  const CONSOLIDATE = [139, 52, 134, 85, 228, 229, 108, 241];
+  const BUY = [102, 6, 61, 18, 1, 218, 235, 234];
+  const ix = (programId: PublicKey, discriminator: number[], accounts: PublicKey[], signer: PublicKey | null = null) =>
+    new TransactionInstruction({ programId, data: Buffer.from([...discriminator, 0, 0, 0, 0]), keys: accounts.map((pubkey) => ({ pubkey, isSigner: signer !== null && pubkey.equals(signer), isWritable: true })) });
+  const rules = (ixs: TransactionInstruction[]) => validateFeeCollectionInstructions(ixs, policy).map((v) => v.rule);
+
+  it("accepts Pump's sweep, consolidation and distribution for this coin, paid by the vault", () => {
+    expect(
+      rules([
+        ComputeBudgetProgram.setComputeUnitLimit({ units: 100_000 }),
+        ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
+        ix(pumpProgram, SWEEP, [vault, mint], vault),
+        ix(pumpAmmProgram, CONSOLIDATE, [sharingConfig]),
+        ix(pumpProgram, DISTRIBUTE, [mint, sharingConfig, vault]),
+      ]),
+    ).toEqual([]);
+  });
+
+  it("rejects any other Pump instruction, such as a purchase with the vault's SOL", () => {
+    expect(rules([ix(pumpProgram, BUY, [vault, mint], vault)])).toContain("PUMP_INSTRUCTION");
+    // The Pump AMM has its own list: a distribution is not one of its instructions.
+    expect(rules([ix(pumpAmmProgram, DISTRIBUTE, [mint])])).toContain("PUMP_INSTRUCTION");
+  });
+
+  it("rejects a collection for another coin, other programs, other signers and an empty request", () => {
+    expect(rules([ix(pumpProgram, DISTRIBUTE, [Keypair.generate().publicKey, vault])])).toContain("OTHER_COIN");
+    expect(rules([SystemProgram.transfer({ fromPubkey: vault, toPubkey: mallory, lamports: 1 })])).toContain("PROGRAM_NOT_ALLOWED");
+    expect(rules([ix(pumpProgram, DISTRIBUTE, [mint, mallory], mallory)])).toContain("UNEXPECTED_SIGNER");
+    expect(rules([ComputeBudgetProgram.setComputeUnitLimit({ units: 100_000 })])).toContain("NOTHING_TO_COLLECT");
+    expect(rules([ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 5_000_000 }), ix(pumpProgram, DISTRIBUTE, [mint])])).toContain("PRIORITY_FEE_CAP");
   });
 });

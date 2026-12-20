@@ -297,3 +297,68 @@ export class PolicyViolationError extends Error {
 export function assertNoViolations(violations: Violation[]): void {
   if (violations.length > 0) throw new PolicyViolationError(violations);
 }
+
+export interface FeeCollectionPolicy {
+  vault: PublicKey;
+  mint: PublicKey;
+  /** Pump's fee-sharing config account of `mint`: the "creator" its fees accrue to. */
+  sharingConfig: PublicKey;
+  pumpProgram: PublicKey;
+  pumpAmmProgram: PublicKey;
+  maxPriorityFeeMicroLamports: bigint;
+  maxComputeUnits: number;
+}
+
+/**
+ * Anchor instruction discriminators (first 8 bytes of sha256("global:<name>")) of the
+ * permissionless Pump instructions that move a coin's accrued creator fees towards its
+ * shareholders. None of them takes an amount or a destination from the caller: where the
+ * money goes is fixed by the coin's on-chain fee-sharing config.
+ */
+const FEE_COLLECTION_INSTRUCTIONS = {
+  pump: [
+    [32, 246, 191, 52, 8, 201, 73, 186], // sweep_creator_fee
+    [165, 114, 103, 0, 121, 206, 247, 81], // distribute_creator_fees
+    [255, 203, 19, 79, 244, 68, 8, 159], // distribute_creator_fees_v2
+  ],
+  pumpAmm: [
+    [32, 246, 191, 52, 8, 201, 73, 186], // sweep_creator_fee (pool)
+    [139, 52, 134, 85, 228, 229, 108, 241], // transfer_creator_fees_to_pump
+    [1, 33, 78, 185, 33, 67, 44, 92], // transfer_creator_fees_to_pump_v2
+  ],
+} as const;
+
+/**
+ * A fee-collection transaction may contain only:
+ *   - compute budget instructions within caps,
+ *   - the Pump and Pump AMM instructions listed above, each referring to this campaign's
+ *     mint or to its fee-sharing config.
+ * The vault only pays the network fee (and, at most, a small rent top-up the sweep asks of its
+ * payer). The signer additionally bounds what the transaction may cost the vault by simulation.
+ */
+export function validateFeeCollectionInstructions(instructions: readonly TransactionInstruction[], policy: FeeCollectionPolicy): Violation[] {
+  const violations = checkSigners(instructions, policy.vault);
+  let collects = 0;
+  instructions.forEach((ix, index) => {
+    if (ix.programId.equals(ComputeBudgetProgram.programId)) {
+      violations.push(...checkComputeBudget(ix, index, policy.maxPriorityFeeMicroLamports, policy.maxComputeUnits));
+      return;
+    }
+    const allowed = ix.programId.equals(policy.pumpProgram) ? FEE_COLLECTION_INSTRUCTIONS.pump : ix.programId.equals(policy.pumpAmmProgram) ? FEE_COLLECTION_INSTRUCTIONS.pumpAmm : null;
+    if (!allowed) {
+      violations.push({ index, rule: "PROGRAM_NOT_ALLOWED", detail: ix.programId.toBase58() });
+      return;
+    }
+    if (!allowed.some((discriminator) => discriminator.every((byte, i) => ix.data[i] === byte))) {
+      violations.push({ index, rule: "PUMP_INSTRUCTION", detail: "only creator-fee sweep, consolidation and distribution are allowed" });
+      return;
+    }
+    if (!ix.keys.some((meta) => meta.pubkey.equals(policy.mint) || meta.pubkey.equals(policy.sharingConfig))) {
+      violations.push({ index, rule: "OTHER_COIN", detail: "instruction does not refer to this campaign's coin" });
+      return;
+    }
+    collects += 1;
+  });
+  if (collects === 0) violations.push({ index: -1, rule: "NOTHING_TO_COLLECT", detail: "no fee-collection instruction" });
+  return violations;
+}

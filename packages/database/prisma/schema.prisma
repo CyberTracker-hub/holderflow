@@ -65,6 +65,8 @@ enum TxKind {
   DISTRIBUTION_BATCH
   /// Remaining vault funds returned to the campaign creator after the campaign was closed.
   REFUND
+  /// The vault ran Pump.fun's creator-fee distribution for its coin, bringing its share in.
+  FEE_COLLECTION
 }
 
 enum TxStatus {

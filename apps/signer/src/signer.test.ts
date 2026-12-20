@@ -135,7 +135,7 @@ describe("signing service API", () => {
 
   it("says what it understands, and signs a payout with one amount per recipient only when the amounts match", async () => {
     const { app, reader } = setup();
-    expect((await app.inject({ method: "GET", url: "/health" })).json()).toMatchObject({ status: "ok", features: ["planned-amounts"] });
+    expect((await app.inject({ method: "GET", url: "/health" })).json()).toMatchObject({ status: "ok", features: ["planned-amounts", "collect-fees"] });
 
     const created = await app.inject({ method: "POST", url: "/v1/vaults", headers: auth, payload: { label: "campaign", refundAddress: CREATOR } });
     const { keyId, address } = created.json() as { keyId: string; address: string };
@@ -154,6 +154,37 @@ describe("signing service API", () => {
     expect((await sign(["700", "-300"])).statusCode).toBe(400); // not a number the service accepts
     expect((await sign(undefined)).statusCode).toBe(422); // no plan: falls back to the uniform amount, which does not match
     expect((await sign(["700", "300"])).statusCode).toBe(200);
+  });
+
+  it("signs a fee collection only when it is nothing but Pump's own collection for the coin", async () => {
+    const { app, reader } = setup();
+    const created = await app.inject({ method: "POST", url: "/v1/vaults", headers: auth, payload: { label: "campaign", refundAddress: CREATOR } });
+    const { keyId, address } = created.json() as { keyId: string; address: string };
+    const vault = new PublicKey(address);
+    reader.svm.airdrop(vault, 5_000_000_000n);
+    const { mint } = await createTestMint(reader, { supplyTo: vault, supply: 1_000_000n });
+    const { blockhash } = await reader.getLatestBlockhash();
+    const { TransactionMessage, VersionedTransaction, SystemProgram, TransactionInstruction } = await import("@solana/web3.js");
+    const tx = (instructions: InstanceType<typeof TransactionInstruction>[]) => Buffer.from(new VersionedTransaction(new TransactionMessage({ payerKey: vault, recentBlockhash: blockhash, instructions }).compileToV0Message()).serialize()).toString("base64");
+    const intent = { kind: "COLLECT_FEES", campaignId: "c", mint: mint.toBase58(), tokenProgram: TOKEN_PROGRAM_ID.toBase58() };
+    const sign = (transaction: string) => app.inject({ method: "POST", url: "/v1/sign", headers: auth, payload: { keyId, transaction, intent } });
+
+    // A plain transfer out of the vault, dressed up as a fee collection.
+    const drain = await sign(tx([SystemProgram.transfer({ fromPubkey: vault, toPubkey: Keypair.generate().publicKey, lamports: 1_000_000 })]));
+    expect(drain.statusCode).toBe(422);
+    expect(drain.json()).toMatchObject({ error: expect.stringContaining("PROGRAM_NOT_ALLOWED") });
+    // A Pump purchase with the vault's SOL is not a collection either.
+    const pump = new PublicKey("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
+    const buy = new TransactionInstruction({ programId: pump, data: Buffer.from([102, 6, 61, 18, 1, 218, 235, 234, 0]), keys: [{ pubkey: vault, isSigner: true, isWritable: true }, { pubkey: mint, isSigner: false, isWritable: false }] });
+    expect((await sign(tx([buy]))).json()).toMatchObject({ error: expect.stringContaining("PUMP_INSTRUCTION") });
+    // The real instruction for another coin.
+    const other = new TransactionInstruction({ programId: pump, data: Buffer.from([165, 114, 103, 0, 121, 206, 247, 81]), keys: [{ pubkey: Keypair.generate().publicKey, isSigner: false, isWritable: false }] });
+    expect((await sign(tx([other]))).json()).toMatchObject({ error: expect.stringContaining("OTHER_COIN") });
+    // The right instruction for this coin passes the policy; the local VM has no Pump program, so it stops at simulation, unsigned.
+    const right = new TransactionInstruction({ programId: pump, data: Buffer.from([165, 114, 103, 0, 121, 206, 247, 81]), keys: [{ pubkey: mint, isSigner: false, isWritable: false }] });
+    const stopped = await sign(tx([right]));
+    expect(stopped.statusCode).toBe(422);
+    expect(stopped.json()).toMatchObject({ error: expect.stringContaining("simulation failed") });
   });
 
   it("hands the token to the first caller exactly once, only while a fresh pairing file exists", async () => {

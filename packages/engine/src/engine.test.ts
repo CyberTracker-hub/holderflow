@@ -7,7 +7,7 @@
  *   - Pump program state (returned by a stub; the Pump program cannot run in the local VM).
  */
 import { SigningCore, readTokenBalances, type PumpState, type SigningAuditEntry } from "@holderflow/blockchain";
-import { LiteSvmChainReader, MEMO_PROGRAM_ID, MemoryKeyStore, MemorySpendLog, PUMP_STATE_NOT_PUMP, WrapFixtureAdapter, createTestMint, sendTestTransaction } from "@holderflow/blockchain/testing";
+import { FixtureFeeSource, LiteSvmChainReader, MEMO_PROGRAM_ID, MemoryKeyStore, MemorySpendLog, PUMP_STATE_NOT_PUMP, WrapFixtureAdapter, createTestMint, sendTestTransaction, withFixtureFeeCollection } from "@holderflow/blockchain/testing";
 import { decToBig, ledgerBalance } from "@holderflow/database";
 import { startTestDatabase, type TestDatabase } from "@holderflow/database/testing";
 import { DEFAULT_CAMPAIGN_SETTINGS, type CampaignSettingsInput } from "@holderflow/types";
@@ -19,6 +19,7 @@ import {
   MemoryEventPublisher,
   RegistrationError,
   applyCampaignAction,
+  collectCreatorFees,
   computeCampaignAnalytics,
   enrollRecipient,
   ingestSignature,
@@ -51,6 +52,8 @@ interface World {
   blocks: string[];
   crashAt: { name: string | null };
   hooks: Map<string, () => Promise<void>>;
+  keys: MemoryKeyStore;
+  pump: PumpState;
 }
 
 const settings = (overrides: Partial<CampaignSettingsInput> = {}): CampaignSettingsInput => ({
@@ -70,9 +73,10 @@ function world(): World {
   const blocks: string[] = [];
   const crashAt: World["crashAt"] = { name: null };
   const hooks = new Map<string, () => Promise<void>>();
+  const keys = new MemoryKeyStore();
   const signer = new SigningCore({
     reader,
-    keys: new MemoryKeyStore(),
+    keys,
     spendLog: new MemorySpendLog(),
     limits: { maxLamportsPerTransaction: 2n * SOL, maxLamportsPerDay: 20n * SOL, maxPriorityFeeMicroLamports: 200_000n, maxComputeUnits: 1_400_000, allowedVenuePrograms: new Set([MEMO_PROGRAM_ID.toBase58()]) },
     killSwitch: () => false,
@@ -104,7 +108,7 @@ function world(): World {
       }
     },
   };
-  return { ctx, reader, adapter, events, audit, creator, clock, blocks, crashAt, hooks };
+  return { ctx, reader, adapter, events, audit, creator, clock, blocks, crashAt, hooks, keys, pump };
 }
 
 async function register(w: World, overrides: Partial<CampaignSettingsInput> = {}) {
@@ -750,6 +754,115 @@ describe("paying holders automatically, in proportion to what they hold", () => 
     expect(balances.get(b)).toBe(2_000_000n);
     expect(w.audit.some((entry) => JSON.stringify(entry).includes("TRANSFER_AMOUNT"))).toBe(true);
     await expectBooksMatchChain(w, campaignId, vault);
+  });
+});
+
+describe("collecting creator fees into the vault (TEST FIXTURE fee source)", () => {
+  /** A campaign whose coin routes all creator fees to its vault, with `lamports` of fees waiting. */
+  async function scenario(lamports: bigint, vaultSol = SOL / 20n) {
+    const w = world();
+    const { campaignId, vault, vaultAddress } = await register(w);
+    w.pump.feeSharing = { address: "FixtureSharingConfig", version: 2, admin: w.creator.publicKey.toBase58(), adminRevoked: true, shareholders: [{ address: vaultAddress, shareBps: 10_000 }] };
+    const source = new FixtureFeeSource(w.reader);
+    w.ctx.feeSource = source;
+    w.ctx.signer = withFixtureFeeCollection(w.ctx.signer, w.keys);
+    if (vaultSol > 0n) await ingestSignature(w.ctx, await fund(w, vault, vaultSol));
+    if (lamports > 0n) await source.accrue(vault, lamports);
+    return { w, campaignId, vault, source };
+  }
+  const collect = (w: World, campaignId: string) => collectCreatorFees(w.ctx, campaignId, { jobId: `fees-${Math.random()}` });
+
+  it("brings the fees in, books what arrived and what it cost, and wakes the campaign", async () => {
+    const { w, campaignId, vault } = await scenario(SOL / 2n, SOL / 50n);
+    expect(await stateOf(campaignId)).toBe("AWAITING_FUNDS");
+    const before = await w.reader.getBalance(vault);
+
+    const result = await collect(w, campaignId);
+    expect(result).toMatchObject({ outcome: "COLLECTED", lamports: SOL / 2n });
+
+    // Read with SQL: the Prisma client in this build environment predates the FEE_COLLECTION kind.
+    const [row] = await database.db.$queryRaw<Array<{ kind: string; status: string; feeLamports: bigint }>>`SELECT "kind"::text AS kind, "status"::text AS status, "feeLamports" FROM "BlockchainTransaction" WHERE "campaignId" = ${campaignId}`;
+    expect(row).toMatchObject({ kind: "FEE_COLLECTION", status: "CONFIRMED" });
+    const fee = row!.feeLamports;
+    expect(await w.reader.getBalance(vault)).toBe(before + SOL / 2n - fee);
+    const deposit = await database.db.feeDeposit.findFirstOrThrow({ where: { campaignId, source: "VERIFIED_CREATOR_FEE" } });
+    expect(deposit.amountLamports).toBe(SOL / 2n);
+    await expectBooksMatchChain(w, campaignId, vault);
+    expect(await stateOf(campaignId)).toBe("READY");
+    expect(w.events.events.filter((e) => e.type === "deposit.confirmed")).toHaveLength(2);
+
+    // The fees then pay for a round like any other deposit.
+    await enroll(w, 3);
+    expect(await run(w, campaignId)).toMatchObject({ outcome: "COMPLETED", recipients: 3 });
+    await expectBooksMatchChain(w, campaignId, vault);
+  });
+
+  it("sends nothing when too little is waiting, when fees are not routed to the vault, or while execution is blocked", async () => {
+    const { w, campaignId, vault } = await scenario(3_000_000n);
+    const sentBefore = w.reader.sent.length;
+    expect(await collect(w, campaignId)).toMatchObject({ outcome: "NOTHING_TO_COLLECT", pendingLamports: 3_000_000n });
+
+    w.pump.feeSharing = null;
+    expect(await collect(w, campaignId)).toMatchObject({ outcome: "SKIPPED" });
+
+    w.blocks.push("GLOBAL_PAUSE");
+    expect(await collect(w, campaignId)).toMatchObject({ outcome: "SKIPPED" });
+    expect(w.reader.sent.length).toBe(sentBefore);
+    await expectBooksMatchChain(w, campaignId, vault);
+  });
+
+  it("books only the vault's own share when it is one of several shareholders", async () => {
+    const { w, campaignId } = await scenario(SOL / 100n);
+    w.pump.feeSharing!.shareholders = [{ address: w.pump.feeSharing!.shareholders[0]!.address, shareBps: 2_500 }, { address: Keypair.generate().publicKey.toBase58(), shareBps: 7_500 }];
+    // A quarter of 0.01 SOL is below the collection minimum: not worth a transaction yet.
+    expect(await collect(w, campaignId)).toMatchObject({ outcome: "NOTHING_TO_COLLECT", pendingLamports: SOL / 400n });
+  });
+
+  it("never collects twice when the worker dies after the collection landed", async () => {
+    const { w, campaignId, vault } = await scenario(SOL / 2n);
+    w.crashAt.name = "fee-collection:broadcast";
+    await expect(collect(w, campaignId)).rejects.toBeInstanceOf(SimulatedCrash);
+    // It landed, but nothing is booked yet.
+    expect(await database.db.feeDeposit.count({ where: { campaignId, source: "VERIFIED_CREATOR_FEE" } })).toBe(0);
+
+    const sentBefore = w.reader.sent.length;
+    expect(await collect(w, campaignId)).toMatchObject({ outcome: "COLLECTED", lamports: SOL / 2n });
+    expect(w.reader.sent.length).toBe(sentBefore); // resolved from the stored signature, nothing resent
+    expect(await database.db.feeDeposit.count({ where: { campaignId, source: "VERIFIED_CREATOR_FEE" } })).toBe(1);
+    await expectBooksMatchChain(w, campaignId, vault);
+    // The indexer later walks the same signature: it is the vault's own transaction, not a new deposit.
+    const signature = (await database.db.feeDeposit.findFirstOrThrow({ where: { campaignId, source: "VERIFIED_CREATOR_FEE" } })).signature;
+    expect((await ingestSignature(w.ctx, signature)).recorded).toHaveLength(0);
+    await expectBooksMatchChain(w, campaignId, vault);
+  });
+
+  it("a lost broadcast expires with nothing paid and nothing booked, and the next attempt collects", async () => {
+    const { w, campaignId, vault } = await scenario(SOL / 2n);
+    w.hooks.set("fee-collection:signed", async () => void (w.reader.dropNextSend = true));
+    expect(await collect(w, campaignId)).toMatchObject({ outcome: "NOTHING_TO_COLLECT" });
+    await expectBooksMatchChain(w, campaignId, vault);
+    w.hooks.clear();
+    expect(await collect(w, campaignId)).toMatchObject({ outcome: "COLLECTED", lamports: SOL / 2n });
+    await expectBooksMatchChain(w, campaignId, vault);
+  });
+
+  it("does not broadcast a collection that fails in simulation", async () => {
+    const { w, campaignId, vault, source } = await scenario(SOL / 2n);
+    source.broken = true;
+    const sentBefore = w.reader.sent.length;
+    expect(await collect(w, campaignId)).toMatchObject({ outcome: "FAILED" });
+    expect(w.reader.sent.length).toBe(sentBefore);
+    await expectBooksMatchChain(w, campaignId, vault);
+  });
+
+  it("stays out of the way of a round in flight and of a signer that is too old", async () => {
+    const { w, campaignId } = await scenario(SOL / 2n);
+    await database.db.campaign.update({ where: { id: campaignId }, data: { state: "DISTRIBUTING" } });
+    expect(await collect(w, campaignId)).toMatchObject({ outcome: "SKIPPED", reason: "campaign is DISTRIBUTING" });
+    await database.db.campaign.update({ where: { id: campaignId }, data: { state: "READY" } });
+    const real = w.ctx.signer;
+    w.ctx.signer = { createVault: (label, refundAddress) => real.createVault(label, refundAddress), sign: (request) => real.sign(request) };
+    expect(await collect(w, campaignId)).toMatchObject({ outcome: "SKIPPED" });
   });
 });
 

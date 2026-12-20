@@ -1,6 +1,6 @@
 import { loadEnv } from "@holderflow/config";
 import type { Prisma } from "@holderflow/database";
-import { MIN_AUTO_REFUND_LAMPORTS, createRuntime, ingestSignature, refundToCreator, runCampaignRound } from "@holderflow/engine";
+import { MIN_AUTO_REFUND_LAMPORTS, collectCreatorFees, createRuntime, ingestSignature, refundToCreator, runCampaignRound } from "@holderflow/engine";
 import { QUEUES, type RefundJob, type RoundJob, type VerifySignatureJob } from "@holderflow/types";
 import { Queue, Worker, type Job } from "bullmq";
 import pino from "pino";
@@ -140,11 +140,40 @@ async function scheduleRefunds(): Promise<void> {
   }
 }
 
+const FEE_COLLECTION_MS = 5 * 60_000;
+let collecting = false;
+
+/**
+ * Brings accrued Pump.fun creator fees into the vaults they are routed to. One campaign at a
+ * time, in this process: a collection is a single small transaction, and each call resolves
+ * whatever an earlier one left unconfirmed before sending anything new.
+ */
+async function collectFees(): Promise<void> {
+  if (collecting || !env.DISTRIBUTION_EXECUTION_ENABLED) return;
+  collecting = true;
+  try {
+    const open = await db.campaign.findMany({ where: { state: { in: ["AWAITING_FUNDS", "READY", "COMPLETED", "PAUSED"] }, vault: { isNot: null } }, select: { id: true }, orderBy: { createdAt: "asc" }, take: 500 });
+    for (const campaign of open) {
+      try {
+        const result = await collectCreatorFees(ctx, campaign.id, { jobId: `fees-${campaign.id}-${Date.now()}` });
+        if (result.outcome === "COLLECTED" || result.outcome === "FAILED" || result.outcome === "PENDING") {
+          logger.info({ campaignId: campaign.id, result: JSON.parse(JSON.stringify(result, (_k, v: unknown) => (typeof v === "bigint" ? v.toString() : v))) as unknown }, "fee collection");
+        }
+      } catch (error) {
+        logger.warn({ campaignId: campaign.id, error: String(error) }, "fee collection failed");
+      }
+    }
+  } finally {
+    collecting = false;
+  }
+}
+
 const heartbeat = () => redis.set("hf:heartbeat:worker", new Date().toISOString(), "EX", 90).catch(() => undefined);
 void heartbeat();
 
 const timers = [
   setInterval(() => void scheduleRefunds().catch((error: unknown) => logger.error({ error: String(error) }, "refund scheduler failed")), REFUND_SCHEDULE_MS),
+  setInterval(() => void collectFees().catch((error: unknown) => logger.error({ error: String(error) }, "fee collector failed")), FEE_COLLECTION_MS),
   setInterval(() => void schedule().catch((error: unknown) => logger.error({ error: String(error) }, "scheduler failed")), SCHEDULE_MS),
   setInterval(() => void heartbeat(), 15_000),
 ];

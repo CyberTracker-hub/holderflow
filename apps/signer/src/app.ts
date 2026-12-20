@@ -48,6 +48,12 @@ const IntentSchema = z.discriminatedUnion("kind", [
     amounts: z.array(z.string().regex(/^\d+$/)).min(1).max(64).optional(),
   }),
   z.object({
+    kind: z.literal("COLLECT_FEES"),
+    campaignId: z.string().min(1).max(64),
+    mint: z.string().min(32).max(44),
+    tokenProgram: z.string().min(32).max(44),
+  }),
+  z.object({
     kind: z.literal("REFUND"),
     campaignId: z.string().min(1).max(64),
     mint: z.string().min(32).max(44),

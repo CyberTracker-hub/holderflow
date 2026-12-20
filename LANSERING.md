@@ -156,6 +156,14 @@ En creator kan sette strengere grenser for sin egen kampanje, også en døgngren
 
 Uten døgngrense er det bare rundegrensen og tiden mellom rundene som bremser. Hvis noe går galt i programvaren, kan en vault tømmes på timer i stedet for dager. Pengene kan fortsatt bare gå til kjøp av kampanjens eget token og til påmeldte lommebøker, ikke til en fremmed adresse. Vil du ha en grense likevel, er det én linje.
 
+## Creator fees inn i vaulten
+
+Når en creator har lagt vaulten inn som mottaker av creator fees på pump.fun, henter systemet pengene inn av seg selv. Det sjekker hvert femte minutt, og henter når det ligger minst 0,005 SOL og venter. Vaulten betaler nettverksavgiften (under 0,00002 SOL per gang).
+
+Dette krever oppdatert signeringsserver. `./scripts/preflight.sh` har en linje «Creator fees» som sier fra hvis den er for gammel.
+
+Selve oppsettet på pump.fun gjør creator én gang. Pump.fun låser fordelingen etter første gang, så den kan ikke endres etterpå.
+
 ## Hvem som får tokens
 
 Du velger én av to måter. Valget gjelder alle kampanjer på siden.

@@ -168,7 +168,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
         address: campaign.vault.address,
         custody: campaign.vault.custody,
         custodyExplanation:
-          "Custodial: this vault is an ordinary Solana account whose key is held by HOLDERFLOW's isolated signing service. The service only signs purchases of this token and transfers of it to selected recipients, within spending limits — but that restriction is enforced by HOLDERFLOW's software, not by an on-chain program.",
+          "Custodial: this vault is an ordinary Solana account whose key is held by HOLDERFLOW's isolated signing service. The service only signs purchases of this token, transfers of it to the recipients of a round, collection of this coin's Pump.fun creator fees into the vault, and — once the campaign is closed — the return of what is left to the creator, within spending limits — but that restriction is enforced by HOLDERFLOW's software, not by an on-chain program.",
         confirmedBalanceLamports: campaign.vault.confirmedBalanceLamports,
         balanceObservedAt: campaign.vault.balanceObservedAt,
         bookBalanceLamports: book.sol,

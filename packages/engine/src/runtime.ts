@@ -1,4 +1,4 @@
-import { JupiterAdapter, PumpCurveAdapter, RemoteSigner, Web3ChainReader, readPumpState, type SignRequest, type SwapAdapter, type VaultSigner } from "@holderflow/blockchain";
+import { JupiterAdapter, PumpCreatorFeeSource, PumpCurveAdapter, RemoteSigner, Web3ChainReader, readPumpState, type SignRequest, type SwapAdapter, type VaultSigner } from "@holderflow/blockchain";
 import { executionBlocks, type Env } from "@holderflow/config";
 import { createDb, getSwitches, type Db } from "@holderflow/database";
 import { Redis } from "ioredis";
@@ -59,6 +59,7 @@ export function createRuntime(env: Env, logger: Logger): Runtime {
       priorityFeeMicroLamports: BigInt(Math.min(10_000, env.MAX_PRIORITY_FEE_MICROLAMPORTS)),
     },
     recipientMode: env.RECIPIENT_MODE === "holders" ? "HOLDERS" : "ENROLLED",
+    feeSource: new PumpCreatorFeeSource(reader.connection),
     network: env.NEXT_PUBLIC_SOLANA_NETWORK,
     executionBlocks: async () => executionBlocks(env, await getSwitches(db)),
     readPumpState: (mint) => readPumpState(reader, mint),

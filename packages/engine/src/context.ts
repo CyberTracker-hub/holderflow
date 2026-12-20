@@ -1,4 +1,4 @@
-import type { ChainReader, PumpState, SwapAdapter, VaultSigner } from "@holderflow/blockchain";
+import type { ChainReader, CreatorFeeSource, PumpState, SwapAdapter, VaultSigner } from "@holderflow/blockchain";
 import type { ExecutionBlock } from "@holderflow/config";
 import type { Db } from "@holderflow/database";
 import type { RealtimeEvent } from "@holderflow/types";
@@ -48,6 +48,8 @@ export interface EngineContext {
   db: Db;
   /** Defaults to "ENROLLED". */
   recipientMode?: RecipientMode;
+  /** Where accrued creator fees are read from and collected. Absent: fees are never collected. */
+  feeSource?: CreatorFeeSource;
   reader: ChainReader;
   signer: VaultSigner;
   /** Liquidity adapters in order of preference; the first that supports the token is used. */

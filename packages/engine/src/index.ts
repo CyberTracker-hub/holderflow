@@ -4,6 +4,7 @@ export * from "./eligibility";
 export * from "./rounds";
 export * from "./registration";
 export * from "./refunds";
+export * from "./feeCollection";
 export * from "./recipients";
 export * from "./analytics";
 export * from "./redis";

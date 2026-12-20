@@ -18,7 +18,7 @@ Checked on 2026-11-28. Re-verify program IDs and API contracts before any mainne
 | Pump.fun program state (bonding curve, fee sharing, pool) | Creator verification, venue detection, fee-routing status | Verified against documentation (official SDK decoders). Decision logic on top is unit-tested |
 | Pump.fun bonding-curve buy | Purchases before migration | Verified against documentation (`@pump-fun/pump-sdk` `buyInstructions`). **Never executed live** |
 | Pump.fun coin creation (`create_v2`) | Token launchpad | Verified against documentation (`createV2Instruction`). **Never executed live** |
-| Pump.fun creator-fee sharing | Routing fees to the vault | Read-only + manual instructions. HOLDERFLOW does not send fee-sharing transactions |
+| Pump.fun creator-fee sharing | Routing fees to the vault | Set up by the creator on Pump.fun (read here, never written). Collection into the vault is automatic: the vault runs Pump's permissionless distribution. Simulated read-only against mainnet; not yet run with real fees |
 | PumpSwap (direct) | Purchases after migration | **Not implemented.** Migrated coins are bought through Jupiter, which routes over PumpSwap liquidity |
 | Jupiter Swap API v2 `/build` | Purchases after migration | Verified against documentation; request/response handling and malicious-route rejection are unit-tested with a response shaped from the API reference. **No live call made** |
 | Helius webhooks | Faster deposit detection | Verified against documentation; endpoint behaviour is integration-tested. Webhook registration is manual |
@@ -57,7 +57,11 @@ Defined in `packages/blockchain/src/constants.ts`. The signer has its own allowl
 
 **Deposit classification** (`packages/blockchain/src/deposits.ts`): an inbound transfer is a *verified creator fee* only if the transaction contains a Pump-program instruction whose first 8 bytes equal the IDL discriminator of `distribute_creator_fees` (`[165,114,103,0,121,206,247,81]`, mint at account index 0) or `distribute_creator_fees_v2` (`[255,203,19,79,244,68,8,159]`, mint at index 1), for the campaign's mint, with the vault among the instruction's accounts.
 
-**Known limitation:** HOLDERFLOW does not crank `distribute_creator_fees` itself. Fees sit in Pump's creator vault until someone runs the permissionless instruction (Pump's own UI and third parties do). A cranker is a small, low-risk addition.
+**Collection** (`packages/blockchain/src/feeCollection.ts`, `packages/engine/src/feeCollection.ts`): fees sit in Pump's creator vault until someone runs the permissionless distribution. The worker does it every five minutes for each open campaign whose vault is a shareholder: `OnlinePumpSdk.getMinimumDistributableFee` says what is waiting, and when the vault's share is at least 0.005 SOL, `buildDistributeCreatorFeesInstructions` (sweeps, consolidation for graduated coins, `distribute_creator_fees`) is sent with the vault as fee payer, signed by the signing service under its own policy for this kind of transaction. The books record what arrived and the fee separately, read from the landed transaction.
+
+Checked read-only against mainnet on 2026-12-20, for the live campaign's coin with its vault as payer: the view instruction and `sweep_creator_fee` + `distribute_creator_fees` built by the SDK both ran to completion in simulation (no fees were waiting, so nothing moved). **Not yet seen:** a collection with fees actually waiting, and anything on a graduated coin (pool sweep and consolidation).
+
+**Not built:** setting up fee sharing from this site. A creator does it on Pump.fun, once; Pump locks the split after the first configuration.
 
 **SDK loading:** the SDKs' ESM builds fail under Node's ESM loader (named imports from a CommonJS dependency). They are loaded through their CommonJS builds in `packages/blockchain/src/pumpSdk.ts`.
 

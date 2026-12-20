@@ -2,18 +2,24 @@
  * TEST FIXTURES for the blockchain layer. Nothing in this file is used in production.
  */
 import {
+  ACCOUNT_SIZE,
   MINT_SIZE,
   NATIVE_MINT,
   TOKEN_PROGRAM_ID,
   createAssociatedTokenAccountIdempotentInstruction,
+  createCloseAccountInstruction,
+  createInitializeAccount3Instruction,
   createInitializeMint2Instruction,
   createMintToInstruction,
   createSyncNativeInstruction,
   getAssociatedTokenAddressSync,
 } from "@solana/spl-token";
 import { Keypair, PublicKey, SystemProgram, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import bs58 from "bs58";
+import nacl from "tweetnacl";
+import type { CreatorFeeSource, PendingCreatorFees } from "../feeCollection";
 import type { PumpState } from "../pump";
-import type { KeyStore, SpendLog, VaultKey } from "../signer";
+import type { KeyStore, SpendLog, VaultKey, VaultSigner } from "../signer";
 import { BaseSwapAdapter, type AdapterRuntime, type SwapQuote, type SwapRequest } from "../swap/adapter";
 import type { LiteSvmChainReader } from "./litesvmReader";
 
@@ -147,4 +153,68 @@ export class WrapFixtureAdapter extends BaseSwapAdapter {
       routeSummary: { hops: 1, venues: "TEST FIXTURE (wrap SOL)" },
     };
   }
+}
+
+/**
+ * TEST FIXTURE — creator fees waiting for a vault. The Pump programs cannot run in the local
+ * VM, so the waiting fees are modelled as a wrapped-SOL account owned by the vault: closing it
+ * pays its lamports to the vault in a transaction only the vault signs, which has the same
+ * shape as a real collection (the vault pays the fee, SOL arrives).
+ */
+export class FixtureFeeSource implements CreatorFeeSource {
+  readonly fixture = true as const;
+  private account: PublicKey | null = null;
+  private lamports = 0n;
+  /** When set, the collection is built so that it fails (it closes the same account twice). */
+  broken = false;
+
+  constructor(private readonly reader: LiteSvmChainReader) {}
+
+  /** Puts `lamports` of uncollected fees in front of `vault`. */
+  async accrue(vault: PublicKey, lamports: bigint): Promise<void> {
+    const payer = Keypair.generate();
+    const account = Keypair.generate();
+    this.reader.svm.airdrop(payer.publicKey, lamports + 1_000_000_000n);
+    await sendTestTransaction(
+      this.reader,
+      payer,
+      [
+        SystemProgram.createAccount({ fromPubkey: payer.publicKey, newAccountPubkey: account.publicKey, lamports: Number(lamports), space: ACCOUNT_SIZE, programId: TOKEN_PROGRAM_ID }),
+        createInitializeAccount3Instruction(account.publicKey, NATIVE_MINT, vault),
+      ],
+      [account],
+    );
+    this.account = account.publicKey;
+    this.lamports = lamports;
+  }
+
+  async pending(): Promise<PendingCreatorFees> {
+    const live = this.account ? await this.reader.getAccount(this.account) : null;
+    return { distributableLamports: live ? this.lamports : 0n, canDistribute: Boolean(live) };
+  }
+
+  async instructions(_mint: PublicKey, payer: PublicKey): Promise<TransactionInstruction[]> {
+    if (!this.account) throw new Error("nothing accrued");
+    const close = createCloseAccountInstruction(this.account, payer, payer);
+    return this.broken ? [close, close] : [close];
+  }
+}
+
+/**
+ * TEST FIXTURE — a signer that signs fee collections without the production policy, because
+ * the fixture above is not a Pump instruction. Everything else goes to the real signing core.
+ * The production policy for collections is tested on its own (packages/security).
+ */
+export function withFixtureFeeCollection(core: VaultSigner, keys: KeyStore): VaultSigner {
+  return {
+    createVault: (label, refundAddress) => core.createVault(label, refundAddress),
+    supports: async () => true,
+    sign: async (request) => {
+      if (request.intent.kind !== "COLLECT_FEES") return core.sign(request);
+      const key = await keys.load(request.keyId);
+      if (!key) throw new Error("unknown key");
+      const message = VersionedTransaction.deserialize(Buffer.from(request.transaction, "base64")).message;
+      return bs58.encode(nacl.sign.detached(message.serialize(), key.secretKey));
+    },
+  };
 }
