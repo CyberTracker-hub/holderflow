@@ -1,0 +1,88 @@
+import { NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction, type TransactionInstruction } from "@solana/web3.js";
+import { describe, expect, it } from "vitest";
+import { buildFeeRoutingInstructions, checkSignedFeeRouting, type FeeRoutingError } from "./feeRouting";
+import type { PumpState } from "./pump";
+import { pumpSdk } from "./pumpSdk";
+
+/**
+ * The Pump programs cannot run in the local VM, so these tests cover what is decided here:
+ * which instructions are built for which on-chain state, and what the relay accepts. That the
+ * built transaction works on-chain was checked by read-only simulation against mainnet.
+ */
+const creator = Keypair.generate();
+const mint = Keypair.generate().publicKey;
+const vault = Keypair.generate().publicKey;
+const input = { mint: mint.toBase58(), creator: creator.publicKey.toBase58(), vault: vault.toBase58() };
+const onCurve: PumpState = { venue: "PUMP_BONDING_CURVE", bondingCurve: "curve", migrated: false, quoteIsSol: true, creator: creator.publicKey.toBase58(), pool: null, feeSharing: null, virtualTokenReserves: 1n, virtualQuoteReserves: 1n };
+const sharing = (overrides: Partial<NonNullable<PumpState["feeSharing"]>>): PumpState => ({
+  ...onCurve,
+  creator: pumpSdk.feeSharingConfigPda(mint).toBase58(),
+  feeSharing: { address: pumpSdk.feeSharingConfigPda(mint).toBase58(), version: 2, admin: creator.publicKey.toBase58(), adminRevoked: false, shareholders: [{ address: creator.publicKey.toBase58(), shareBps: 10_000 }], ...overrides },
+});
+
+const signed = (instructions: TransactionInstruction[], payer = creator) => {
+  const transaction = new VersionedTransaction(new TransactionMessage({ payerKey: payer.publicKey, recentBlockhash: "11111111111111111111111111111111", instructions }).compileToV0Message());
+  transaction.sign([payer]);
+  return transaction.serialize();
+};
+const check = (raw: Uint8Array) => checkSignedFeeRouting(raw, input.creator, input.mint, input.vault);
+const updateTo = (shareholders: Array<{ address: PublicKey; shareBps: number }>, forMint = mint) =>
+  pumpSdk.PUMP_SDK.updateFeeSharesV2({ authority: creator.publicKey, mint: forMint, currentShareholders: [creator.publicKey], newShareholders: shareholders, quoteMint: NATIVE_MINT, quoteTokenProgram: TOKEN_PROGRAM_ID, bondingCurveComplete: false });
+
+describe("routing a coin's creator fees to its vault", () => {
+  it("builds sweep, config creation and a 100% split for a coin whose creator still receives the fees", async () => {
+    const instructions = await buildFeeRoutingInstructions(onCurve, input);
+    expect(instructions.map((ix) => ix.programId.toBase58())).toEqual([ComputeBudgetProgram.programId.toBase58(), pumpSdk.PUMP_PROGRAM_ID.toBase58(), pumpSdk.PUMP_FEE_PROGRAM_ID.toBase58(), pumpSdk.PUMP_FEE_PROGRAM_ID.toBase58()]);
+    // The split: one shareholder, the vault, 10,000 basis points.
+    const data = Buffer.from(instructions[3]!.data);
+    expect(data.readUInt32LE(8)).toBe(1);
+    expect(new PublicKey(data.subarray(12, 44)).equals(vault)).toBe(true);
+    expect(data.readUInt16LE(44)).toBe(10_000);
+    expect(data).toHaveLength(46);
+    // The whole thing fits one transaction and is accepted by the relay once the creator signs it.
+    const raw = signed(instructions);
+    expect(raw.length).toBeLessThanOrEqual(1232);
+    expect(check(raw).signature.length).toBeGreaterThan(80);
+  });
+
+  it("only sets the split when a config exists that the creator can still edit", async () => {
+    const instructions = await buildFeeRoutingInstructions(sharing({}), input);
+    expect(instructions).toHaveLength(3);
+    expect(check(signed(instructions)).signature).toBeTruthy();
+  });
+
+  it("refuses when there is nothing to do, nothing that can be done, or the wrong wallet asks", async () => {
+    const reject = (pump: PumpState, who = input) => buildFeeRoutingInstructions(pump, who).then(() => null, (error: FeeRoutingError) => error.code);
+    expect(await reject(sharing({ adminRevoked: true, shareholders: [{ address: vault.toBase58(), shareBps: 10_000 }] }))).toBe("ALREADY_ROUTED");
+    expect(await reject(sharing({ adminRevoked: true }))).toBe("LOCKED_ELSEWHERE");
+    expect(await reject(sharing({ admin: Keypair.generate().publicKey.toBase58() }))).toBe("NOT_THE_CREATOR");
+    expect(await reject(onCurve, { ...input, creator: Keypair.generate().publicKey.toBase58() })).toBe("NOT_THE_CREATOR");
+    expect(await reject({ ...onCurve, venue: "PUMP_SWAP", migrated: true, pool: "pool" })).toBe("NOT_SUPPORTED");
+    expect(await reject({ ...onCurve, quoteIsSol: false })).toBe("NOT_SUPPORTED");
+  });
+
+  it("the relay accepts nothing but 100% to this campaign's vault", async () => {
+    const good = await buildFeeRoutingInstructions(onCurve, input);
+    const mallory = Keypair.generate().publicKey;
+    // A different recipient, a split, another coin, an extra transfer, a second update, no update at all.
+    const toMallory = await updateTo([{ address: mallory, shareBps: 10_000 }]);
+    const splitUp = await updateTo([{ address: vault, shareBps: 9_000 }, { address: mallory, shareBps: 1_000 }]);
+    const otherCoin = await updateTo([{ address: vault, shareBps: 10_000 }], Keypair.generate().publicKey);
+    expect(() => check(signed([good[0]!, good[1]!, good[2]!, toMallory]))).toThrow(/other than 100%/);
+    expect(() => check(signed([good[2]!, splitUp]))).toThrow(/other than 100%/);
+    expect(() => check(signed([otherCoin]))).toThrow(/something other/);
+    expect(() => check(signed([...good, SystemProgram.transfer({ fromPubkey: creator.publicKey, toPubkey: mallory, lamports: 1 })]))).toThrow(/something other/);
+    expect(() => check(signed([...good, good[3]!]))).toThrow(/exactly once/);
+    expect(() => check(signed([good[0]!, good[1]!, good[2]!]))).toThrow(/exactly once/);
+  });
+
+  it("the relay accepts only the signed-in wallet's own, signed transaction", async () => {
+    const good = await buildFeeRoutingInstructions(onCurve, input);
+    const stranger = Keypair.generate();
+    expect(() => check(signed(good, stranger))).toThrow(/signed by exactly the signed-in wallet/);
+    const unsigned = new VersionedTransaction(new TransactionMessage({ payerKey: creator.publicKey, recentBlockhash: "11111111111111111111111111111111", instructions: good }).compileToV0Message()).serialize();
+    expect(() => check(unsigned)).toThrow(/not signed/);
+    expect(() => check(new Uint8Array([1, 2, 3]))).toThrow(/not a valid transaction/);
+  });
+});

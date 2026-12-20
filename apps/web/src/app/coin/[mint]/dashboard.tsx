@@ -3,6 +3,7 @@
 import { Address, Button, EmptyState, ErrorState, Figure, Notice, Panel, SectionHeading, Skeleton, StatusBadge, Table, Td, Th, shortAddress } from "@holderflow/ui";
 import { buttonStyles } from "@holderflow/ui/variants";
 import { useWallet } from "@solana/wallet-adapter-react";
+import { VersionedTransaction } from "@solana/web3.js";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Clock, ExternalLink } from "lucide-react";
 import Link from "next/link";
@@ -305,10 +306,64 @@ function FeeRouting({ c }: { c: CampaignDetail }) {
         {message}
         {routing?.locked && " The sharing configuration is locked on Pump.fun and can no longer be changed."}
       </Notice>
+      {routing?.status === "NOT_CONFIGURED" && c.state !== "CLOSED" && <LockFees c={c} />}
       <Notice tone="warn" title="Custody">
         {c.vault.custodyExplanation}
       </Notice>
     </Panel>
+  );
+}
+
+interface PreparedRouting {
+  transaction: string;
+  estimatedCostLamports: string | null;
+  simulationError: string | null;
+  balanceLamports: string | null;
+}
+
+/** Lets the coin's creator send all of its Pump.fun creator fees to the vault, with one wallet signature. Permanent. */
+function LockFees({ c }: { c: CampaignDetail }) {
+  const wallet = useWallet();
+  const session = useSession();
+  const client = useQueryClient();
+  const lock = useMutation({
+    mutationFn: async () => {
+      if (!wallet.signTransaction) throw new Error("This wallet cannot sign transactions.");
+      const prepared = await api<PreparedRouting>(`/v1/campaigns/${c.campaignId}/fee-routing/prepare`, { method: "POST" });
+      if (prepared.simulationError) throw new Error(`The transaction would fail on-chain (${prepared.simulationError}). Nothing was sent. Check that the wallet holds a little SOL for fees.`);
+      const signed = await wallet.signTransaction(VersionedTransaction.deserialize(Buffer.from(prepared.transaction, "base64")));
+      // The API relays the signed transaction; this page never talks to a Solana node itself.
+      return api<{ signature: string }>(`/v1/campaigns/${c.campaignId}/fee-routing/send`, { method: "POST", body: { transaction: Buffer.from(signed.serialize()).toString("base64") } });
+    },
+    // The page reads the result from chain; it shows as active once the transaction has landed.
+    onSuccess: () => void [5_000, 15_000, 40_000].forEach((ms) => setTimeout(() => void client.invalidateQueries({ queryKey: ["token", c.mint] }), ms)),
+  });
+  if (wallet.publicKey?.toBase58() !== c.creatorWallet) return null;
+  const confirmText =
+    "Send 100% of this coin's Pump.fun creator fees to the campaign vault?\n\nThis is permanent. Pump.fun locks the split after it is set: you will never be able to change it or receive these fees yourself again." +
+    (CREATOR_REFUNDS ? "" : " Nothing that enters the vault can be paid back to you.");
+  return (
+    <div className="rounded-md border border-line p-4">
+      <p className="font-medium">Send all creator fees to this vault</p>
+      <p className="mt-1 text-sm text-muted">
+        One signature in your wallet sets this vault as the only receiver of the coin's creator fees on Pump.fun. It costs a small network fee. It cannot be undone: Pump.fun locks the split, and you can never take these fees yourself again.
+      </p>
+      {session.address !== c.creatorWallet ? (
+        <Button size="sm" className="mt-3" onClick={() => void session.signIn()}>
+          Sign in with wallet
+        </Button>
+      ) : (
+        <Button size="sm" className="mt-3" loading={lock.isPending} disabled={lock.isSuccess} onClick={() => window.confirm(confirmText) && lock.mutate()}>
+          Lock 100% of creator fees to the vault
+        </Button>
+      )}
+      {lock.isSuccess && (
+        <p className="mt-3 text-sm text-flow" role="status">
+          Sent. This box changes to “The vault receives 100%” once the network has confirmed it, usually within a minute.
+        </p>
+      )}
+      {lock.error && <p className="mt-2 text-sm text-bad">{(lock.error as Error).message || "The wallet declined the request."}</p>}
+    </div>
   );
 }
 

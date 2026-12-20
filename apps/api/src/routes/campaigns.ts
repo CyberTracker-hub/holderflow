@@ -1,3 +1,4 @@
+import { FeeRoutingError, checkSignedFeeRouting, prepareFeeRouting } from "@holderflow/blockchain";
 import { decodeCursor, encodeCursor, ledgerBalance, writeAudit, type Prisma } from "@holderflow/database";
 import { CampaignActionError, RegistrationError, applyCampaignAction, normalizeSettings, previewToken, registerCampaign, type CreatorAction } from "@holderflow/engine";
 import { CampaignSettingsInput, CreateCampaignRequest, CursorQuery, RISK_DISCLOSURE_VERSION, SolanaAddress } from "@holderflow/types";
@@ -131,6 +132,52 @@ export function registerCampaignRoutes(app: FastifyInstance, deps: ApiDeps): voi
   });
 
   /** Refund transactions of this campaign, newest first. */
+  /**
+   * Routing the coin's Pump.fun creator fees to this campaign's vault, 100%, for good.
+   *
+   * `prepare` returns an unsigned transaction for the creator's wallet; `send` relays it once
+   * signed. The destination is not an input to either: it is always this campaign's own vault,
+   * and `send` accepts nothing but that one change. Pump locks the split after it is set.
+   */
+  app.post("/v1/campaigns/:id/fee-routing/prepare", { config: { rateLimit: { max: 12, timeWindow: "1 minute" } } }, async (request) => {
+    const { campaign, session } = await ownCampaign(request);
+    if (!campaign.vault) throw new HttpError(409, "INVALID_STATE", "This campaign has no vault.");
+    if (campaign.state === "CLOSED") throw new HttpError(409, "INVALID_STATE", "This campaign is closed.");
+    const pump = await deps.ctx.readPumpState(campaign.mint);
+    try {
+      return await prepareFeeRouting(deps.ctx.reader, pump, { mint: campaign.mint, creator: session.sub, vault: campaign.vault.address });
+    } catch (error) {
+      if (error instanceof FeeRoutingError) throw new HttpError(409, error.code, error.message);
+      throw error;
+    }
+  });
+
+  app.post("/v1/campaigns/:id/fee-routing/send", { config: { rateLimit: { max: 12, timeWindow: "1 minute" } } }, async (request) => {
+    const { campaign, session } = await ownCampaign(request);
+    if (!campaign.vault) throw new HttpError(409, "INVALID_STATE", "This campaign has no vault.");
+    const body = parse(z.object({ transaction: z.string().min(1).max(2_000) }), request.body);
+    const raw = Buffer.from(body.transaction, "base64");
+    let checked;
+    try {
+      checked = checkSignedFeeRouting(raw, session.sub, campaign.mint, campaign.vault.address);
+    } catch (error) {
+      throw new HttpError(422, "NOT_FEE_ROUTING", (error as Error).message);
+    }
+    const failure: unknown = await deps.ctx.reader.simulate(checked.transaction, []).then((result) => result.err, (error: Error) => error.message);
+    if (failure) {
+      const reason = typeof failure === "string" ? failure : JSON.stringify(failure);
+      const hint = /InsufficientFunds|AccountNotFound|InvalidAccountForFee/.test(reason) ? " The wallet does not hold enough SOL for the fees." : "";
+      throw new HttpError(422, "WOULD_FAIL", `The transaction would fail on-chain (${reason}).${hint} Nothing was sent.`);
+    }
+    try {
+      await deps.ctx.reader.send(raw);
+    } catch (error) {
+      throw new HttpError(502, "BROADCAST_FAILED", `The network did not accept the transaction: ${(error as Error).message}`);
+    }
+    await writeAudit(db, { actorWallet: session.sub, actorRole: "CREATOR", action: "FEE_ROUTING_SUBMITTED", targetType: "Campaign", targetId: campaign.id, after: { signature: checked.signature, vault: campaign.vault.address }, ip: request.ip });
+    return { signature: checked.signature };
+  });
+
   app.get("/v1/campaigns/:id/refunds", async (request) => {
     const { campaign } = await ownCampaign(request);
     const [transactions, entries] = await Promise.all([

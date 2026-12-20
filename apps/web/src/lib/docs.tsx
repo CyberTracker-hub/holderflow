@@ -63,7 +63,7 @@ export const DOCS: DocPage[] = [
         <ol>
           <li>A creator registers a token. {B} validates the mint on-chain and checks Pump's own records to confirm the creator.</li>
           <li>The campaign gets a dedicated vault address.</li>
-          <li>The creator adds the vault as a shareholder of the coin's creator fees on Pump.fun, or sends SOL directly.</li>
+          <li>The creator sends the coin's Pump.fun creator fees to the vault — with one signature on the campaign page, or by adding the vault as a shareholder on Pump.fun — or sends SOL directly. The fees are collected into the vault automatically.</li>
           <li>An indexer records each finalized deposit exactly once.</li>
           <li>When the spendable balance reaches the campaign's minimum, a round is planned: how many recipients can be served so that each drop is worth the minimum and delivery costs stay within the cost rule.</li>
           <li>The vault buys the token. The quote is checked against slippage and price-impact limits, the transaction is simulated, and only then signed.</li>

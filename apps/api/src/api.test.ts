@@ -249,6 +249,46 @@ describe("campaign registration and creator controls", () => {
   });
 });
 
+describe("routing creator fees to the vault from the site", () => {
+  it("builds the one permitted transaction for the creator and relays nothing else", async () => {
+    const { campaignId, vaultAddress } = (await registerCampaign()).json() as { campaignId: string; vaultAddress: string };
+    const url = `/v1/campaigns/${campaignId}/fee-routing`;
+    const mine = await signIn(creator);
+    const stranger = await signIn(Keypair.generate());
+
+    expect((await app.inject({ method: "POST", url: `${url}/prepare`, headers: stranger })).statusCode).toBe(403);
+    const prepared = await app.inject({ method: "POST", url: `${url}/prepare`, headers: mine });
+    expect(prepared.statusCode).toBe(200);
+    const body = prepared.json() as { transaction: string; simulationError: string | null };
+    // The local VM has no Pump programs, so the simulation reports a failure instead of pretending.
+    expect(body.simulationError).toBeTruthy();
+
+    const { VersionedTransaction, TransactionMessage } = await import("@solana/web3.js");
+    const transaction = VersionedTransaction.deserialize(Buffer.from(body.transaction, "base64"));
+    expect(transaction.message.staticAccountKeys[0]!.toBase58()).toBe(creator.publicKey.toBase58());
+    // The vault is named inside the instruction itself, as the one shareholder.
+    expect(Buffer.from(transaction.message.serialize()).includes(new PublicKey(vaultAddress).toBuffer())).toBe(true);
+    transaction.sign([creator]);
+    const wire = Buffer.from(transaction.serialize()).toString("base64");
+
+    // Someone else cannot use the creator's signed transaction, and the creator cannot send something else through this door.
+    expect((await app.inject({ method: "POST", url: `${url}/send`, headers: stranger, payload: { transaction: wire } })).statusCode).toBe(403);
+    const { blockhash } = await reader.getLatestBlockhash();
+    const other = new VersionedTransaction(new TransactionMessage({ payerKey: creator.publicKey, recentBlockhash: blockhash, instructions: [SystemProgram.transfer({ fromPubkey: creator.publicKey, toPubkey: Keypair.generate().publicKey, lamports: 1 })] }).compileToV0Message());
+    other.sign([creator]);
+    const refused = await app.inject({ method: "POST", url: `${url}/send`, headers: mine, payload: { transaction: Buffer.from(other.serialize()).toString("base64") } });
+    expect(refused.statusCode).toBe(422);
+    expect(refused.json()).toMatchObject({ error: { code: "NOT_FEE_ROUTING" } });
+
+    // The right transaction passes the check and is then stopped by simulation (no Pump program here): nothing is broadcast.
+    const sentBefore = reader.sent.length;
+    const stopped = await app.inject({ method: "POST", url: `${url}/send`, headers: mine, payload: { transaction: wire } });
+    expect(stopped.statusCode).toBe(422);
+    expect(stopped.json()).toMatchObject({ error: { code: "WOULD_FAIL" } });
+    expect(reader.sent.length).toBe(sentBefore);
+  });
+});
+
 describe("closing a campaign", () => {
   it("where vault funds stay in the coin, refuses to close and tells the page so", async () => {
     const { campaignId } = (await registerCampaign()).json() as { campaignId: string };

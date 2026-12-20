@@ -61,7 +61,9 @@ Defined in `packages/blockchain/src/constants.ts`. The signer has its own allowl
 
 Checked read-only against mainnet on 2026-12-20, for the live campaign's coin with its vault as payer: the view instruction and `sweep_creator_fee` + `distribute_creator_fees` built by the SDK both ran to completion in simulation (no fees were waiting, so nothing moved). **Not yet seen:** a collection with fees actually waiting, and anything on a graduated coin (pool sweep and consolidation).
 
-**Not built:** setting up fee sharing from this site. A creator does it on Pump.fun, once; Pump locks the split after the first configuration.
+**Setting it up from this site** (`packages/blockchain/src/feeRouting.ts`, `POST /v1/campaigns/:id/fee-routing/prepare|send`): for a coin still on its bonding curve, the API builds `sweep_creator_fee`, `create_fee_sharing_config` and `update_fee_shares_v2` with the vault as the only shareholder at 10,000 bps, the creator's wallet signs, and the API relays it after checking that it does exactly that and nothing else. The split is the only possible one: the endpoints take no destination and no percentage. Pump locks it after the first configuration.
+
+Checked read-only against mainnet on 2026-12-20: creating a coin, `create_fee_sharing_config` and `update_fee_shares_v2` in one simulated transaction ran to completion and left a config with the admin revoked and one shareholder at 10,000 bps. A second simulation ran coin creation, `sweep_creator_fee` (for a wallet creator, nothing to sweep) and `create_fee_sharing_config` together, also to completion. **Not yet seen:** all three routing instructions in one transaction on a coin that already exists (together with a coin creation they exceed the transaction size limit, so they were simulated in the two overlapping pairs above), a real wallet signing it, a coin with un-swept fees, and graduated coins (refused here; done on Pump.fun).
 
 **SDK loading:** the SDKs' ESM builds fail under Node's ESM loader (named imports from a CommonJS dependency). They are loaded through their CommonJS builds in `packages/blockchain/src/pumpSdk.ts`.
 

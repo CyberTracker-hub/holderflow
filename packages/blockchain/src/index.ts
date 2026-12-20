@@ -12,3 +12,4 @@ export * from "./swap/jupiter";
 export * from "./swap/pumpCurve";
 export * from "./launch";
 export * from "./feeCollection";
+export * from "./feeRouting";

@@ -178,13 +178,17 @@ function VaultStep({ registered, mint }: { registered: Registered; mint: string 
       </Notice>
       <Panel className="p-5">
         <h3 className="text-lg">Route creator fees to the vault</h3>
+        <p className="mt-3 text-sm text-muted">
+          The quick way: on <Link href={`/coin/${mint}`} className="text-sky hover:underline">your campaign page</Link>, press “Lock 100% of creator fees to the vault” and approve it in your wallet. That sends every creator fee of this coin to the vault, permanently. It works while the coin is still on its bonding curve.
+        </p>
+        <p className="mt-3 text-sm text-muted">Or do it on Pump.fun yourself, for example to give the vault less than 100%:</p>
         <ol className="mt-3 grid list-decimal gap-2 pl-5 text-sm text-muted">
           <li>Open your coin on Pump.fun with the creator wallet and open creator-fee sharing.</li>
           <li>Add the vault address above as a shareholder and give it the share you chose. All shares must add up to 100%, with at most 10 shareholders.</li>
           <li>Confirm in your wallet. This page shows the routing as active once the change is on-chain.</li>
         </ol>
         <Notice tone="warn" title="Read before you confirm on Pump.fun">
-          <span className="block">According to Pump's published program documentation, the shareholder list can be set once: after the update the configuration's admin is revoked and the split can no longer be edited. HOLDERFLOW cannot change or undo it, and cannot set it for you.</span>
+          <span className="block">According to Pump's published program documentation, the shareholder list can be set once: after the update the configuration's admin is revoked and the split can no longer be edited. HOLDERFLOW cannot change or undo it.</span>
         </Notice>
         <p className="mt-3 text-sm text-muted">Prefer not to share fees? You can also send SOL to the vault directly at any time. Direct deposits are used the same way and are labeled as direct deposits, not creator fees.</p>
       </Panel>

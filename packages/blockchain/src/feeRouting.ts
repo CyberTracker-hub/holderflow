@@ -1,0 +1,172 @@
+import { NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { ComputeBudgetProgram, PublicKey, TransactionMessage, VersionedTransaction, type TransactionInstruction } from "@solana/web3.js";
+import bs58 from "bs58";
+import { PUMP_FEES_PROGRAM, PUMP_PROGRAM } from "./constants";
+import type { PumpState } from "./pump";
+import { pumpSdk } from "./pumpSdk";
+import type { ChainReader } from "./reader";
+
+/**
+ * Routing a coin's Pump.fun creator fees to its campaign vault, for good.
+ *
+ * Pump's fee sharing lets a coin's creator name who receives its creator fees. The split can
+ * be set once; Pump then revokes the admin and the creator can never change it again. This
+ * module builds that one transaction with the official SDK — the vault as the only
+ * shareholder, at 100% — for the creator's own wallet to sign. Nothing here holds a key.
+ *
+ * Checked read-only against mainnet (2026-12-20): `create_fee_sharing_config` followed by
+ * `update_fee_shares_v2` on a newly created coin ran to completion and left a config with one
+ * shareholder at 10,000 bps and the admin revoked.
+ */
+
+/** Same program wallets use for the assertions they add before signing (see launch.ts). */
+const LIGHTHOUSE_PROGRAM = new PublicKey("L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95");
+/** Anchor discriminators: first 8 bytes of sha256("global:<instruction name>"). */
+const SWEEP_CREATOR_FEE = [32, 246, 191, 52, 8, 201, 73, 186];
+const CREATE_FEE_SHARING_CONFIG = [195, 78, 86, 76, 111, 52, 251, 213];
+const UPDATE_FEE_SHARES_V2 = [111, 251, 49, 6, 78, 78, 106, 18];
+const ROUTING_COMPUTE_UNITS = 400_000;
+const ALL_BPS = 10_000;
+
+export class FeeRoutingError extends Error {
+  constructor(
+    public readonly code: "NOT_SUPPORTED" | "NOT_THE_CREATOR" | "ALREADY_ROUTED" | "LOCKED_ELSEWHERE",
+    message: string,
+  ) {
+    super(message);
+    this.name = "FeeRoutingError";
+  }
+}
+
+export interface PrepareFeeRoutingInput {
+  mint: string;
+  /** The wallet that will sign: the coin's creator of record. */
+  creator: string;
+  /** The campaign vault that is to receive 100% of the coin's creator fees. */
+  vault: string;
+}
+
+export interface PreparedFeeRouting {
+  /** base64 unsigned v0 transaction. The creator wallet is its only signer. */
+  transaction: string;
+  lastValidBlockHeight: number;
+  /** Lamports the creator's balance drops by in simulation (rent + fees); null when simulation was not possible. */
+  estimatedCostLamports: string | null;
+  simulationError: string | null;
+  balanceLamports: string | null;
+}
+
+const startsWith = (data: Uint8Array, prefix: readonly number[]) => prefix.every((byte, i) => data[i] === byte);
+
+/** The exact instruction data that sets the split to "this vault, 100%": discriminator, one entry, address, 10,000 bps. */
+function allToVaultData(vault: PublicKey): Buffer {
+  const data = Buffer.alloc(8 + 4 + 32 + 2);
+  Buffer.from(UPDATE_FEE_SHARES_V2).copy(data, 0);
+  data.writeUInt32LE(1, 8);
+  vault.toBuffer().copy(data, 12);
+  data.writeUInt16LE(ALL_BPS, 44);
+  return data;
+}
+
+/** The instructions that route all of a coin's creator fees to `vault`, given the coin's current Pump state. */
+export async function buildFeeRoutingInstructions(pump: PumpState, input: PrepareFeeRoutingInput): Promise<TransactionInstruction[]> {
+  const mint = new PublicKey(input.mint);
+  const creator = new PublicKey(input.creator);
+  const vault = new PublicKey(input.vault);
+  if (pump.venue !== "PUMP_BONDING_CURVE" || !pump.quoteIsSol || pump.migrated) {
+    throw new FeeRoutingError("NOT_SUPPORTED", "This can be done here only while the coin is still on its Pump.fun bonding curve and trades against SOL. Otherwise set the fee sharing up on Pump.fun.");
+  }
+  const { PUMP_SDK } = pumpSdk;
+  const update = (currentShareholders: PublicKey[]) =>
+    PUMP_SDK.updateFeeSharesV2({ authority: creator, mint, currentShareholders, newShareholders: [{ address: vault, shareBps: ALL_BPS }], quoteMint: NATIVE_MINT, quoteTokenProgram: TOKEN_PROGRAM_ID, bondingCurveComplete: false });
+  // Creator fees still sitting on the curve must be paid to the current creator first; Pump refuses otherwise. Harmless when there are none.
+  const sweep = (current: PublicKey) => PUMP_SDK.sweepCreatorFeeInstruction({ payer: creator, mint, creator: current, quoteMint: NATIVE_MINT });
+  const budget = ComputeBudgetProgram.setComputeUnitLimit({ units: ROUTING_COMPUTE_UNITS });
+
+  const sharing = pump.feeSharing;
+  if (sharing) {
+    const only = sharing.shareholders.length === 1 ? sharing.shareholders[0] : undefined;
+    if (only && only.address === input.vault && only.shareBps === ALL_BPS) throw new FeeRoutingError("ALREADY_ROUTED", "All creator fees of this coin already go to this vault.");
+    if (sharing.adminRevoked || sharing.version !== 2) throw new FeeRoutingError("LOCKED_ELSEWHERE", "The fee split of this coin has already been set and Pump.fun has locked it. It cannot be changed.");
+    if (sharing.admin !== input.creator) throw new FeeRoutingError("NOT_THE_CREATOR", "Only the wallet that controls this coin's fee sharing can set the split.");
+    return [budget, await sweep(new PublicKey(sharing.address)), await update(sharing.shareholders.map((s) => new PublicKey(s.address)))];
+  }
+  if (pump.creator !== input.creator) throw new FeeRoutingError("NOT_THE_CREATOR", "Only the coin's creator wallet can route its creator fees.");
+  // A new sharing config starts with the creator as its only shareholder.
+  return [budget, await sweep(creator), await PUMP_SDK.createFeeSharingConfig({ creator, mint, pool: null }), await update([creator])];
+}
+
+/** Builds the unsigned routing transaction and simulates it, so a wallet is never asked to sign something that cannot succeed. */
+export async function prepareFeeRouting(reader: ChainReader, pump: PumpState, input: PrepareFeeRoutingInput): Promise<PreparedFeeRouting> {
+  const creator = new PublicKey(input.creator);
+  const instructions = await buildFeeRoutingInstructions(pump, input);
+  const latest = await reader.getLatestBlockhash();
+  const transaction = new VersionedTransaction(new TransactionMessage({ payerKey: creator, recentBlockhash: latest.blockhash, instructions }).compileToV0Message());
+  // What this module builds must pass the same check the relay applies to what comes back signed.
+  assertFeeRoutingInstructions(transaction, input.creator, input.mint, input.vault);
+
+  let estimatedCostLamports: string | null = null;
+  let simulationError: string | null = null;
+  let balanceLamports: string | null = null;
+  try {
+    const before = await reader.getBalance(creator);
+    balanceLamports = before.toString();
+    const simulation = await reader.simulate(transaction, [creator]);
+    if (simulation.err) simulationError = JSON.stringify(simulation.err);
+    else {
+      const after = simulation.accounts[0]?.lamports ?? before;
+      estimatedCostLamports = ((before > after ? before - after : 0n) + 5_000n).toString();
+    }
+  } catch (error) {
+    simulationError = (error as Error).message;
+  }
+  return { transaction: Buffer.from(transaction.serialize()).toString("base64"), lastValidBlockHeight: latest.lastValidBlockHeight, estimatedCostLamports, simulationError, balanceLamports };
+}
+
+/**
+ * Throws unless the transaction does exactly one thing: set the fee split of `mint` to
+ * "`vault`, 100%", paid and signed by `creator` alone. Besides that one instruction it may
+ * contain compute-budget settings, a wallet's Lighthouse assertions, Pump's permissionless
+ * fee sweep for this coin and the creation of this coin's sharing config.
+ */
+function assertFeeRoutingInstructions(transaction: VersionedTransaction, creator: string, mint: string, vault: string): void {
+  const message = transaction.message;
+  if (message.addressTableLookups.length > 0) throw new Error("A fee-routing transaction does not use address lookup tables.");
+  const keys = message.staticAccountKeys;
+  if (message.header.numRequiredSignatures !== 1 || keys[0]?.toBase58() !== creator) throw new Error("The transaction must be signed by exactly the signed-in wallet.");
+  const expected = allToVaultData(new PublicKey(vault));
+  let updates = 0;
+  for (const instruction of message.compiledInstructions) {
+    const program = keys[instruction.programIdIndex];
+    if (program?.equals(ComputeBudgetProgram.programId) || program?.equals(LIGHTHOUSE_PROGRAM)) continue;
+    const forThisCoin = instruction.accountKeyIndexes.some((index) => keys[index]?.toBase58() === mint);
+    if (program?.equals(PUMP_PROGRAM) && startsWith(instruction.data, SWEEP_CREATOR_FEE) && forThisCoin) continue;
+    if (program?.equals(PUMP_FEES_PROGRAM) && startsWith(instruction.data, CREATE_FEE_SHARING_CONFIG) && forThisCoin) continue;
+    if (program?.equals(PUMP_FEES_PROGRAM) && startsWith(instruction.data, UPDATE_FEE_SHARES_V2) && forThisCoin) {
+      if (!Buffer.from(instruction.data).equals(expected)) throw new Error("The transaction sets a fee split other than 100% to this campaign's vault.");
+      updates += 1;
+      continue;
+    }
+    throw new Error("The transaction contains something other than routing this coin's creator fees to its vault.");
+  }
+  if (updates !== 1) throw new Error("The transaction must set the fee split exactly once.");
+}
+
+export interface CheckedFeeRouting {
+  transaction: VersionedTransaction;
+  /** The transaction's own signature (the creator's), base58. */
+  signature: string;
+}
+
+/** Accepts only a fully signed fee-routing transaction for this coin and vault. The API relays nothing else. */
+export function checkSignedFeeRouting(raw: Uint8Array, creator: string, mint: string, vault: string): CheckedFeeRouting {
+  let transaction: VersionedTransaction;
+  try {
+    transaction = VersionedTransaction.deserialize(raw);
+  } catch {
+    throw new Error("That is not a valid transaction.");
+  }
+  assertFeeRoutingInstructions(transaction, creator, mint, vault);
+  if (transaction.signatures.length !== 1 || transaction.signatures[0]!.every((byte) => byte === 0)) throw new Error("The transaction is not signed.");
+  return { transaction, signature: bs58.encode(transaction.signatures[0]!) };
+}

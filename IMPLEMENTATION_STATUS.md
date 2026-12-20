@@ -67,7 +67,7 @@ The operator's concept is a coin whose creator fees all go back into the coin, a
 | Worker: every five minutes, each open campaign | Completed. Not run on a server yet |
 | A collection that fails on-chain after passing simulation | Booked as a network fee, by the same code path refunds use. **Not tested** for collections |
 | A collection with real fees waiting; graduated coins | **Not yet run on mainnet** |
-| Setting up the fee split from this site at launch | **Not built.** Creators do it on Pump.fun. Pump itself can still re-point a coin's creator fees (its community-takeover authority); nobody else can change a locked split |
+| Setting up the fee split from this site | Completed for coins on the bonding curve: a button on the campaign page, one wallet signature, always 100% to the campaign's own vault. Builder and relay check are unit-tested; the config creation and the split were **simulated read-only against mainnet** on a new coin. **Not yet signed by a real wallet.** Pump itself can still re-point a coin's creator fees (its community-takeover authority); nobody else can change a locked split |
 
 ## Paying holders automatically (2026-12-20)
 
