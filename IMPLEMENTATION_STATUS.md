@@ -40,6 +40,20 @@ Status values: **Completed** · **In progress** · **Blocked** · **Requires ext
 
 What the tests run on: a real PostgreSQL (embedded), real SPL Token program execution in LiteSVM (an in-process Solana VM), the production signing core, validators and ledger. Two things are labeled fixtures: the liquidity venue (`WrapFixtureAdapter`, which wraps SOL 1:1 because no AMM exists in the local VM) and Pump program state (stubbed, because the Pump program cannot run there).
 
+## First contact with mainnet (2026-12-19 and 2026-12-20)
+
+The installation at igloo.fun runs on mainnet-beta with execution off. What has and has not been seen to work there:
+
+| Thing | Status |
+| --- | --- |
+| Install scripts by hand on two servers, TLS, health, preflight | **Works.** Preflight right after a start reported one failure that passed seconds later; `app-up.sh` now re-checks before calling it a problem |
+| Wallet sign-in with Phantom | **Works after a fix.** The challenge used the Sign-In With Solana header with extra fields, and Phantom refused to display it. It is now a plain message |
+| Pump `create_v2` built by `prepareLaunch` | **Simulated successfully against mainnet** (read-only, a funded account as payer, signature checks off): the Pump program ran to completion, about 0.003 SOL. Not yet signed and sent by a real wallet |
+| Text lengths adding up to 37 bytes | **Cannot be created on Pump.** Token-2022 pads a 355-byte mint by two bytes and `create_v2` does not fund them, so the transaction fails with `InsufficientFundsForRent`. `prepareLaunch` refuses this combination |
+| The website talking to a Solana node from the browser | **Did not work.** `api.mainnet-beta.solana.com` answers browsers with 403. The launch page no longer does it: the API relays the signed creation (`POST /v1/launch/send`, creation transactions for the signed-in wallet only, simulated first) and reports the wallet balance |
+| Phantom "Request blocked. This dApp could be malicious" on launch | **Seen once, with an empty wallet.** Phantom documents that a transaction it cannot simulate successfully triggers this. The page now stops before the wallet is asked when the wallet cannot pay. Whether Phantom also flags the new domain itself is not known |
+| Registration, enrollment, deposits, buys, distribution, refunds | **Not yet run on mainnet** |
+
 ## Definition of done (from the brief)
 
 | Criterion | Status | Evidence / gap |

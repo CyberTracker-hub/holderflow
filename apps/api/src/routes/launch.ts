@@ -1,4 +1,4 @@
-import { prepareLaunch, verifyLaunch } from "@holderflow/blockchain";
+import { checkSignedLaunch, prepareLaunch, verifyLaunch } from "@holderflow/blockchain";
 import { LaunchValidateRequest, SolanaAddress } from "@holderflow/types";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -14,6 +14,8 @@ const PrepareBody = z.object({
   uri: z.url().max(200),
   mint: SolanaAddress,
 });
+/** A signed launch is under 1232 bytes; base64 of that is under 1650 characters. */
+const SendBody = z.object({ transaction: z.string().regex(/^[A-Za-z0-9+/]{100,1700}={0,2}$/), mint: SolanaAddress, rebroadcast: z.boolean().optional() });
 const ConfirmBody = z.object({ signature: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{64,90}$/), mint: SolanaAddress });
 
 /** Text that would be confusing or dangerous inside a token name (control and bidi characters). */
@@ -77,7 +79,41 @@ export function registerLaunchRoutes(app: FastifyInstance, deps: ApiDeps): void 
     }
   });
 
-  app.post("/v1/launch/confirm", limited, async (request, reply) => {
+  /**
+   * Relays the creation transaction the user signed in their wallet. The website does not talk
+   * to a Solana node itself: public nodes refuse browsers, and a private node's key must not be
+   * in a web page. Only a fully signed coin creation for the signed-in wallet is accepted, and
+   * it is simulated first so a transaction that cannot succeed is never broadcast.
+   */
+  app.post("/v1/launch/send", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (request) => {
+    const session = requireSession(deps, request, "app");
+    const body = parse(SendBody, request.body);
+    const raw = Buffer.from(body.transaction, "base64");
+    let checked;
+    try {
+      checked = checkSignedLaunch(raw, session.sub, body.mint);
+    } catch (error) {
+      throw new HttpError(422, "NOT_A_LAUNCH", (error as Error).message);
+    }
+    if (!body.rebroadcast) {
+      const failure: unknown = await deps.ctx.reader.simulate(checked.transaction, []).then((result) => result.err, (error: Error) => error.message);
+      if (failure) {
+        const reason = typeof failure === "string" ? failure : JSON.stringify(failure);
+        const hint = /InsufficientFunds|AccountNotFound|InvalidAccountForFee/.test(reason) ? " The wallet does not hold enough SOL for the creation cost and fees." : "";
+        throw new HttpError(422, "LAUNCH_WOULD_FAIL", `The transaction would fail on-chain (${reason}).${hint} Nothing was sent.`);
+      }
+    }
+    try {
+      await deps.ctx.reader.send(raw);
+    } catch (error) {
+      // A rebroadcast of a transaction that already landed is refused by the node; that is fine.
+      if (!body.rebroadcast) throw new HttpError(502, "BROADCAST_FAILED", `The network did not accept the transaction: ${(error as Error).message}`);
+    }
+    return { signature: checked.signature };
+  });
+
+  // The launch page polls this every few seconds while a transaction finalizes.
+  app.post("/v1/launch/confirm", { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } }, async (request, reply) => {
     const session = requireSession(deps, request, "app");
     const body = parse(ConfirmBody, request.body);
     const result = await verifyLaunch(deps.ctx.reader, body.signature, body.mint, session.sub);

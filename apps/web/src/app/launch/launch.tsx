@@ -1,7 +1,7 @@
 "use client";
 
 import { Button, Field, Input, Notice, Panel } from "@holderflow/ui";
-import { useConnection, useWallet } from "@solana/wallet-adapter-react";
+import { useWallet } from "@solana/wallet-adapter-react";
 import { Keypair, VersionedTransaction } from "@solana/web3.js";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
@@ -22,6 +22,7 @@ interface Prepared {
   lastValidBlockHeight: number;
   estimatedCostLamports: string | null;
   simulationError: string | null;
+  balanceLamports: string | null;
 }
 type Phase = { name: "form" } | { name: "review"; prepared: Prepared; mint: Keypair; uri: string } | { name: "sending"; step: string } | { name: "done"; mint: string; signature: string };
 
@@ -29,7 +30,6 @@ const MAX_IMAGE = 2 * 1024 * 1024;
 
 export function Launch() {
   const router = useRouter();
-  const { connection } = useConnection();
   const wallet = useWallet();
   const session = useSession();
   const address = wallet.publicKey?.toBase58() ?? null;
@@ -44,7 +44,6 @@ export function Launch() {
 
   const capabilities = useQuery({ queryKey: ["launch-capabilities"], queryFn: () => api<Validation>("/v1/launch/validate", { method: "POST", body: { name: "x", symbol: "x", creator: "11111111111111111111111111111111" } }), staleTime: 300_000 });
   const hasStorage = Boolean(capabilities.data?.metadataStorage);
-  const balance = useQuery({ queryKey: ["balance", address], queryFn: () => connection.getBalance(wallet.publicKey!).then(String), enabled: Boolean(wallet.publicKey), refetchInterval: 20_000 });
 
   const imageUrl = useMemo(() => (image ? URL.createObjectURL(image) : null), [image]);
   useEffect(() => () => void (imageUrl && URL.revokeObjectURL(imageUrl)), [imageUrl]);
@@ -96,23 +95,29 @@ export function Launch() {
       const signed = await wallet.signTransaction(transaction);
       signed.sign([review.mint]);
       setPhase({ name: "sending", step: "Broadcasting the transaction" });
-      const signature = await connection.sendRawTransaction(signed.serialize(), { maxRetries: 3 });
-      setPhase({ name: "sending", step: "Waiting for confirmation" });
-      const result = await connection.confirmTransaction({ signature, blockhash: transaction.message.recentBlockhash, lastValidBlockHeight: review.prepared.lastValidBlockHeight }, "confirmed");
-      if (result.value.err) throw new Error(`The transaction failed on-chain. See ${solscanTx(signature)}`);
-
-      setPhase({ name: "sending", step: "Verifying the finalized transaction" });
+      // The API relays the signed transaction; this page never talks to a Solana node itself.
+      const wire = Buffer.from(signed.serialize()).toString("base64");
       const mint = review.mint.publicKey.toBase58();
+      const { signature } = await api<{ signature: string }>("/v1/launch/send", { method: "POST", body: { transaction: wire, mint } });
+
+      setPhase({ name: "sending", step: "Waiting for the network to finalize it" });
+      // A blockhash is valid for roughly a minute and finality takes a little longer.
       for (let attempt = 0; attempt < 40; attempt++) {
-        const check = await api<{ status: string }>("/v1/launch/confirm", { method: "POST", body: { signature, mint } });
+        await new Promise((resolve) => setTimeout(resolve, 3_000));
+        // A failed check is not a failed launch: the transaction is already on its way.
+        const check = await api<{ status: string }>("/v1/launch/confirm", { method: "POST", body: { signature, mint } }).catch((e: unknown) => {
+          if (e instanceof ApiError && e.code === "LAUNCH_NOT_VERIFIED") throw e;
+          return { status: "PENDING" };
+        });
         if (check.status === "CONFIRMED") {
           setPhase({ name: "done", mint, signature });
           if (registerAfter) router.push(`/register?mint=${mint}`);
           return;
         }
-        await new Promise((resolve) => setTimeout(resolve, 3_000));
+        // Sending the same signed transaction again is harmless and helps it land.
+        if (attempt % 4 === 3 && attempt < 20) await api("/v1/launch/send", { method: "POST", body: { transaction: wire, mint, rebroadcast: true } }).catch(() => undefined);
       }
-      throw new Error(`The transaction confirmed but is not finalized yet. Your token exists; check ${solscanTx(signature)} and register it shortly.`);
+      throw new Error(`The transaction was sent but is not finalized yet. Check ${solscanTx(signature)}: if it shows as successful, your token exists and you can register it; if it never appears, nothing was created and nothing was charged.`);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : (e as Error).message || "The wallet declined the request.");
       setPhase(review);
@@ -120,7 +125,8 @@ export function Launch() {
   };
 
   const required = phase.name === "review" && phase.prepared.estimatedCostLamports ? BigInt(phase.prepared.estimatedCostLamports) : null;
-  const enough = required !== null && balance.data ? BigInt(balance.data) >= required : null;
+  const held = phase.name === "review" && phase.prepared.balanceLamports ? BigInt(phase.prepared.balanceLamports) : null;
+  const enough = required !== null && held !== null ? held >= required : held === 0n ? false : null;
 
   return (
     <div className="grid gap-8 lg:grid-cols-[1.3fr_1fr]">
@@ -144,7 +150,7 @@ export function Launch() {
                     ["Mint address", phase.mint.publicKey.toBase58()],
                     ["Metadata URI", phase.uri],
                     ["Estimated cost (rent + fees)", phase.prepared.estimatedCostLamports ? fmtSol(phase.prepared.estimatedCostLamports, 6) : "Could not be estimated"],
-                    ["Your wallet balance", balance.data ? fmtSol(balance.data, 6) : "…"],
+                    ["Your wallet balance", phase.prepared.balanceLamports ? fmtSol(phase.prepared.balanceLamports, 6) : "Could not be read"],
                     ["Creator-fee routing", "Not changed by launching. You configure it on Pump.fun after registering a campaign."],
                   ].map(([k, v]) => (
                     <div key={k} className="flex items-baseline justify-between gap-4 border-b border-line-soft py-2.5">
@@ -153,12 +159,17 @@ export function Launch() {
                     </div>
                   ))}
                 </dl>
-                {phase.prepared.simulationError && (
-                  <Notice tone="warn" title="The transaction did not simulate cleanly">
-                    {phase.prepared.simulationError}. This usually means the wallet lacks SOL on {NETWORK}. Your wallet will show its own simulation before you approve.
+                {enough === false ? (
+                  <Notice tone="bad" title="Not enough SOL in this wallet">
+                    Creating a token costs about 0.004 SOL in rent and fees on {NETWORK}. Send SOL to this wallet and prepare the launch again. Wallets such as Phantom block a transaction that cannot be paid for and may call the site unsafe.
                   </Notice>
+                ) : (
+                  phase.prepared.simulationError && (
+                    <Notice tone="bad" title="This transaction would fail">
+                      {phase.prepared.simulationError}. Nothing has been sent. Go back and prepare the launch again.
+                    </Notice>
+                  )
                 )}
-                {enough === false && <Notice tone="bad" title="Not enough SOL">This wallet holds less than the estimated cost.</Notice>}
                 <Notice tone="info" title="You sign this yourself">
                   Your wallet will ask you to approve one transaction that creates the token. HOLDERFLOW never sees your wallet key or the mint key, and never asks for a seed phrase. Creation cannot be undone.
                 </Notice>
@@ -166,7 +177,7 @@ export function Launch() {
                   <Button variant="ghost" onClick={() => setPhase({ name: "form" })}>
                     Back to the form
                   </Button>
-                  <Button onClick={() => void launch(phase)} disabled={enough === false}>
+                  <Button onClick={() => void launch(phase)} disabled={enough === false || Boolean(phase.prepared.simulationError)}>
                     Sign and launch token
                   </Button>
                 </div>

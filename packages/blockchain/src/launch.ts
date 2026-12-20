@@ -1,5 +1,6 @@
 import { ComputeBudgetProgram, PublicKey, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
-import { PROGRAM_IDS } from "./constants";
+import bs58 from "bs58";
+import { PROGRAM_IDS, PUMP_PROGRAM } from "./constants";
 import { pumpSdk } from "./pumpSdk";
 import type { ChainReader } from "./reader";
 
@@ -26,7 +27,17 @@ export interface PreparedLaunch {
   /** Lamports the creator's balance drops by in simulation (rent + fees); null when simulation was not possible. */
   estimatedCostLamports: string | null;
   simulationError: string | null;
+  /** The creator wallet's balance when the transaction was prepared; null when it could not be read. */
+  balanceLamports: string | null;
 }
+
+/**
+ * Token-2022 never leaves an account at exactly 355 bytes (the size of a multisig account): it
+ * pads such a mint by two bytes. Pump's create_v2 funds the mint for the unpadded size, so the
+ * one combination of lengths that lands on 355 bytes fails on-chain with InsufficientFundsForRent.
+ * A mint with Pump's extensions is 234 bytes; the metadata entry adds 84 plus the three strings.
+ */
+const UNLAUNCHABLE_TEXT_BYTES = 355 - 234 - 84;
 
 /**
  * Builds the Pump.fun coin-creation transaction with the official SDK's
@@ -37,6 +48,10 @@ export async function prepareLaunch(reader: ChainReader, input: PrepareLaunchInp
   const creator = new PublicKey(input.creator);
   const mint = new PublicKey(input.mint);
   if (await reader.getAccount(mint)) throw new Error("The mint address is already in use; generate a new mint keypair.");
+  const textBytes = Buffer.byteLength(input.name, "utf8") + Buffer.byteLength(input.symbol, "utf8") + Buffer.byteLength(input.uri, "utf8");
+  if (textBytes === UNLAUNCHABLE_TEXT_BYTES) {
+    throw new Error("This exact combination of name, symbol and metadata link length cannot be created on Pump (an account-size edge case). Make the name or symbol one character longer or shorter.");
+  }
 
   const instruction = await pumpSdk.PUMP_SDK.createV2Instruction({ mint, name: input.name, symbol: input.symbol, uri: input.uri, creator, user: creator, mayhemMode: false });
   const latest = await reader.getLatestBlockhash();
@@ -49,8 +64,10 @@ export async function prepareLaunch(reader: ChainReader, input: PrepareLaunchInp
 
   let estimatedCostLamports: string | null = null;
   let simulationError: string | null = null;
+  let balanceLamports: string | null = null;
   try {
     const before = await reader.getBalance(creator);
+    balanceLamports = before.toString();
     const simulation = await reader.simulate(transaction, [creator]);
     if (simulation.err) simulationError = JSON.stringify(simulation.err);
     else {
@@ -68,7 +85,49 @@ export async function prepareLaunch(reader: ChainReader, input: PrepareLaunchInp
     requiredSigners: [creator.toBase58(), mint.toBase58()],
     estimatedCostLamports,
     simulationError,
+    balanceLamports,
   };
+}
+
+export interface CheckedLaunch {
+  transaction: VersionedTransaction;
+  /** The transaction's own signature (the creator's), base58. */
+  signature: string;
+}
+
+/**
+ * Accepts only a fully signed coin-creation transaction for `mint`, paid and signed by `creator`.
+ * The API relays launches for signed-in users; this keeps that relay from sending anything else.
+ */
+export function checkSignedLaunch(raw: Uint8Array, creator: string, mint: string): CheckedLaunch {
+  let transaction: VersionedTransaction;
+  try {
+    transaction = VersionedTransaction.deserialize(raw);
+  } catch {
+    throw new Error("That is not a valid transaction.");
+  }
+  const message = transaction.message;
+  if (message.addressTableLookups.length > 0) throw new Error("A launch transaction does not use address lookup tables.");
+  const keys = message.staticAccountKeys;
+  if (message.header.numRequiredSignatures !== 2 || keys[0]?.toBase58() !== creator || keys[1]?.toBase58() !== mint) {
+    throw new Error("The transaction must be signed by exactly the signed-in wallet and the new mint.");
+  }
+  if (transaction.signatures.length !== 2 || transaction.signatures.some((signature) => signature.every((byte) => byte === 0))) {
+    throw new Error("The transaction is not fully signed.");
+  }
+  let creates = 0;
+  for (const instruction of message.compiledInstructions) {
+    const program = keys[instruction.programIdIndex];
+    if (program?.equals(ComputeBudgetProgram.programId)) continue;
+    const isCreate =
+      program?.equals(PUMP_PROGRAM) === true &&
+      CREATE_V2_DISCRIMINATOR.every((byte, index) => instruction.data[index] === byte) &&
+      keys[instruction.accountKeyIndexes[0] ?? -1]?.toBase58() === mint;
+    if (!isCreate) throw new Error("The transaction contains something other than the coin creation.");
+    creates += 1;
+  }
+  if (creates !== 1) throw new Error("The transaction must contain exactly one coin creation.");
+  return { transaction, signature: bs58.encode(transaction.signatures[0]!) };
 }
 
 export type LaunchVerification = { status: "PENDING" } | { status: "FAILED"; reason: string } | { status: "CONFIRMED"; mint: string; creator: string; slot: number };
