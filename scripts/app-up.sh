@@ -26,4 +26,11 @@ for service in worker indexer; do
   [ "$status" = "healthy" ] || { compose logs --tail 30 "$service"; die "The $service did not become ready. The log above says why."; }
 done
 say "Running the preflight check"
-"$ROOT/scripts/preflight.sh" "$@" || die "Preflight found problems. Nothing has been spent; fix them and run ./scripts/app-up.sh again."
+# Right after a start some services have not reported in yet, so a failed first pass is
+# checked again before it is called a problem.
+for attempt in 1 2 3; do
+  if out="$("$ROOT/scripts/preflight.sh" "$@" 2>&1)"; then printf '%s\n' "$out"; exit 0; fi
+  [ "$attempt" = 3 ] || { note "Not everything has reported in yet; checking again in 20 seconds…"; sleep 20; }
+done
+printf '%s\n' "$out"
+die "Preflight found problems. Nothing has been spent; fix them and run ./scripts/app-up.sh again."
