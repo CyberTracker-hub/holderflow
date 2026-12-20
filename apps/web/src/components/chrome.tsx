@@ -8,24 +8,33 @@ import { Bell, Menu, Search, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useState, type FormEvent } from "react";
-import { API_URL, NETWORK, PAYS_HOLDERS, api, solscanTx } from "@/lib/api";
+import { API_URL, BURNS, NETWORK, PAYS_HOLDERS, api, solscanTx } from "@/lib/api";
 import { EVENT_LABEL, fmtSol, timeAgo } from "@/lib/format";
 import { useLiveEvents, useNow, type LiveStatus } from "@/lib/hooks";
 import type { ActivityItem, Health } from "@/lib/types";
 import { WalletButton } from "./wallet-button";
 
-const LINKS = [
-  ["/", "Home"],
-  ["/launch", "Launch"],
-  ["/register", "Register"],
-  ["/explore", "Explore"],
-  ["/network", "Network"],
-  ["/leaderboard", "Leaderboard"],
-  ["/analytics", "Analytics"],
-  ["/docs", "Documentation"],
-] as const;
+// With buy-lock-burn nobody receives anything, so the pages about recipients are not linked.
+const LINKS: ReadonlyArray<readonly [string, string]> = BURNS
+  ? [
+      ["/", "Home"],
+      ["/launch", "Launch"],
+      ["/register", "Register"],
+      ["/explore", "Village"],
+      ["/docs", "How it works"],
+    ]
+  : [
+      ["/", "Home"],
+      ["/launch", "Launch"],
+      ["/register", "Register"],
+      ["/explore", "Explore"],
+      ["/network", "Network"],
+      ["/leaderboard", "Leaderboard"],
+      ["/analytics", "Analytics"],
+      ["/docs", "Documentation"],
+    ];
 
-const TICKER_TYPES = new Set(["campaign.registered", "distribution.confirmed", "deposit.confirmed", "swap.confirmed", "round.completed"]);
+const TICKER_TYPES = new Set(["campaign.registered", "distribution.confirmed", "burn.confirmed", "deposit.confirmed", "swap.confirmed", "round.completed"]);
 
 /** Strip above the navigation. Shows confirmed on-chain events only; empty when there are none. */
 function Ticker({ items, status }: { items: ActivityItem[]; status: LiveStatus }) {
@@ -235,13 +244,20 @@ export function Footer() {
           <div className="flex items-center gap-2 font-semibold text-text">
             <Logo size={22} /> {brand.name}
           </div>
-          <p className="mt-3 max-w-[42ch]">{brand.tagline} Distribution does not guarantee trading activity, holders or price. Nothing here is financial advice.</p>
+          <p className="mt-3 max-w-[42ch]">{brand.tagline} {BURNS ? "Buying and burning does not guarantee a price or any return." : "Distribution does not guarantee trading activity, holders or price."} Nothing here is financial advice.</p>
         </div>
-        {[
-          ["Product", [["/launch", "Launch a token"], ["/register", "Register a token"], ["/explore", "Explore campaigns"], ["/leaderboard", "Leaderboard"]]],
-          ["Recipients", [...(PAYS_HOLDERS ? [] : ([["/enroll", "Enroll a wallet"]] as Array<[string, string]>)), ["/enroll#opt-out", "Opt out"], ["/docs/eligibility", "Eligibility"], ["/docs/privacy", "Privacy"]]],
-          ["Reference", [["/docs", "Documentation"], ["/docs/security", "Security model"], ["/docs/risks", "Risk disclosures"], ["/docs/api", "API"]]],
-        ].map(([title, links]) => (
+        {(BURNS
+          ? [
+              ["Build", [["/launch", "Launch a coin"], ["/register", "Register a coin"], ["/explore", "The village"]]],
+              ["Mechanism", [["/docs/igloo", "How an igloo is built"], ["/docs/fees", "Where the fees go"], ["/docs/security", "Security model"]]],
+              ["Reference", [["/docs", "All documentation"], ["/docs/risks", "Risk disclosures"], ["/docs/privacy", "Privacy"], ["/docs/api", "API"]]],
+            ]
+          : [
+              ["Product", [["/launch", "Launch a token"], ["/register", "Register a token"], ["/explore", "Explore campaigns"], ["/leaderboard", "Leaderboard"]]],
+              ["Recipients", [...(PAYS_HOLDERS ? [] : ([["/enroll", "Enroll a wallet"]] as Array<[string, string]>)), ["/enroll#opt-out", "Opt out"], ["/docs/eligibility", "Eligibility"], ["/docs/privacy", "Privacy"]]],
+              ["Reference", [["/docs", "Documentation"], ["/docs/security", "Security model"], ["/docs/risks", "Risk disclosures"], ["/docs/api", "API"]]],
+            ]
+        ).map(([title, links]) => (
           <div key={title as string}>
             <p className="mb-3 font-medium text-text">{title as string}</p>
             <ul className="grid gap-2">

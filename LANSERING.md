@@ -197,6 +197,61 @@ Med `holders` gjelder dette:
 - Ingen nye holdere kommer til på denne måten. Alle som får, holder tokenet fra før.
 - Noen kan kjøpe rett før en runde, få sin del og selge etterpå. Det kan ikke hindres når holdere belønnes etter saldo.
 
+## IGLOO-modellen
+
+Slik fungerer den: hver coin får sin egen vault (igloo). Creator fees låses til vaulten. Vaulten kjøper coinen og brenner det den kjøper.
+
+- **Seal:** prisen vaulten betalte er lik eller høyere enn forrige kjøp (eller det er første kjøp). Da brennes alt vaulten holder.
+- **Fracture:** prisen er lavere enn forrige kjøp. Da brennes halvparten av det nye kjøpet. Resten blir låst i vaulten og brennes ved neste Seal.
+- **70/30:** låseknappen sender 70 % av coinens creator fees til coinens egen vault og 30 % til sentral-vaulten. Sentral-vaulten er vaulten til hovedtokenet ($IGLOO). Hovedtokenet sender 100 % til sin egen vault.
+
+Ingenting selges, og ingenting deles ut. En lås på Pump.fun kan aldri endres.
+
+### Slå på modellen (gjør det i denne rekkefølgen)
+
+1. **Signer-serveren:**
+
+   ```
+   cd /opt/holderflow && git pull
+   ./scripts/signer-burn-only.sh on
+   ./scripts/signer-up.sh
+   ```
+
+2. **App-serveren:**
+
+   ```
+   cd /opt/holderflow && git pull
+   ./scripts/recipient-mode.sh burn
+   ./scripts/app-up.sh
+   ```
+
+   Nå viser nettsiden IGLOO-modellen. Låseknappen låser ingenting ennå, fordi sentral-vaulten ikke finnes.
+
+3. **Lag $IGLOO.** Bruk «Launch» på nettsiden (eller lag den på Pump.fun). Kopier mint-adressen.
+
+4. **App-serveren:** fortell systemet hvilken coin som er hovedtokenet.
+
+   ```
+   ./scripts/main-token.sh <mint-adressen til $IGLOO>
+   ./scripts/app-up.sh
+   ```
+
+5. **Registrer $IGLOO** på nettsiden («Register») hvis det ikke skjedde etter launch. Da får den en vault. Det er sentral-vaulten.
+
+6. **Lås feesa til $IGLOO.** Gå til siden for $IGLOO og trykk på låseknappen. Den skal si 100 % til vaulten. Signer i walleten.
+
+7. **Sjekk:** kjør `./scripts/preflight.sh` på app-serveren. «Central vault» skal være PASS. «Recipients» skal si at vaults kjøper, låser og brenner.
+
+Etter dette låser alle andre coins 70/30 med knappen.
+
+### Viktig
+
+- Sett hovedtokenet **før** noen andre låser. Knappen nekter uansett å låse før sentral-vaulten finnes.
+- Ikke bytt hovedtoken etterpå. Coins som allerede har låst, betaler fortsatt til den gamle vaulten for alltid.
+- BALL (testcoinen) er allerede låst 100 % til sin egen vault. Det kan ikke endres til 70/30.
+- Ingen brenning og ingen 70/30-lås er kjørt med ekte penger ennå. Første gang er testen. Start med små beløp.
+- Dette er ikke juridisk vurdert. Et hovedtoken som får 30 % av feesa fra alle andre coins bør en advokat se på før du markedsfører det.
+
 ## Pengene i vaulten blir i coinen
 
 Det som kommer inn i en vault, kan bare brukes til å kjøpe tokenet og dele det ut. Ingenting betales tilbake til creator.

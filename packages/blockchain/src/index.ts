@@ -13,3 +13,4 @@ export * from "./swap/pumpCurve";
 export * from "./launch";
 export * from "./feeCollection";
 export * from "./feeRouting";
+export * from "./burn";

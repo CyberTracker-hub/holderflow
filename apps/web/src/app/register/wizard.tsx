@@ -11,7 +11,7 @@ import QRCode from "qrcode";
 import { useEffect, useState } from "react";
 import { create } from "zustand";
 import type { ApiError} from "@/lib/api";
-import { CREATOR_REFUNDS, NETWORK, PAYS_HOLDERS, api, solscanAccount } from "@/lib/api";
+import { MAIN_TOKEN_MINT, CENTRAL_SHARE_BPS, BURNS, CREATOR_REFUNDS, NETWORK, PAYS_HOLDERS, api, solscanAccount } from "@/lib/api";
 import { fmtBps, fmtSol, fmtToken } from "@/lib/format";
 import { useProof, useSession } from "@/lib/hooks";
 import type { TokenPreview } from "@/lib/types";
@@ -86,7 +86,7 @@ function Nav({ back, next, nextLabel = "Continue", disabled, loading }: { back?:
 const usePreview = (mint: string, enabled: boolean) => useQuery({ queryKey: ["preview", mint], queryFn: () => api<TokenPreview>(`/v1/campaigns/preview/${mint}`), enabled, staleTime: 15_000 });
 
 const NUMERIC: Array<{ key: keyof CampaignSettingsInput; label: string; hint: string; kind: "sol" | "int" | "bps" | "seconds"; optional?: boolean }> = [
-  { key: "feeAllocationBps", label: "Share of creator fees to route to the vault (%)", hint: "The share you intend to give the vault in Pump.fun fee sharing. You set it on Pump.fun; HOLDERFLOW compares it with what the chain shows.", kind: "bps" },
+  { key: "feeAllocationBps", label: "Share of creator fees to route to the vault (%)", hint: "The share you intend to give the vault in Pump.fun fee sharing. The site compares it with what the chain shows.", kind: "bps" },
   { key: "minRoundSol", label: "Minimum SOL before a round runs", hint: "Smaller amounts accumulate until a round is worth its fees.", kind: "sol" },
   { key: "minValuePerRecipientSol", label: "Minimum value per recipient (SOL)", hint: "No wallet receives tokens bought with less than this.", kind: "sol" },
   { key: "maxRecipientsPerRound", label: "Maximum recipients per round", hint: "Upper bound; the economic rules usually bind first.", kind: "int" },
@@ -108,11 +108,14 @@ function SettingsForm({ value, onChange, problems }: { value: CampaignSettingsIn
     const parsed = field.kind === "sol" ? cleaned : field.kind === "bps" ? Math.round(Number(cleaned || 0) * 100) : Number(cleaned.replace(/\..*/, "") || 0);
     onChange({ ...value, [field.key]: field.optional && cleaned === "" ? null : parsed });
   };
+  // With buy-lock-burn there are no recipients, so the settings about them are not asked for; their defaults are kept and unused.
+  const hidden = new Set<string>(BURNS ? ["feeAllocationBps", "minValuePerRecipientSol", "maxRecipientsPerRound", "maxCostToValueBps"] : PAYS_HOLDERS ? ["minValuePerRecipientSol"] : []);
+  const label = (field: (typeof NUMERIC)[number]) => (BURNS ? field.label.replace("before a round runs", "before a purchase is made").replace("per round", "per purchase").replace("between rounds", "between purchases") : field.label);
   const eligibility = (key: keyof CampaignSettingsInput["eligibility"], input: string) => onChange({ ...value, eligibility: { ...value.eligibility, [key]: Number(input.replace(/\D/g, "") || 0) } });
   return (
     <div className="grid gap-5 sm:grid-cols-2">
-      {NUMERIC.filter((field) => !(PAYS_HOLDERS && field.key === "minValuePerRecipientSol")).map((field) => (
-        <Field key={field.key} label={field.label} hint={field.hint} error={problems.get(field.key)} htmlFor={field.key}>
+      {NUMERIC.filter((field) => !hidden.has(field.key)).map((field) => (
+        <Field key={field.key} label={label(field)} hint={BURNS ? field.hint.replace("a round is worth its fees", "a purchase is worth its fees").replace("one round's total spend", "one purchase").replace("across all rounds", "across all purchases") : field.hint} error={problems.get(field.key)} htmlFor={field.key}>
           <Input id={field.key} inputMode="decimal" className="tabular" defaultValue={text(field)} onChange={(e) => update(field, e.target.value)} />
         </Field>
       ))}
@@ -122,7 +125,13 @@ function SettingsForm({ value, onChange, problems }: { value: CampaignSettingsIn
           <p className="mt-1 text-muted">Every wallet that holds your token when a round is planned, in proportion to how much it holds. If more wallets hold it than the maximum per round, the largest holders are paid. Always left out: your own creator wallet, the vault, pools and other program addresses, wallets that opted out, and any holder whose share would be worth less than it costs to send.</p>
         </div>
       )}
-      <fieldset hidden={PAYS_HOLDERS} className="grid gap-5 rounded-md border border-line p-4 sm:col-span-2 sm:grid-cols-3">
+      {BURNS && (
+        <div className="rounded-md border border-line p-4 text-sm sm:col-span-2">
+          <p className="font-medium">What happens to what the vault buys</p>
+          <p className="mt-1 text-muted">Nobody receives it. If the vault paid the same or more per token than at its previous purchase, everything it holds is burned (seal). If it paid less, half of the new purchase is burned and the other half stays locked in the vault until the next seal (fracture). This rule is the same for every coin and cannot be changed here.</p>
+        </div>
+      )}
+      <fieldset hidden={PAYS_HOLDERS || BURNS} className="grid gap-5 rounded-md border border-line p-4 sm:col-span-2 sm:grid-cols-3">
         <legend className="px-1.5 text-sm font-medium">Eligibility rules for recipients</legend>
         <Field label="Minimum observed transactions" htmlFor="minTx" hint="Of the enrolled wallet's own history.">
           <Input id="minTx" inputMode="numeric" className="tabular" defaultValue={value.eligibility.minTransactionCount} onChange={(e) => eligibility("minTransactionCount", e.target.value)} />
@@ -174,8 +183,26 @@ function VaultStep({ registered, mint }: { registered: Registered; mint: string 
         </dl>
       </Panel>
       <Notice tone="warn" title="This vault is custodial">
-        The vault is an ordinary Solana account whose key is held by HOLDERFLOW's isolated signing service. The service only signs purchases of your token and transfers of it to selected recipients, inside the limits you set — but that is enforced by HOLDERFLOW's software, not by an on-chain program. Only send what you intend to be distributed.
+        {BURNS
+          ? "The vault is an ordinary Solana account whose key is held by the platform's isolated signing service. Here it is only used to collect this coin's creator fees, buy your token and burn it, inside the limits you set — but that is enforced by the platform's software, not by an on-chain program. Nothing sent to it can be taken out again."
+          : "The vault is an ordinary Solana account whose key is held by the platform's isolated signing service. The service only signs purchases of your token and transfers of it to selected recipients, inside the limits you set — but that is enforced by the platform's software, not by an on-chain program. Only send what you intend to be distributed."}
       </Notice>
+      {BURNS ? (
+        <Panel className="p-5">
+          <h3 className="text-lg">Lock the creator fees</h3>
+          <p className="mt-3 text-sm text-muted">
+            On <Link href={`/coin/${mint}`} className="text-sky hover:underline">your coin's page</Link>, press the lock button and approve it in your wallet.{" "}
+            {CENTRAL_SHARE_BPS > 0 && !(MAIN_TOKEN_MINT && mint === MAIN_TOKEN_MINT)
+              ? `It sends ${fmtBps(10_000 - CENTRAL_SHARE_BPS)} of this coin's creator fees to this vault and ${fmtBps(CENTRAL_SHARE_BPS)} to the central igloo.`
+              : "It sends all of this coin's creator fees to this vault."}{" "}
+            It works while the coin is still on its bonding curve.
+          </p>
+          <Notice tone="warn" title="This is permanent">
+            <span className="block">Pump.fun locks the split once it is set: the configuration's admin is revoked and it can no longer be edited, by you or by this site. You will never receive these fees yourself again.</span>
+          </Notice>
+          <p className="mt-3 text-sm text-muted">Until you lock, the vault only receives SOL that is sent to it directly. It uses that SOL the same way.</p>
+        </Panel>
+      ) : (
       <Panel className="p-5">
         <h3 className="text-lg">Route creator fees to the vault</h3>
         <p className="mt-3 text-sm text-muted">
@@ -188,10 +215,11 @@ function VaultStep({ registered, mint }: { registered: Registered; mint: string 
           <li>Confirm in your wallet. This page shows the routing as active once the change is on-chain.</li>
         </ol>
         <Notice tone="warn" title="Read before you confirm on Pump.fun">
-          <span className="block">According to Pump's published program documentation, the shareholder list can be set once: after the update the configuration's admin is revoked and the split can no longer be edited. HOLDERFLOW cannot change or undo it.</span>
+          <span className="block">According to Pump's published program documentation, the shareholder list can be set once: after the update the configuration's admin is revoked and the split can no longer be edited. This site cannot change or undo it.</span>
         </Notice>
         <p className="mt-3 text-sm text-muted">Prefer not to share fees? You can also send SOL to the vault directly at any time. Direct deposits are used the same way and are labeled as direct deposits, not creator fees.</p>
       </Panel>
+      )}
       <Link href={`/coin/${mint}`} className={buttonStyles({ className: "justify-self-start" })}>
         Open campaign dashboard
       </Link>
@@ -334,30 +362,31 @@ export function RegisterWizard({ initialMint }: { initialMint: string }) {
           <h2 className="text-xl">Review and confirm</h2>
           <dl className="mt-4">
             <Row label="Token">{p?.mint.symbol ? `$${p.mint.symbol}` : w.mint}</Row>
-            <Row label="Round runs when vault holds at least">{w.settings.minRoundSol} SOL</Row>
-            <Row label="Per round / per 24 hours, at most">{`${w.settings.maxRoundSol} SOL / ${w.settings.maxDailySol ? `${w.settings.maxDailySol} SOL` : "no daily limit"}`}</Row>
-            {PAYS_HOLDERS ? <Row label="Who receives">Every holder of the token except you, in proportion to its balance, in every round</Row> : <Row label="Each recipient receives at least">{w.settings.minValuePerRecipientSol} SOL of tokens</Row>}
+            <Row label={BURNS ? "A purchase is made when the vault holds at least" : "Round runs when vault holds at least"}>{w.settings.minRoundSol} SOL</Row>
+            <Row label={BURNS ? "Per purchase / per 24 hours, at most" : "Per round / per 24 hours, at most"}>{`${w.settings.maxRoundSol} SOL / ${w.settings.maxDailySol ? `${w.settings.maxDailySol} SOL` : "no daily limit"}`}</Row>
+            {BURNS ? <Row label="What is bought">Burned. All of it when the price is at or above the previous purchase; half now and half at the next seal when it is below</Row> : PAYS_HOLDERS ? <Row label="Who receives">Every holder of the token except you, in proportion to its balance, in every round</Row> : <Row label="Each recipient receives at least">{w.settings.minValuePerRecipientSol} SOL of tokens</Row>}
             <Row label="Price impact / slippage limits">{`${fmtBps(w.settings.maxPriceImpactBps)} / ${fmtBps(w.settings.slippageBps)}`}</Row>
-            <Row label="HOLDERFLOW protocol fee">None. 100% of vault funds go to purchases and the costs below.</Row>
-            <Row label="Costs paid from the vault">{PAYS_HOLDERS ? "Network fees. Holders already have a token account, so rent is rarely needed" : "Network fees, and about 0.002 SOL rent per new recipient token account"}</Row>
+            <Row label="Protocol fee taken from the vault">None. 100% of vault funds go to purchases and the costs below.</Row>
+            {BURNS && CENTRAL_SHARE_BPS > 0 && <Row label="Creator fees, once you lock them">{MAIN_TOKEN_MINT && w.mint === MAIN_TOKEN_MINT ? "100% to this vault, which is the central igloo" : `${fmtBps(10_000 - CENTRAL_SHARE_BPS)} to this coin's vault, ${fmtBps(CENTRAL_SHARE_BPS)} to the central igloo. Permanent`}</Row>}
+            <Row label="Costs paid from the vault">{BURNS ? "Network fees for collecting, buying and burning" : PAYS_HOLDERS ? "Network fees. Holders already have a token account, so rent is rarely needed" : "Network fees, and about 0.002 SOL rent per new recipient token account"}</Row>
             <Row label="Kept in the vault as operating reserve">0.02 SOL</Row>
-            <Row label="Taking SOL back out of the vault">{CREATOR_REFUNDS ? "Only by closing the campaign, which is final: what is left is sent to your creator wallet" : "Not possible. The campaign cannot be closed, and what enters the vault is only ever spent on buying this token and delivering it"}</Row>
+            <Row label="Taking SOL back out of the vault">{CREATOR_REFUNDS ? "Only by closing the campaign, which is final: what is left is sent to your creator wallet" : BURNS ? "Not possible. The campaign cannot be closed, and what enters the vault is only ever spent on buying this token, which is then burned" : "Not possible. The campaign cannot be closed, and what enters the vault is only ever spent on buying this token and delivering it"}</Row>
           </dl>
           <div className="mt-5 grid gap-3">
             <Notice tone="warn" title={`Risk disclosure, version ${RISK_DISCLOSURE_VERSION}`}>
               <ul className="list-disc pl-4">
-                <li>Distribution does not guarantee trading activity, holders or price. Recipients may sell immediately.</li>
-                <li>The vault is custodial: its key is held by HOLDERFLOW's signing service, restricted by software rather than by an on-chain program.</li>
+                <li>{BURNS ? "Buying and burning does not guarantee a price, a floor or any return. A burn removes tokens; it does not add value to the rest." : "Distribution does not guarantee trading activity, holders or price. Recipients may sell immediately."}</li>
+                <li>The vault is custodial: its key is held by the platform's signing service, restricted by software rather than by an on-chain program.</li>
                 <li>Purchases and transfers are irreversible. Fees and rent reduce what is distributed.</li>
                 <li>Fee sharing on Pump.fun may be impossible to change once set.</li>
                 <li>You are responsible for whether running a token distribution is lawful where you and your recipients are.</li>
               </ul>
             </Notice>
             <Notice tone="info" title="What you are permitting">
-              By confirming you sign one message. It authorizes HOLDERFLOW to create a campaign for this token under your wallet, and nothing else: it cannot move funds from your wallet and grants no token approvals.
+              By confirming you sign one message. It authorizes this site to create a campaign for this token under your wallet, and nothing else: it cannot move funds from your wallet and grants no token approvals.
             </Notice>
             <label className="flex items-start gap-2.5 text-sm">
-              <input type="checkbox" className="mt-1 size-4 accent-[#00e5a0]" checked={w.accepted} onChange={(e) => w.set({ accepted: e.target.checked })} />
+              <input type="checkbox" className="mt-1 size-4 accent-[#bfe6ff]" checked={w.accepted} onChange={(e) => w.set({ accepted: e.target.checked })} />
               <span>I have read and accept the risk disclosure, and I understand the vault is custodial.</span>
             </label>
           </div>

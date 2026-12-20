@@ -9,10 +9,11 @@ import { Clock, ExternalLink } from "lucide-react";
 import Link from "next/link";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { TokenMark } from "@/components/campaigns";
-import { API_URL, ApiError, CREATOR_REFUNDS, PAYS_HOLDERS, api, solscanAccount } from "@/lib/api";
-import { fmtBps, fmtCount, fmtDate, fmtSol, fmtToken, fmtUsdMicros, timeAgo } from "@/lib/format";
+import { API_URL, ApiError, BURNS, CREATOR_REFUNDS, PAYS_HOLDERS, api, solscanAccount } from "@/lib/api";
+import { IGLOO_STATE, fmtBps, fmtCount, fmtDate, fmtSol, fmtToken, fmtUsdMicros, timeAgo } from "@/lib/format";
 import { useNow, useSession } from "@/lib/hooks";
 import type { CampaignAnalytics, CampaignDetail, Page, Recipient, Round } from "@/lib/types";
+import { Blocks, IglooPanel } from "./igloo-view";
 
 interface Series {
   latest: CampaignAnalytics | null;
@@ -30,8 +31,8 @@ interface Series {
 const STALE_AFTER_MS = 30 * 60_000;
 /** For pixel positions only. Exact values are always shown from the integer strings. */
 const sol = (lamports: string) => Number(BigInt(lamports) / 1_000n) / 1_000_000;
-const axis = { stroke: "#8492a6", fontSize: 11, tickLine: false, axisLine: { stroke: "#202a35" } } as const;
-const tooltip = { contentStyle: { background: "#111820", border: "1px solid #202a35", borderRadius: 6, fontSize: 12 }, labelStyle: { color: "#8492a6" }, cursor: { fill: "#18212b" } } as const;
+const axis = { stroke: "#8196ae", fontSize: 11, tickLine: false, axisLine: { stroke: "#1f3147" } } as const;
+const tooltip = { contentStyle: { background: "#0f1b2c", border: "1px solid #1f3147", borderRadius: 6, fontSize: 12 }, labelStyle: { color: "#8196ae" }, cursor: { fill: "#152438" } } as const;
 
 function ChartFrame({ title, source, empty, children }: { title: string; source: string; empty: boolean; children: React.ReactNode }) {
   return (
@@ -45,7 +46,7 @@ function ChartFrame({ title, source, empty, children }: { title: string; source:
   );
 }
 
-function Charts({ mint }: { mint: string }) {
+function Charts({ mint, burn = false }: { mint: string; burn?: boolean }) {
   const { data, isLoading, error, refetch } = useQuery({ queryKey: ["token", mint, "series"], queryFn: () => api<Series>(`/v1/tokens/${mint}/analytics`) });
   if (isLoading) return <div className="grid gap-4 md:grid-cols-2">{Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-64" />)}</div>;
   if (error || !data) return <ErrorState detail={error?.message} onRetry={() => void refetch()} />;
@@ -54,49 +55,49 @@ function Charts({ mint }: { mint: string }) {
   const source = `recorded data, ${timeAgo(data.asOf)}`;
   return (
     <div className="grid gap-4 md:grid-cols-2">
-      <ChartFrame title="Recipients reached, cumulative" source={source} empty={s.recipientGrowth.length === 0}>
+      {!burn && <ChartFrame title="Recipients reached, cumulative" source={source} empty={s.recipientGrowth.length === 0}>
         <ResponsiveContainer>
           <LineChart data={s.recipientGrowth.map((p) => ({ ...p, label: `#${p.round}` }))}>
-            <CartesianGrid stroke="#18212b" vertical={false} />
+            <CartesianGrid stroke="#152438" vertical={false} />
             <XAxis dataKey="label" {...axis} />
             <YAxis allowDecimals={false} width={36} {...axis} />
             <Tooltip {...tooltip} />
-            <Line type="stepAfter" dataKey="cumulative" name="Wallets reached" stroke="#00e5a0" strokeWidth={2} dot={false} isAnimationActive={false} />
+            <Line type="stepAfter" dataKey="cumulative" name="Wallets reached" stroke="#bfe6ff" strokeWidth={2} dot={false} isAnimationActive={false} />
           </LineChart>
         </ResponsiveContainer>
-      </ChartFrame>
-      <ChartFrame title="Retention of observed recipients" source={source} empty={s.retention.filter((p) => p.retentionBps !== null).length === 0}>
+      </ChartFrame>}
+      {!burn && <ChartFrame title="Retention of observed recipients" source={source} empty={s.retention.filter((p) => p.retentionBps !== null).length === 0}>
         <ResponsiveContainer>
           <LineChart data={s.retention.filter((p) => p.retentionBps !== null).map((p) => ({ label: label(p.at), pct: Number(p.retentionBps) / 100, observed: p.observed }))}>
-            <CartesianGrid stroke="#18212b" vertical={false} />
+            <CartesianGrid stroke="#152438" vertical={false} />
             <XAxis dataKey="label" {...axis} />
             <YAxis domain={[0, 100]} unit="%" width={40} {...axis} />
             <Tooltip {...tooltip} />
-            <Line type="monotone" dataKey="pct" name="Retention %" stroke="#35bfff" strokeWidth={2} dot={false} isAnimationActive={false} />
+            <Line type="monotone" dataKey="pct" name="Retention %" stroke="#5cb6ff" strokeWidth={2} dot={false} isAnimationActive={false} />
           </LineChart>
         </ResponsiveContainer>
-      </ChartFrame>
-      <ChartFrame title="SOL received" source={source} empty={s.inflow.length === 0}>
+      </ChartFrame>}
+      <ChartFrame title={burn ? "Snow gathered (SOL received)" : "SOL received"} source={source} empty={s.inflow.length === 0}>
         <ResponsiveContainer>
           <BarChart data={s.inflow.map((p) => ({ label: label(p.at), sol: sol(p.lamports), exact: fmtSol(p.lamports, 9), source: p.source.toLowerCase().replace(/_/g, " ") }))}>
-            <CartesianGrid stroke="#18212b" vertical={false} />
+            <CartesianGrid stroke="#152438" vertical={false} />
             <XAxis dataKey="label" {...axis} />
             <YAxis width={44} {...axis} />
             <Tooltip {...tooltip} formatter={(_v, _n, item) => [(item.payload as { exact: string }).exact, (item.payload as { source: string }).source]} />
-            <Bar dataKey="sol" fill="#35bfff" radius={[2, 2, 0, 0]} isAnimationActive={false} />
+            <Bar dataKey="sol" fill="#5cb6ff" radius={[2, 2, 0, 0]} isAnimationActive={false} />
           </BarChart>
         </ResponsiveContainer>
       </ChartFrame>
-      <ChartFrame title="SOL spent per round" source={source} empty={s.expenditure.length === 0}>
+      <ChartFrame title={burn ? "SOL spent per block" : "SOL spent per round"} source={source} empty={s.expenditure.length === 0}>
         <ResponsiveContainer>
           <BarChart data={s.expenditure.map((p) => ({ label: `#${p.round}`, Purchase: sol(p.purchaseLamports), "Account rent": sol(p.rentLamports), "Network fees": sol(p.feesLamports) }))}>
-            <CartesianGrid stroke="#18212b" vertical={false} />
+            <CartesianGrid stroke="#152438" vertical={false} />
             <XAxis dataKey="label" {...axis} />
             <YAxis width={44} {...axis} />
             <Tooltip {...tooltip} />
-            <Bar dataKey="Purchase" stackId="a" fill="#00e5a0" isAnimationActive={false} />
+            <Bar dataKey="Purchase" stackId="a" fill="#bfe6ff" isAnimationActive={false} />
             <Bar dataKey="Account rent" stackId="a" fill="#f5b942" isAnimationActive={false} />
-            <Bar dataKey="Network fees" stackId="a" fill="#8492a6" radius={[2, 2, 0, 0]} isAnimationActive={false} />
+            <Bar dataKey="Network fees" stackId="a" fill="#8196ae" radius={[2, 2, 0, 0]} isAnimationActive={false} />
           </BarChart>
         </ResponsiveContainer>
       </ChartFrame>
@@ -251,11 +252,11 @@ function CreatorControls({ c }: { c: CampaignDetail }) {
               </Button>
             ) : paused ? (
               <Button size="sm" loading={action.isPending} onClick={() => action.mutate("resume")}>
-                Resume distributions
+                {BURNS ? "Resume building" : "Resume distributions"}
               </Button>
             ) : (
               <Button size="sm" variant="secondary" loading={action.isPending} onClick={() => action.mutate("pause")}>
-                Pause future distributions
+                {BURNS ? "Pause future purchases" : "Pause future distributions"}
               </Button>
             )}
             <a className={buttonStyles({ variant: "secondary", size: "sm" })} href={`${API_URL}/v1/campaigns/${c.campaignId}/ledger?format=csv`}>
@@ -271,7 +272,9 @@ function CreatorControls({ c }: { c: CampaignDetail }) {
               ? "This campaign is closed. SOL and tokens left in the vault are returned to the creator wallet, and so is SOL that arrives later. Amounts under 0.002 SOL wait until you ask for them here."
               : CREATOR_REFUNDS
                 ? "Pausing takes effect at the next round boundary: a round that has already bought tokens always finishes and reconciles. Closing stops the campaign for good and returns the SOL and tokens left in the vault to the creator wallet — the only address they can be sent to. Every change is written to the audit log."
-                : "Pausing takes effect at the next round boundary: a round that has already bought tokens always finishes and reconciles. This campaign cannot be closed, and nothing in its vault can be paid back to you or anyone else: it is only ever used to buy this token and send it to recipients. Every change is written to the audit log."}
+                : BURNS
+                  ? "Pausing takes effect before the next purchase: a block that has already been bought is always sealed or fractured and reconciled. Pausing does not stop fees from arriving; they wait in the vault. This campaign cannot be closed, and nothing in its vault can be paid back to you or anyone else: it is only ever used to buy this token and burn it. Every change is written to the audit log."
+                  : "Pausing takes effect at the next round boundary: a round that has already bought tokens always finishes and reconciles. This campaign cannot be closed, and nothing in its vault can be paid back to you or anyone else: it is only ever used to buy this token and send it to recipients. Every change is written to the audit log."}
           </p>
           {action.error && <p className="mt-2 text-sm text-bad">{(action.error as ApiError).message}</p>}
         </>
@@ -290,6 +293,8 @@ function FeeRouting({ c }: { c: CampaignDetail }) {
     NOT_PUMP: ["This token is not a Pump.fun coin; there are no creator fees to route.", "info"],
   };
   const [message, tone] = text[routing?.status ?? ""] ?? ["Fee routing could not be read from chain right now.", "info"];
+  const plan = c.feePlan;
+  const others = (routing?.shareholders ?? []).filter((s) => s.address !== c.vault?.address);
   return (
     <Panel className="grid gap-4 p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -305,6 +310,17 @@ function FeeRouting({ c }: { c: CampaignDetail }) {
       <Notice tone={tone} title="Creator-fee routing">
         {message}
         {routing?.locked && " The sharing configuration is locked on Pump.fun and can no longer be changed."}
+        {routing?.status === "ACTIVE" && others.length > 0 && (
+          <ul className="mt-2 grid gap-1">
+            {others.map((s) => (
+              <li key={s.address} className="flex flex-wrap items-center gap-x-2">
+                <span className="tabular">{fmtBps(s.shareBps)}</span> goes to
+                <Address value={s.address} href={solscanAccount(s.address)} chars={6} />
+                {plan?.centralVault === s.address && <span>(the central igloo)</span>}
+              </li>
+            ))}
+          </ul>
+        )}
       </Notice>
       {routing?.status === "NOT_CONFIGURED" && c.state !== "CLOSED" && <LockFees c={c} />}
       <Notice tone="warn" title="Custody">
@@ -321,7 +337,10 @@ interface PreparedRouting {
   balanceLamports: string | null;
 }
 
-/** Lets the coin's creator send all of its Pump.fun creator fees to the vault, with one wallet signature. Permanent. */
+/**
+ * Lets the coin's creator lock its Pump.fun creator fees with one wallet signature: all of
+ * them to the vault, or — where there is a central vault — split between the two. Permanent.
+ */
 function LockFees({ c }: { c: CampaignDetail }) {
   const wallet = useWallet();
   const session = useSession();
@@ -339,27 +358,52 @@ function LockFees({ c }: { c: CampaignDetail }) {
     onSuccess: () => void [5_000, 15_000, 40_000].forEach((ms) => setTimeout(() => void client.invalidateQueries({ queryKey: ["token", c.mint] }), ms)),
   });
   if (wallet.publicKey?.toBase58() !== c.creatorWallet) return null;
+  const plan = c.feePlan;
+  const split = plan !== undefined && plan.centralShareBps > 0;
+  if (plan?.notReady) {
+    return (
+      <div className="rounded-md border border-line p-4">
+        <p className="font-medium">Creator fees cannot be locked yet</p>
+        <p className="mt-1 text-sm text-muted">{plan.notReady}</p>
+      </div>
+    );
+  }
+  const own = fmtBps(plan?.ownShareBps ?? 10_000);
+  const central = fmtBps(plan?.centralShareBps ?? 0);
   const confirmText =
-    "Send 100% of this coin's Pump.fun creator fees to the campaign vault?\n\nThis is permanent. Pump.fun locks the split after it is set: you will never be able to change it or receive these fees yourself again." +
+    (split
+      ? `Lock this coin's Pump.fun creator fees: ${own} to this coin's vault and ${central} to the central vault?`
+      : "Send 100% of this coin's Pump.fun creator fees to the campaign vault?") +
+    "\n\nThis is permanent. Pump.fun locks the split after it is set: you will never be able to change it or receive these fees yourself again." +
     (CREATOR_REFUNDS ? "" : " Nothing that enters the vault can be paid back to you.");
   return (
     <div className="rounded-md border border-line p-4">
-      <p className="font-medium">Send all creator fees to this vault</p>
+      <p className="font-medium">{split ? `Lock creator fees: ${own} to this vault, ${central} to the central igloo` : "Send all creator fees to this vault"}</p>
       <p className="mt-1 text-sm text-muted">
-        One signature in your wallet sets this vault as the only receiver of the coin's creator fees on Pump.fun. It costs a small network fee. It cannot be undone: Pump.fun locks the split, and you can never take these fees yourself again.
+        {split
+          ? `One signature in your wallet sets two receivers for the coin's creator fees on Pump.fun: this vault gets ${own} and the central igloo gets ${central}.`
+          : plan?.isMain
+            ? "This is the main token: its vault is the central igloo. One signature in your wallet sets it as the only receiver of the coin's creator fees on Pump.fun."
+            : "One signature in your wallet sets this vault as the only receiver of the coin's creator fees on Pump.fun."}{" "}
+        It costs a small network fee. It cannot be undone: Pump.fun locks the split, and you can never take these fees yourself again.
       </p>
+      {split && plan?.centralVault && (
+        <p className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-muted">
+          Central igloo: <Address value={plan.centralVault} href={solscanAccount(plan.centralVault)} chars={6} />
+        </p>
+      )}
       {session.address !== c.creatorWallet ? (
         <Button size="sm" className="mt-3" onClick={() => void session.signIn()}>
           Sign in with wallet
         </Button>
       ) : (
         <Button size="sm" className="mt-3" loading={lock.isPending} disabled={lock.isSuccess} onClick={() => window.confirm(confirmText) && lock.mutate()}>
-          Lock 100% of creator fees to the vault
+          {split ? `Lock fees ${own} / ${central}` : "Lock 100% of creator fees to the vault"}
         </Button>
       )}
       {lock.isSuccess && (
         <p className="mt-3 text-sm text-flow" role="status">
-          Sent. This box changes to “The vault receives 100%” once the network has confirmed it, usually within a minute.
+          Sent. This box changes to “The vault receives {own}” once the network has confirmed it, usually within a minute.
         </p>
       )}
       {lock.error && <p className="mt-2 text-sm text-bad">{(lock.error as Error).message || "The wallet declined the request."}</p>}
@@ -390,7 +434,7 @@ export function Dashboard({ mint }: { mint: string }) {
           </Link>
         }
       >
-        <span className="tabular break-all">{mint}</span> has no HOLDERFLOW campaign on this network. If you are its creator you can register it.
+        <span className="tabular break-all">{mint}</span> has no campaign here on this network. If you are its creator you can register it.
       </EmptyState>
     );
   }
@@ -422,7 +466,8 @@ export function Dashboard({ mint }: { mint: string }) {
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="text-3xl">{c.name ?? "Unnamed token"}</h1>
             {c.symbol && <span className="tabular text-xl text-muted">${c.symbol}</span>}
-            <StatusBadge status={c.state} />
+            <StatusBadge status={c.state} label={BURNS ? IGLOO_STATE[c.state] : undefined} />
+            {BURNS && c.isMain && <span className="rounded-full border border-sky px-2 py-0.5 text-xs text-sky">Central igloo</span>}
           </div>
           <Address value={c.mint} href={solscanAccount(c.mint)} full className="mt-2 text-muted" />
           <p className="mt-2 text-sm text-muted">
@@ -440,11 +485,27 @@ export function Dashboard({ mint }: { mint: string }) {
         </Notice>
       )}
       {c.lastDeferReason && c.state !== "CLOSED" && (
-        <Notice tone="info" title="Why no round is running">
+        <Notice tone="info" title={BURNS ? "Why no block is being built" : "Why no round is running"}>
           Last check {timeAgo(c.lastEvaluatedAt, now)}: {c.lastDeferReason.toLowerCase().replace(/_/g, " ")}. Funds stay in the vault and carry over.
         </Notice>
       )}
 
+      {BURNS ? (
+        <>
+          <IglooPanel c={c} now={now} />
+          <CreatorControls c={c} />
+          <FeeRouting c={c} />
+          <section>
+            <SectionHeading title="Blocks" description="Every purchase the vault made, whether it sealed or fractured, and the burn that followed. Straight from the ledger." />
+            <Blocks mint={mint} decimals={c.decimals} />
+          </section>
+          <section>
+            <SectionHeading title="Charts" />
+            <Charts mint={mint} burn />
+          </section>
+        </>
+      ) : (
+        <>
       <section aria-label="Campaign statistics">
         <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line bg-line md:grid-cols-4">
           {figures.map(([label, value, title, sub]) => (
@@ -489,6 +550,8 @@ export function Dashboard({ mint }: { mint: string }) {
         <SectionHeading title="Recipient history" description={PAYS_HOLDERS ? "Each row is one confirmed transfer to a wallet that held the token when the round was planned. A wallet appears once for every round that paid it." : "Recipients are wallets that opted in and received a confirmed transfer. They are not organic purchasers."} />
         <Recipients mint={mint} decimals={c.decimals} />
       </section>
+        </>
+      )}
     </div>
   );
 }

@@ -97,7 +97,7 @@ export function FlowIllustration({ className }: { className?: string }) {
         context.moveTo(cx, cy);
         context.lineTo(x, y);
         context.stroke();
-        context.fillStyle = "#00e5a0";
+        context.fillStyle = "#bfe6ff";
         context.beginPath();
         context.arc(x, y, 2.2, 0, Math.PI * 2);
         context.fill();
@@ -115,15 +115,15 @@ export function FlowIllustration({ className }: { className?: string }) {
           context.arc(x, y, node.size + 9 * glow, 0, Math.PI * 2);
           context.fill();
         }
-        context.fillStyle = reached ? "#00e5a0" : "#2b3846";
+        context.fillStyle = reached ? "#bfe6ff" : "#1f3147";
         context.beginPath();
         context.arc(x, y, node.size, 0, Math.PI * 2);
         context.fill();
       }
 
       // The token.
-      context.fillStyle = "#0d1117";
-      context.strokeStyle = "#35bfff";
+      context.fillStyle = "#0a1320";
+      context.strokeStyle = "#5cb6ff";
       context.lineWidth = 1.5;
       context.beginPath();
       context.arc(cx, cy, 15, 0, Math.PI * 2);

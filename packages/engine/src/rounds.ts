@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   amountFor,
   estimateFeeLamports,
+  sendBurn,
   packBatches,
   readTokenBalances,
   reconcileSwapSettlement,
@@ -28,6 +29,7 @@ import {
 import {
   acquireCampaignLock,
   appendLedger,
+  appendTokenBurn,
   bigToDec,
   decToBig,
   lamportsSpentSince,
@@ -58,6 +60,27 @@ export interface RoundOptions {
 const LOCK_TTL_MS = 10 * 60_000;
 const MAX_STEPS = 60;
 const MAX_EXPIRED_BATCHES = 3;
+/** Recorded on rounds that burn what they bought: the whole locked block (Seal) or half of the new one (Fracture). */
+export const SEAL_ALGORITHM = "igloo-seal-v1";
+export const FRACTURE_ALGORITHM = "igloo-fracture-v1";
+const BURN_CU_ESTIMATE = 60_000;
+
+/** What a burn round records about itself. */
+export interface BurnSnapshot {
+  mode: "BURN";
+  takenAt: string;
+  candidatesExamined: 0;
+  eligible: [];
+  excluded: Record<string, never>;
+  decision?: "SEAL" | "FRACTURE";
+  /** The previous purchase the price is compared with; null on a campaign's first purchase. */
+  line?: { round: number; lamports: string; tokens: string } | null;
+  price?: { lamports: string; tokens: string };
+  /** Tokens in the vault after the purchase, before the burn. */
+  lockedBefore?: string;
+  burnAmount?: string;
+}
+
 /** Recorded as the round's selection algorithm when holders are paid in proportion to their balance. */
 export const HOLDER_ALGORITHM = "hf-holders-v1";
 const DISTRIBUTION_CU_ESTIMATE = 300_000;
@@ -280,9 +303,17 @@ class RoundRunner {
     const feePerRecipient = (feePerBatch + FEE_AMORTISATION - 1n) / FEE_AMORTISATION;
     const swapFeeReserveLamports = estimateFeeLamports(SWAP_CU_ESTIMATE, ctx.limits.maxPriorityFeeMicroLamports) + (vaultAtaAccount ? 0n : rent);
 
-    let eligible: EligibleSet | HolderSet;
+    let eligible: EligibleSet | HolderSet | BurnSnapshot;
     let plan: Extract<RoundPlan, { kind: "EXECUTE" }>;
-    if (ctx.recipientMode === "HOLDERS") {
+    if (ctx.recipientMode === "BURN") {
+      // Nobody receives anything: what is bought is locked in the vault and burned.
+      if (!(await ctx.signer.supports?.("burn"))) return this.defer(c, "SIGNER_NEEDS_UPDATE", false);
+      const burnFeeReserve = 2n * estimateFeeLamports(BURN_CU_ESTIMATE, ctx.limits.maxPriorityFeeMicroLamports);
+      const purchaseLamports = budget.budgetLamports - swapFeeReserveLamports - burnFeeReserve;
+      if (purchaseLamports <= 0n) return this.defer(c, "FEES_EXCEED_BUDGET", false);
+      eligible = { mode: "BURN", takenAt: now.toISOString(), candidatesExamined: 0, eligible: [], excluded: {} };
+      plan = { kind: "EXECUTE", recipients: 0, purchaseLamports, distributionReserveLamports: burnFeeReserve, swapFeeReserveLamports, valuePerRecipientLamports: 0n, limitedBy: "ELIGIBLE" };
+    } else if (ctx.recipientMode === "HOLDERS") {
       // An older signing service would refuse the payout after the tokens were bought. Check first.
       if (!(await ctx.signer.supports?.("planned-amounts"))) return this.defer(c, "SIGNER_NEEDS_UPDATE", false);
       // Everyone holding the token right now, largest first. No sign-up is involved.
@@ -522,9 +553,10 @@ class RoundRunner {
       return null;
     }
 
-    const snapshot = round.eligibleSnapshot as unknown as EligibleSet | HolderSet | null;
+    const snapshot = round.eligibleSnapshot as unknown as EligibleSet | HolderSet | BurnSnapshot | null;
     const { vault, mint, tokenProgram } = this.keys(c);
     const available = (await readTokenBalances(ctx.reader, mint, tokenProgram, [vault.toBase58()])).get(vault.toBase58()) ?? 0n;
+    if (snapshot && "mode" in snapshot && snapshot.mode === "BURN") return this.decideFreeze(c, round, snapshot, available);
     if (snapshot && "mode" in snapshot && snapshot.mode === "HOLDERS") return this.selectHolders(c, round, snapshot, available);
 
     // Consent is re-checked at selection time: anyone who opted out since the snapshot is dropped.
@@ -615,11 +647,155 @@ class RoundRunner {
     return null;
   }
 
+  /**
+   * Burn rounds, step one: Seal or Fracture. The line is the price the vault paid at its
+   * previous purchase. At or above it (or on the first purchase) the block is sealed: everything
+   * locked in the vault is burned. Below it the block fractures: half of what was just bought
+   * is burned, the rest stays locked in the vault until the next Seal.
+   *
+   * Prices are compared as fractions (lamports spent / tokens received) with integers only.
+   */
+  private async decideFreeze(c: LoadedCampaign, round: LoadedRound, snapshot: BurnSnapshot, available: bigint): Promise<RoundResult | null> {
+    const { ctx } = this;
+    const bought = decToBig(round.tokensPurchased) ?? 0n;
+    const spent = round.solSpentLamports ?? 0n;
+    const previous = await ctx.db.distributionRound.findFirst({
+      where: { campaignId: c.id, number: { lt: round.number }, status: "COMPLETED", tokensPurchased: { gt: 0 }, solSpentLamports: { gt: 0n } },
+      orderBy: { number: "desc" },
+      select: { number: true, solSpentLamports: true, tokensPurchased: true },
+    });
+    const line = previous ? { round: previous.number, lamports: previous.solSpentLamports!, tokens: decToBig(previous.tokensPurchased)! } : null;
+    // price now >= line  <=>  spent / bought >= line.lamports / line.tokens
+    const sealed = !line || spent * line.tokens >= line.lamports * bought;
+    const burnAmount = minBig(available, sealed ? available : bought / 2n);
+
+    const decision = {
+      ...snapshot,
+      decision: sealed ? "SEAL" : "FRACTURE",
+      line: line ? { round: line.round, lamports: line.lamports.toString(), tokens: line.tokens.toString() } : null,
+      price: { lamports: spent.toString(), tokens: bought.toString() },
+      lockedBefore: available.toString(),
+      burnAmount: burnAmount.toString(),
+    } satisfies BurnSnapshot;
+    const nothing = burnAmount <= 0n || !round.swap?.signature;
+    await this.transition("SELECTING_RECIPIENTS", nothing ? "RECONCILING" : "DISTRIBUTING", nothing ? "nothing to burn" : sealed ? "block sealed" : "block fractured", async (db) => {
+      await db.distributionRound.update({
+        where: { id: round.id },
+        data: { ...(nothing ? {} : { status: "DISTRIBUTING" }), plannedRecipients: 0, amountPerRecipient: null, selectionAlgorithm: sealed ? SEAL_ALGORITHM : FRACTURE_ALGORITHM, selectionSeed: null, eligibleSnapshot: decision as unknown as Prisma.InputJsonValue },
+      });
+    }, round.id);
+    return null;
+  }
+
+  /** Burn rounds, step two: destroy the decided amount, exactly once. */
+  private async freeze(c: LoadedCampaign, round: LoadedRound): Promise<RoundResult | null> {
+    const { ctx } = this;
+    const snapshot = round.eligibleSnapshot as unknown as BurnSnapshot;
+    const amount = BigInt(snapshot.burnAmount ?? "0");
+    const { vault, mint, tokenProgram } = this.keys(c);
+    const toReconciling = async (note: string | null) => {
+      await this.transition("DISTRIBUTING", "RECONCILING", note ? "burn not completed" : "burn confirmed", async (db) => {
+        await db.distributionRound.update({ where: { id: round.id }, data: { status: "RECONCILING", ...(note ? { deferReason: note.slice(0, 500) } : {}) } });
+      }, round.id);
+      return null;
+    };
+
+    // Anything already signed for this round is resolved from its signature before anything new is sent.
+    const earlier = await ctx.db.$queryRaw<Array<{ signature: string; status: string; lastValidBlockHeight: bigint | null }>>(
+      Prisma.sql`SELECT "signature", "status"::text AS status, "lastValidBlockHeight" FROM "BlockchainTransaction" WHERE "roundId" = ${round.id} AND "kind"::text = 'BURN' ORDER BY "createdAt" ASC`,
+    );
+    if (earlier.some((row) => row.status === "CONFIRMED")) return toReconciling(null);
+    for (const row of earlier.filter((r) => r.status === "SUBMITTED" || r.status === "AMBIGUOUS")) {
+      const outcome = await waitForConfirmation({ reader: ctx.reader, sleep: ctx.sleep, confirmTimeoutMs: 20_000 }, row.signature, Number(row.lastValidBlockHeight ?? 0n));
+      const settled = await this.settleBurn(c, round, amount, row.signature, outcome);
+      if (settled === "BURNED") return toReconciling(null);
+      if (settled === "FAILED") return toReconciling("The burn failed on-chain; the tokens stay locked in the vault and are burned at the next Seal.");
+      if (settled !== "RETRY") return settled;
+    }
+    if (amount <= 0n) return toReconciling(null);
+
+    const sent = await sendBurn({
+      runtime: { reader: ctx.reader, signer: ctx.signer, sleep: ctx.sleep },
+      params: { vault, mint, tokenProgram, decimals: c.token.decimals, amount, computeUnitPriceMicroLamports: ctx.limits.priorityFeeMicroLamports, maxPriorityFeeMicroLamports: ctx.limits.maxPriorityFeeMicroLamports, maxComputeUnits: ctx.limits.maxComputeUnits },
+      keyId: c.vault!.signerKeyId,
+      campaignId: c.id,
+      roundId: round.id,
+      onSigned: async ({ signature, lastValidBlockHeight }) => {
+        await ctx.db.$executeRaw(
+          Prisma.sql`INSERT INTO "BlockchainTransaction" ("id", "signature", "campaignId", "roundId", "kind", "status", "lastValidBlockHeight", "submittedAt", "updatedAt") VALUES (${`bn_${randomUUID()}`}, ${signature}, ${c.id}, ${round.id}, 'BURN'::"TxKind", 'SUBMITTED'::"TxStatus", ${BigInt(lastValidBlockHeight)}, ${ctx.now()}, ${ctx.now()})`,
+        );
+        await ctx.checkpoint?.("burn:signed");
+      },
+    });
+    await ctx.checkpoint?.("burn:broadcast");
+    if (sent.status === "SIGNING_REJECTED") {
+      await this.transition("DISTRIBUTING", "FAILED", "signer rejected burn", async (db) => {
+        await db.distributionRound.update({ where: { id: round.id }, data: { status: "FAILED", error: `Signer rejected the burn: ${sent.error}` } });
+        await writeAudit(db, { action: "SIGNER_REJECTED_BURN", targetType: "DistributionRound", targetId: round.id, after: { error: sent.error } });
+      }, round.id, sent.error);
+      return { outcome: "FAILED", roundId: round.id, error: sent.error };
+    }
+    if (sent.status === "SIMULATION_FAILED") return toReconciling(`The burn could not be simulated (${sent.error}); the tokens stay locked in the vault.`);
+    const settled = await this.settleBurn(c, round, amount, sent.signature, sent.status);
+    if (settled === "BURNED") return toReconciling(null);
+    if (settled === "FAILED") return toReconciling("The burn failed on-chain; the tokens stay locked in the vault and are burned at the next Seal.");
+    if (settled === "RETRY") return { outcome: "PENDING", roundId: round.id, detail: "the burn expired before it landed; it is rebuilt on the next run" };
+    return settled;
+  }
+
+  /** Books a burn from the landed transaction itself. */
+  private async settleBurn(c: LoadedCampaign, round: LoadedRound, amount: bigint, signature: string, outcome: "CONFIRMED" | "FAILED" | "EXPIRED" | "UNKNOWN"): Promise<"BURNED" | "FAILED" | "RETRY" | RoundResult> {
+    const { ctx } = this;
+    const mark = (data: Prisma.BlockchainTransactionUpdateManyMutationInput) => ctx.db.blockchainTransaction.updateMany({ where: { signature }, data });
+    if (outcome === "UNKNOWN") {
+      await mark({ status: "AMBIGUOUS" });
+      return { outcome: "PENDING", roundId: round.id, detail: "the burn is unconfirmed; it will be reconciled, not resent" };
+    }
+    if (outcome === "EXPIRED") {
+      // The blockhash expired and the signature never appeared: nothing was burned, nothing was paid.
+      await mark({ status: "EXPIRED" });
+      return "RETRY";
+    }
+    const facts = await ctx.reader.getTransaction(signature);
+    if (!facts) {
+      await mark({ status: "AMBIGUOUS" });
+      return { outcome: "PENDING", roundId: round.id, detail: "the confirmed burn is not yet readable from RPC" };
+    }
+    const now = ctx.now();
+    const blockTime = facts.blockTime ? new Date(facts.blockTime * 1000) : now;
+    const fee = facts.feeLamports;
+    if (outcome === "FAILED" || facts.err) {
+      await ctx.db.$transaction(async (db) => {
+        await appendLedger(db, [{ campaignId: c.id, roundId: round.id, type: "NETWORK_FEE", asset: "SOL", amount: -fee, signature, idempotencyKey: `fee:${signature}` }]);
+        await db.blockchainTransaction.updateMany({ where: { signature }, data: { status: "FAILED", slot: BigInt(facts.slot), blockTime, feeLamports: fee, error: String(JSON.stringify(facts.err)).slice(0, 500) } });
+        await db.distributionRound.update({ where: { id: round.id }, data: { feesLamports: { increment: fee } } });
+      });
+      return "FAILED";
+    }
+    // What left the vault's token account in this transaction is what was burned.
+    const { vault, mint, tokenProgram } = this.keys(c);
+    const vaultAta = getAssociatedTokenAddressSync(mint, vault, true, tokenProgram).toBase58();
+    const pre = facts.preTokenBalances.find((b) => b.account === vaultAta)?.amount ?? 0n;
+    const post = facts.postTokenBalances.find((b) => b.account === vaultAta)?.amount ?? 0n;
+    const burned = pre - post;
+    if (burned !== amount) throw new Error(`Burn ${signature} destroyed ${burned} tokens, not the planned ${amount}`);
+    await ctx.db.$transaction(async (db) => {
+      await appendTokenBurn(db, { campaignId: c.id, roundId: round.id, amount: burned, signature });
+      await appendLedger(db, [{ campaignId: c.id, roundId: round.id, type: "NETWORK_FEE", asset: "SOL", amount: -fee, signature, idempotencyKey: `fee:${signature}` }]);
+      const updated = await db.blockchainTransaction.updateMany({ where: { signature, status: { not: "CONFIRMED" } }, data: { status: "CONFIRMED", slot: BigInt(facts.slot), blockTime, feeLamports: fee, confirmedAt: now } });
+      if (updated.count > 0) await db.distributionRound.update({ where: { id: round.id }, data: { feesLamports: { increment: fee } } });
+    });
+    await ctx.events.publish({ type: "burn.confirmed", campaignId: c.id, mint: c.mint, symbol: c.token.symbol, signature, amount: burned.toString(), amountKind: "TOKEN_BASE_UNITS", data: { round: round.number, decision: round.selectionAlgorithm === SEAL_ALGORITHM ? "SEAL" : "FRACTURE" } });
+    await ctx.checkpoint?.("burn:settled");
+    return "BURNED";
+  }
+
   // ───────────────────────────── stage 4: distribute ─────────────────────────────
 
   private async distribute(c: LoadedCampaign): Promise<RoundResult | null> {
     const { ctx } = this;
     const round = await this.currentRound();
+    if (round.selectionAlgorithm === SEAL_ALGORITHM || round.selectionAlgorithm === FRACTURE_ALGORITHM) return this.freeze(c, round);
     let params: DistributionParams;
     if (round.selectionAlgorithm === HOLDER_ALGORITHM) {
       const rows = await ctx.db.distributionRecipient.findMany({ where: { roundId: round.id }, select: { wallet: true, amount: true } });

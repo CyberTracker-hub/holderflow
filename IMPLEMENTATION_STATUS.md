@@ -88,6 +88,38 @@ Asked for by the operator: instead of enrolled wallets, every wallet holding the
 
 Things to know about this mode: it never adds a holder (everyone paid already holds); the activity, age and minimum-value settings of a campaign are ignored; `maxRecipientsPerRound` decides how many holders are paid, largest first; reading the holder list is one heavy RPC call per round and grows with the number of holders; and the per-campaign choice that was discussed is not built — the mode is one setting for the whole deployment, because a per-campaign setting needs a database column and the Prisma client could not be regenerated in the build environment to use one.
 
+## The IGLOO model: 70/30 fee lock, buy, lock and burn (2026-12-20)
+
+**What it is.** A third mode, `RECIPIENT_MODE=burn`. Nothing is handed out. After each purchase the vault compares the price it paid (SOL spent / tokens received) with the price of its previous completed purchase, "the line":
+
+- **Seal** (at or above the line, or first purchase): everything the vault holds is burned in one transaction.
+- **Fracture** (below the line): half of the new block is burned (rounded down); the rest stays in the vault and is burned by the next seal.
+
+The comparison is done on integers (`spent × line.tokens ≥ line.lamports × bought`). The decision, the line, the price and the planned burn are stored in the round before anything is signed. The burn is one SPL `BurnChecked`; the signer accepts nothing else for a `BURN` intent and checks in simulation that exactly the declared amount leaves the vault's token account.
+
+**Fee lock.** The lock button now sets `[own vault 70%, central vault 30%]` for every coin except the main token, which sets 100% to its own vault (that vault is the central vault). The split comes from `MAIN_TOKEN_MINT` and `CENTRAL_FEE_SHARE_BPS` and the database, never from the caller. The relay recomputes it and compares the signed transaction's bytes with it. While the central share is above 0 and the central vault does not exist, the button locks nothing (`CENTRAL_NOT_READY`), because a lock is permanent.
+
+**Signer.** New intent `BURN`; feature `burn`. `SIGNER_BURN_ONLY=true` makes the signer refuse every `DISTRIBUTION`, so tokens can leave a vault only by being burned; it reports `no-transfers` and the coin page and preflight say whether it does.
+
+**Site.** Rebranded and rethemed (IGLOO, polar-night palette, igloo mark). In burn mode: new home page (the cycle, seal/fracture, the split, the central igloo, the village), new coin page (an igloo drawn from the coin's real purchases, burned and locked amounts, a block table with price, line, decision and burn transaction), new documentation set, and the recipient pages (enroll, leaderboard, analytics, network, wallet lookup) redirect because they have nothing to show.
+
+**Verified.**
+
+- 248 automated tests. New: burn policy (3), signer burn and burn-only over HTTP (2), ledger burn rows and constraint (1), engine seal / fracture / crash after broadcast / expired burn / tampered amount / old signer / unburnable token (7), one payout booked to two vaults (1), 70/30 builder and relay check (2), API central-vault flow (1).
+- Read-only mainnet simulation (nothing signed or sent): the site's own 70/30 routing transaction, built for a coin created minutes earlier by someone else and simulated with `sigVerify: false`, ran `SweepCreatorFee`, `CreateFeeSharingConfig`, `UpdateFeeSharesV2` without error (179,138 compute units, 999 bytes). The resulting config account held two shareholders, 7,000 and 3,000 basis points, with the admin revoked.
+- The site was built in burn mode and looked at in a headless browser against a local fixture API (home, coin, village, docs, mobile width).
+
+**Not verified.**
+
+- No burn, no 70/30 lock and no fee collection has happened with real money. The first real one is the test.
+- The engine's burn tests place the purchase by hand (real tokens moved into the vault and booked the way a purchase is), because the local fixture venue sells wrapped SOL, which cannot be burned. From the decision onward everything is the production path. A purchase followed by a burn in one unbroken run has therefore not been exercised locally with a burnable token.
+- Token-2022 coins (Pump.fun's current format): the burn instruction is the same and the policy accepts the Token-2022 program, but the tests burn classic SPL tokens.
+- Coins that have left the bonding curve: the lock button does not support them, and purchases go through Jupiter, which is untested live.
+- The 30% reaches the central vault when the coin's fee payout is triggered (the coin's own vault does it); it is booked by the indexer like any deposit. Tested with a stand-in transaction, not with Pump.fun's.
+- Legal review. A main token whose vault receives a share of every other coin's fees should be looked at by a lawyer before public promotion.
+
+**To switch a deployment to this model** see LANSERING.md, "IGLOO-modellen".
+
 ## Definition of done (from the brief)
 
 | Criterion | Status | Evidence / gap |

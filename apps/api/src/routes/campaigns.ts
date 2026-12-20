@@ -1,6 +1,6 @@
 import { FeeRoutingError, checkSignedFeeRouting, prepareFeeRouting } from "@holderflow/blockchain";
 import { decodeCursor, encodeCursor, ledgerBalance, writeAudit, type Prisma } from "@holderflow/database";
-import { CampaignActionError, RegistrationError, applyCampaignAction, normalizeSettings, previewToken, registerCampaign, type CreatorAction } from "@holderflow/engine";
+import { centralOf, feePlanFor, CampaignActionError, RegistrationError, applyCampaignAction, normalizeSettings, previewToken, registerCampaign, type CreatorAction } from "@holderflow/engine";
 import { CampaignSettingsInput, CreateCampaignRequest, CursorQuery, RISK_DISCLOSURE_VERSION, SolanaAddress } from "@holderflow/types";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -136,16 +136,20 @@ export function registerCampaignRoutes(app: FastifyInstance, deps: ApiDeps): voi
    * Routing the coin's Pump.fun creator fees to this campaign's vault, 100%, for good.
    *
    * `prepare` returns an unsigned transaction for the creator's wallet; `send` relays it once
-   * signed. The destination is not an input to either: it is always this campaign's own vault,
-   * and `send` accepts nothing but that one change. Pump locks the split after it is set.
+   * signed. The destination is not an input to either: it is always this campaign's own vault —
+   * alone, or together with the central vault in the deployment's fixed split — and `send`
+   * accepts nothing but that one change. Pump locks the split after it is set.
    */
   app.post("/v1/campaigns/:id/fee-routing/prepare", { config: { rateLimit: { max: 12, timeWindow: "1 minute" } } }, async (request) => {
     const { campaign, session } = await ownCampaign(request);
     if (!campaign.vault) throw new HttpError(409, "INVALID_STATE", "This campaign has no vault.");
     if (campaign.state === "CLOSED") throw new HttpError(409, "INVALID_STATE", "This campaign is closed.");
+    const plan = await feePlanFor(deps.ctx, campaign);
+    if (plan.notReady) throw new HttpError(409, "CENTRAL_NOT_READY", plan.notReady);
     const pump = await deps.ctx.readPumpState(campaign.mint);
     try {
-      return await prepareFeeRouting(deps.ctx.reader, pump, { mint: campaign.mint, creator: session.sub, vault: campaign.vault.address });
+      const prepared = await prepareFeeRouting(deps.ctx.reader, pump, { mint: campaign.mint, creator: session.sub, vault: campaign.vault.address, central: centralOf(plan) });
+      return { ...prepared, split: { ownShareBps: plan.ownShareBps, centralShareBps: plan.centralShareBps, centralVault: centralOf(plan)?.address ?? null } };
     } catch (error) {
       if (error instanceof FeeRoutingError) throw new HttpError(409, error.code, error.message);
       throw error;
@@ -157,9 +161,12 @@ export function registerCampaignRoutes(app: FastifyInstance, deps: ApiDeps): voi
     if (!campaign.vault) throw new HttpError(409, "INVALID_STATE", "This campaign has no vault.");
     const body = parse(z.object({ transaction: z.string().min(1).max(2_000) }), request.body);
     const raw = Buffer.from(body.transaction, "base64");
+    // The split is worked out again here, from settings and the database: what `prepare` returned is not trusted.
+    const plan = await feePlanFor(deps.ctx, campaign);
+    if (plan.notReady) throw new HttpError(409, "CENTRAL_NOT_READY", plan.notReady);
     let checked;
     try {
-      checked = checkSignedFeeRouting(raw, session.sub, campaign.mint, campaign.vault.address);
+      checked = checkSignedFeeRouting(raw, session.sub, campaign.mint, campaign.vault.address, centralOf(plan));
     } catch (error) {
       throw new HttpError(422, "NOT_FEE_ROUTING", (error as Error).message);
     }

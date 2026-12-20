@@ -1,4 +1,4 @@
-import { SIGNER_FEATURES, SIGNER_NO_REFUNDS, SigningCore, SigningRejectedError, type ChainReader, type KeyStore, type SigningAuditEntry, type SigningLimits, type SpendLog } from "@holderflow/blockchain";
+import { SIGNER_FEATURES, SIGNER_NO_REFUNDS, SIGNER_NO_TRANSFERS, SigningCore, SigningRejectedError, type ChainReader, type KeyStore, type SigningAuditEntry, type SigningLimits, type SpendLog } from "@holderflow/blockchain";
 import { constantTimeEqual } from "@holderflow/security";
 import Fastify, { type FastifyInstance } from "fastify";
 import { appendFileSync, existsSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -12,6 +12,8 @@ export interface SignerAppDeps {
   authToken: string;
   /** Refuse every refund: nothing leaves a vault towards its creator. */
   refundsDisabled?: boolean;
+  /** When true, the service signs no transfer of a vault's tokens to another wallet. */
+  transfersDisabled?: boolean;
   /** Presence of this file halts all signing. Removing it requires host access — by design. */
   haltFile: string;
   auditFile: string;
@@ -50,6 +52,15 @@ const IntentSchema = z.discriminatedUnion("kind", [
     amounts: z.array(z.string().regex(/^\d+$/)).min(1).max(64).optional(),
   }),
   z.object({
+    kind: z.literal("BURN"),
+    campaignId: z.string().min(1).max(64),
+    roundId: z.string().min(1).max(64),
+    mint: z.string().min(32).max(44),
+    tokenProgram: z.string().min(32).max(44),
+    decimals: z.number().int().min(0).max(18),
+    amount: z.string().regex(/^[1-9]\d*$/),
+  }),
+  z.object({
     kind: z.literal("COLLECT_FEES"),
     campaignId: z.string().min(1).max(64),
     mint: z.string().min(32).max(44),
@@ -84,6 +95,7 @@ export function buildSignerApp(deps: SignerAppDeps): FastifyInstance {
     limits: deps.limits,
     killSwitch: halted,
     refundsDisabled: deps.refundsDisabled,
+    transfersDisabled: deps.transfersDisabled,
     audit: (entry: SigningAuditEntry) => {
       appendFileSync(deps.auditFile, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
       app.log.info({ signing: entry }, "signing decision");
@@ -116,7 +128,7 @@ export function buildSignerApp(deps: SignerAppDeps): FastifyInstance {
 
   // `features` tells the application which request shapes this build understands, so it never
   // buys tokens for a payout this signer would refuse.
-  app.get("/health", { logLevel: "warn" }, async () => ({ status: halted() ? "halted" : "ok", features: deps.refundsDisabled ? [...SIGNER_FEATURES, SIGNER_NO_REFUNDS] : SIGNER_FEATURES }));
+  app.get("/health", { logLevel: "warn" }, async () => ({ status: halted() ? "halted" : "ok", features: [...SIGNER_FEATURES, ...(deps.refundsDisabled ? [SIGNER_NO_REFUNDS] : []), ...(deps.transfersDisabled ? [SIGNER_NO_TRANSFERS] : [])] }));
 
   /**
    * Hands the access token to the first caller, once. The service listens only on a private

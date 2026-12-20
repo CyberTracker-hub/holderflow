@@ -69,12 +69,43 @@ describe("routing a coin's creator fees to its vault", () => {
     const toMallory = await updateTo([{ address: mallory, shareBps: 10_000 }]);
     const splitUp = await updateTo([{ address: vault, shareBps: 9_000 }, { address: mallory, shareBps: 1_000 }]);
     const otherCoin = await updateTo([{ address: vault, shareBps: 10_000 }], Keypair.generate().publicKey);
-    expect(() => check(signed([good[0]!, good[1]!, good[2]!, toMallory]))).toThrow(/other than 100%/);
-    expect(() => check(signed([good[2]!, splitUp]))).toThrow(/other than 100%/);
+    expect(() => check(signed([good[0]!, good[1]!, good[2]!, toMallory]))).toThrow(/other than the one/);
+    expect(() => check(signed([good[2]!, splitUp]))).toThrow(/other than the one/);
     expect(() => check(signed([otherCoin]))).toThrow(/something other/);
     expect(() => check(signed([...good, SystemProgram.transfer({ fromPubkey: creator.publicKey, toPubkey: mallory, lamports: 1 })]))).toThrow(/something other/);
     expect(() => check(signed([...good, good[3]!]))).toThrow(/exactly once/);
     expect(() => check(signed([good[0]!, good[1]!, good[2]!]))).toThrow(/exactly once/);
+  });
+
+  it("with a central vault, builds and accepts exactly 70% to the campaign vault and 30% to the central one", async () => {
+    const central = Keypair.generate().publicKey;
+    const split = { ...input, central: { address: central.toBase58(), shareBps: 3_000 } };
+    const instructions = await buildFeeRoutingInstructions(onCurve, split);
+    const data = Buffer.from(instructions[3]!.data);
+    expect(data.readUInt32LE(8)).toBe(2);
+    expect([new PublicKey(data.subarray(12, 44)).toBase58(), data.readUInt16LE(44)]).toEqual([vault.toBase58(), 7_000]);
+    expect([new PublicKey(data.subarray(46, 78)).toBase58(), data.readUInt16LE(78)]).toEqual([central.toBase58(), 3_000]);
+    const raw = signed(instructions);
+    expect(raw.length).toBeLessThanOrEqual(1232);
+    const checkSplit = (bytes: Uint8Array) => checkSignedFeeRouting(bytes, input.creator, input.mint, input.vault, split.central);
+    expect(checkSplit(raw).signature).toBeTruthy();
+
+    // 100% to the vault, 60/40, the shares the other way round, or the 30% to someone else: all refused.
+    const all = await buildFeeRoutingInstructions(onCurve, input);
+    expect(() => checkSplit(signed(all))).toThrow(/other than the one/);
+    const sixtyForty = await updateTo([{ address: vault, shareBps: 6_000 }, { address: central, shareBps: 4_000 }]);
+    const swapped = await updateTo([{ address: central, shareBps: 7_000 }, { address: vault, shareBps: 3_000 }]);
+    const elsewhere = await updateTo([{ address: vault, shareBps: 7_000 }, { address: Keypair.generate().publicKey, shareBps: 3_000 }]);
+    for (const wrong of [sixtyForty, swapped, elsewhere]) expect(() => checkSplit(signed([all[2]!, wrong]))).toThrow(/other than the one/);
+    // And a 70/30 transaction is not accepted where 100% is required.
+    expect(() => check(raw)).toThrow(/other than the one/);
+  });
+
+  it("refuses a nonsensical central share", async () => {
+    const bad = (central: { address: string; shareBps: number }) => buildFeeRoutingInstructions(onCurve, { ...input, central }).then(() => null, (error: Error) => error.message);
+    expect(await bad({ address: Keypair.generate().publicKey.toBase58(), shareBps: 0 })).toMatch(/between 1 and 9,999/);
+    expect(await bad({ address: Keypair.generate().publicKey.toBase58(), shareBps: 10_000 })).toMatch(/between 1 and 9,999/);
+    expect(await bad({ address: vault.toBase58(), shareBps: 3_000 })).toMatch(/same account/);
   });
 
   it("the relay accepts only the signed-in wallet's own, signed transaction", async () => {

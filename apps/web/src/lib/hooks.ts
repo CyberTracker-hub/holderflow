@@ -74,7 +74,7 @@ export function useLiveEvents(onEvent: (event: RealtimeEvent) => void): LiveStat
         /* ignore malformed frames */
       }
     };
-    const types = ["campaign.registered", "campaign.updated", "campaign.paused", "deposit.confirmed", "swap.confirmed", "round.started", "round.progress", "round.completed", "distribution.confirmed", "refund.confirmed", "analytics.updated", "system.status"];
+    const types = ["campaign.registered", "campaign.updated", "campaign.paused", "deposit.confirmed", "swap.confirmed", "round.started", "round.progress", "round.completed", "distribution.confirmed", "burn.confirmed", "refund.confirmed", "analytics.updated", "system.status"];
     for (const type of types) source.addEventListener(type, receive as EventListener);
     source.onopen = () => setStatus("live");
     source.onerror = () => setStatus("reconnecting");

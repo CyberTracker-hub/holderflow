@@ -1,5 +1,6 @@
 import {
   assertNoViolations,
+  validateBurnInstructions,
   validateDistributionInstructions,
   validateFeeCollectionInstructions,
   validateRefundInstructions,
@@ -38,6 +39,16 @@ export type SigningIntent =
       amounts?: string[];
     }
   | {
+      /** Destroys tokens the vault bought back. Nothing is sent anywhere. */
+      kind: "BURN";
+      campaignId: string;
+      roundId: string;
+      mint: string;
+      tokenProgram: string;
+      decimals: number;
+      amount: string;
+    }
+  | {
       /**
        * Pulls the coin's accrued Pump.fun creator fees towards its shareholders (of which the
        * vault is one). The vault only pays the network fee; nothing names an amount or a
@@ -69,11 +80,14 @@ export interface SignRequest {
 
 /**
  * Optional abilities a signer can have. `planned-amounts`: a payout may name an amount per
- * recipient. `collect-fees`: it signs Pump.fun creator-fee collection for a vault.
+ * recipient. `collect-fees`: it signs Pump.fun creator-fee collection for a vault. `burn`: it
+ * signs the destruction of tokens a vault holds.
  */
-export const SIGNER_FEATURES = ["planned-amounts", "collect-fees"] as const;
+export const SIGNER_FEATURES = ["planned-amounts", "collect-fees", "burn"] as const;
 /** Reported by a signer that refuses refunds, so the application can say so truthfully. */
 export const SIGNER_NO_REFUNDS = "no-refunds";
+/** Reported by a signer that refuses every transfer of a vault's tokens: what a vault buys can only be burned. */
+export const SIGNER_NO_TRANSFERS = "no-transfers";
 export type SignerFeature = (typeof SIGNER_FEATURES)[number];
 
 /** What the worker sees of the signing service: it can ask, it can never hold a key. */
@@ -89,6 +103,8 @@ export interface VaultSigner {
   supports?(feature: SignerFeature): Promise<boolean>;
   /** Whether this signer refuses every refund, so nothing can be paid from a vault to its creator. */
   refusesRefunds?(): Promise<boolean>;
+  /** Whether this signer refuses every transfer of a vault's tokens to another wallet (burn only). */
+  refusesTransfers?(): Promise<boolean>;
 }
 
 export interface VaultKey {
@@ -153,6 +169,8 @@ export interface SigningCoreDeps {
    * whatever the application asks. Unset means refunds are signed (to the bound creator only).
    */
   refundsDisabled?: boolean;
+  /** When true, no DISTRIBUTION is ever signed: tokens a vault holds can leave it only by being burned. */
+  transfersDisabled?: boolean;
 }
 
 /** Maps recipients to their planned amounts; undefined when the intent pays everyone the same. */
@@ -190,6 +208,10 @@ export class SigningCore implements VaultSigner {
 
   async refusesRefunds(): Promise<boolean> {
     return this.deps.refundsDisabled === true;
+  }
+
+  async refusesTransfers(): Promise<boolean> {
+    return this.deps.transfersDisabled === true;
   }
 
   async sign(request: SignRequest): Promise<string> {
@@ -236,6 +258,9 @@ export class SigningCore implements VaultSigner {
     }
     const vaultAta = getAssociatedTokenAddressSync(mint, vault, true, tokenProgram);
 
+    if (intent.kind === "DISTRIBUTION" && this.deps.transfersDisabled) {
+      throw new SigningRejectedError("transfers are disabled on this signer: what a vault buys can only be burned");
+    }
     if (intent.kind === "SWAP") {
       const unknown = intent.venuePrograms.filter((p) => !limits.allowedVenuePrograms.has(p));
       if (unknown.length) throw new SigningRejectedError(`venue program not approved by the signer: ${unknown.join(", ")}`);
@@ -246,6 +271,18 @@ export class SigningCore implements VaultSigner {
           tokenProgram,
           venuePrograms: new Set(intent.venuePrograms),
           maxWrapLamports: BigInt(intent.maxLamportsOut),
+          maxPriorityFeeMicroLamports: limits.maxPriorityFeeMicroLamports,
+          maxComputeUnits: limits.maxComputeUnits,
+        }),
+      );
+    } else if (intent.kind === "BURN") {
+      assertNoViolations(
+        validateBurnInstructions(instructions, {
+          vault,
+          mint,
+          tokenProgram,
+          decimals: intent.decimals,
+          amount: BigInt(intent.amount),
           maxPriorityFeeMicroLamports: limits.maxPriorityFeeMicroLamports,
           maxComputeUnits: limits.maxComputeUnits,
         }),
@@ -310,7 +347,11 @@ export class SigningCore implements VaultSigner {
     }
 
     if (lamportsOut > limits.maxLamportsPerTransaction) throw new SigningRejectedError("exceeds the signer's per-transaction limit");
-    if (intent.kind === "COLLECT_FEES") {
+    if (intent.kind === "BURN") {
+      // A burn costs the vault the network fee and removes exactly the declared tokens.
+      if (lamportsOut > MAX_FEE_COLLECTION_COST_LAMPORTS) throw new SigningRejectedError("a burn would cost the vault more than a network fee");
+      if (tokensBefore - tokensAfter !== BigInt(intent.amount)) throw new SigningRejectedError("token outflow does not equal the declared burn");
+    } else if (intent.kind === "COLLECT_FEES") {
       // Collecting fees may cost the vault the network fee and a small rent top-up, never more,
       // and it never touches the vault's tokens.
       if (lamportsOut > MAX_FEE_COLLECTION_COST_LAMPORTS) throw new SigningRejectedError("fee collection would cost the vault more than a network fee");
@@ -367,6 +408,16 @@ export class RemoteSigner implements VaultSigner {
   }
 
   private features: readonly string[] | null = null;
+
+  async refusesTransfers(): Promise<boolean> {
+    try {
+      const response = await this.fetchImpl(new URL("/health", this.baseUrl), { signal: AbortSignal.timeout(10_000) });
+      const payload = (await response.json().catch(() => ({}))) as { features?: unknown };
+      return Array.isArray(payload.features) && payload.features.includes(SIGNER_NO_TRANSFERS);
+    } catch {
+      return false;
+    }
+  }
 
   /** Asked fresh every time: the answer backs a public statement about where vault funds can go. */
   async refusesRefunds(): Promise<boolean> {

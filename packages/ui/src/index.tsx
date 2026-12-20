@@ -10,19 +10,13 @@ export { buttonStyles, cn };
 /* ─────────────── Logo: connected nodes forming a continuous circular flow ─────────────── */
 
 export function Logo({ size = 28, className }: { size?: number; className?: string }) {
-  // Five nodes on a ring; the arc between them is drawn as one open stroke so it reads as flow, not a closed loop.
-  const nodes = [0, 72, 144, 216, 288].map((deg) => {
-    const rad = ((deg - 90) * Math.PI) / 180;
-    return { x: 16 + 10.5 * Math.cos(rad), y: 16 + 10.5 * Math.sin(rad) };
-  });
+  // An igloo: a dome of three courses of blocks with a door. The joints are the mark.
   return (
-    <svg width={size} height={size} viewBox="0 0 32 32" fill="none" role="img" aria-label="HOLDERFLOW logo" className={className}>
-      <circle cx="16" cy="16" r="10.5" stroke="var(--color-line)" strokeWidth="1.5" />
-      <path d="M16 5.5 A10.5 10.5 0 1 1 6.01 12.76" stroke="var(--color-flow)" strokeWidth="2" strokeLinecap="round" />
-      {nodes.map((n, i) => (
-        <circle key={i} cx={n.x} cy={n.y} r={i === 0 ? 3.1 : 2.3} fill={i === 4 ? "var(--color-sky)" : "var(--color-flow)"} stroke="var(--color-ink)" strokeWidth="1.2" />
-      ))}
-      <circle cx="16" cy="16" r="2.4" fill="var(--color-text)" />
+    <svg width={size} height={size} viewBox="0 0 32 32" fill="none" role="img" aria-label="Igloo logo" className={className}>
+      <path d="M3 25a13 13 0 0 1 26 0Z" fill="var(--color-flow-dim)" stroke="var(--color-flow)" strokeWidth="1.6" strokeLinejoin="round" />
+      <path d="M4.6 19.5h22.8M8.6 14.5h14.8M16 12.2v2.3M11 14.5v5M21 14.5v5M7.5 19.5V25M24.5 19.5V25" stroke="var(--color-flow)" strokeWidth="1.2" strokeLinecap="round" />
+      <path d="M12.5 25v-2.5a3.5 3.5 0 0 1 7 0V25Z" fill="var(--color-ink)" stroke="var(--color-flow)" strokeWidth="1.4" strokeLinejoin="round" />
+      <path d="M1.5 25h29" stroke="var(--color-text)" strokeWidth="1.6" strokeLinecap="round" />
     </svg>
   );
 }
@@ -87,11 +81,11 @@ const STATE_TONE: Record<string, string> = {
 
 const sentence = (value: string) => value.charAt(0) + value.slice(1).toLowerCase().replace(/_/g, " ");
 
-export function StatusBadge({ status, className }: { status: string; className?: string }) {
+export function StatusBadge({ status, className, label }: { status: string; className?: string; label?: string }) {
   return (
     <span className={cn("inline-flex items-center gap-1.5 rounded-sm border px-2 py-0.5 text-xs font-medium", STATE_TONE[status] ?? "text-muted border-line", className)}>
       <span className="size-1.5 rounded-full bg-current" aria-hidden />
-      {sentence(status)}
+      {label ?? sentence(status)}
     </span>
   );
 }

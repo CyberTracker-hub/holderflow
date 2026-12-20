@@ -22,7 +22,7 @@ interface Overview {
   health: { database: boolean; redis: boolean; rpc: boolean; heartbeats: Record<string, string | null> };
   queues: Record<string, { waiting: number; active: number; delayed: number; failed: number; completed: number }>;
   inactiveIntegrations: string[];
-  recipientMode?: "enrolled" | "holders";
+  recipientMode?: "enrolled" | "holders" | "burn";
   creatorRefunds?: boolean;
 }
 interface Switches {
@@ -152,7 +152,7 @@ function OverviewTab() {
           ["Unresolved transactions", data.transactions.ambiguous],
           ["Reconciliation discrepancies", data.discrepancies.length],
           ["Network", data.execution.network],
-          ["Campaigns pay", data.recipientMode === "holders" ? "all holders, by balance" : "enrolled wallets"],
+          ["Vaults", data.recipientMode === "burn" ? "buy, lock and burn (seal / fracture)" : data.recipientMode === "holders" ? "pay all holders, by balance" : "pay enrolled wallets"],
           ["Vault funds", data.creatorRefunds ? "refundable to creator on close" : "stay in the coin"],
         ].map(([label, value]) => (
           <div key={label} className="bg-ink px-5 py-4">

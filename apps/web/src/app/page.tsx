@@ -2,10 +2,12 @@ import { brand } from "@holderflow/config/branding";
 import { buttonStyles } from "@holderflow/ui/variants";
 import Link from "next/link";
 import { FlowIllustration } from "@/components/flow-illustration";
-import { PAYS_HOLDERS } from "@/lib/api";
+import { IglooHome } from "@/components/igloo-home";
+import { BURNS, PAYS_HOLDERS } from "@/lib/api";
 import { FeaturedCampaigns, GlobalStats, HowItWorks, LiveActivity, SectionHeading, WalletLookup } from "@/components/home";
 
 export default function HomePage() {
+  if (BURNS) return <IglooHome />;
   return (
     <>
       <section className="relative overflow-hidden border-b border-line">

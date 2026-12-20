@@ -20,6 +20,8 @@ x-next-args: &next-args
   # The site explains who is paid, so it is built with the same choice the services run with.
   NEXT_PUBLIC_RECIPIENT_MODE: ${RECIPIENT_MODE:-enrolled}
   NEXT_PUBLIC_CREATOR_REFUNDS: ${CREATOR_REFUNDS_ENABLED:-false}
+  NEXT_PUBLIC_MAIN_TOKEN_MINT: ${MAIN_TOKEN_MINT:-}
+  NEXT_PUBLIC_CENTRAL_FEE_SHARE_BPS: ${CENTRAL_FEE_SHARE_BPS:-3000}
 
 x-service: &service
   <<: *services-image

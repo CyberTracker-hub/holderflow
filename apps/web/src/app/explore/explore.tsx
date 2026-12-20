@@ -6,19 +6,28 @@ import { LayoutGrid, Rows3 } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { CampaignCard, CampaignTable } from "@/components/campaigns";
-import { api } from "@/lib/api";
+import { BURNS, api } from "@/lib/api";
+import { IglooCard } from "@/components/igloo";
 import type { CampaignSummary, Page } from "@/lib/types";
 
-const VIEWS = [
-  ["all", "All campaigns"],
-  ["recent", "Recently registered"],
-  ["active", "Active"],
-  ["awaiting", "Awaiting funding"],
-  ["distributed", "Recently distributed"],
-  ["retention", "Highest retention"],
-  ["value", "Largest distribution"],
-] as const;
-type View = (typeof VIEWS)[number][0];
+type View = "all" | "recent" | "active" | "awaiting" | "distributed" | "retention" | "value";
+const VIEWS: ReadonlyArray<readonly [View, string]> = BURNS
+  ? [
+      ["all", "Every igloo"],
+      ["active", "Building"],
+      ["awaiting", "Waiting for snow"],
+      ["distributed", "Latest block"],
+      ["value", "Most spent on blocks"],
+    ]
+  : [
+      ["all", "All campaigns"],
+      ["recent", "Recently registered"],
+      ["active", "Active"],
+      ["awaiting", "Awaiting funding"],
+      ["distributed", "Recently distributed"],
+      ["retention", "Highest retention"],
+      ["value", "Largest distribution"],
+    ];
 
 const ACTIVE = new Set(["READY", "QUOTING", "PURCHASING", "PURCHASE_CONFIRMED", "SELECTING_RECIPIENTS", "DISTRIBUTING", "RECONCILING", "COMPLETED"]);
 
@@ -76,23 +85,27 @@ export function Explore({ initialSearch }: { initialSearch: string }) {
         </div>
       </div>
 
-      <div className="grid gap-4 rounded-lg border border-line bg-ink-2 p-4 sm:grid-cols-2 lg:grid-cols-5">
+      <div className={`grid gap-4 rounded-lg border border-line bg-ink-2 p-4 sm:grid-cols-2 ${BURNS ? "lg:grid-cols-3" : "lg:grid-cols-5"}`}>
         <Field label="Search" htmlFor="q" hint="Name, symbol or exact mint">
-          <Input id="q" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="e.g. FLOW" />
+          <Input id="q" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="e.g. IGLOO" />
         </Field>
         <Field label="Registered since" htmlFor="since">
           <Input id="since" type="date" value={since} onChange={(e) => setSince(e.target.value)} />
         </Field>
-        <Field label="Wallets reached, at least" htmlFor="reach">
-          <Input id="reach" inputMode="numeric" value={minReached} onChange={(e) => setMinReached(e.target.value.replace(/\D/g, ""))} placeholder="0" />
-        </Field>
-        <Field label="Retention, at least (%)" htmlFor="ret">
-          <Input id="ret" inputMode="numeric" value={minRetention} onChange={(e) => setMinRetention(e.target.value.replace(/\D/g, "").slice(0, 3))} placeholder="0" />
-        </Field>
+        {!BURNS && (
+          <Field label="Wallets reached, at least" htmlFor="reach">
+            <Input id="reach" inputMode="numeric" value={minReached} onChange={(e) => setMinReached(e.target.value.replace(/\D/g, ""))} placeholder="0" />
+          </Field>
+        )}
+        {!BURNS && (
+          <Field label="Retention, at least (%)" htmlFor="ret">
+            <Input id="ret" inputMode="numeric" value={minRetention} onChange={(e) => setMinRetention(e.target.value.replace(/\D/g, "").slice(0, 3))} placeholder="0" />
+          </Field>
+        )}
         <Field label="Spent, at least (SOL)" htmlFor="spent">
           <Input id="spent" inputMode="decimal" value={minSpent} onChange={(e) => setMinSpent(e.target.value)} placeholder="0" />
         </Field>
-        <p className="text-xs text-muted sm:col-span-2 lg:col-span-5">Liquidity and market-cap filters are not offered: this deployment does not index market data, and it will not estimate it.</p>
+        <p className={`text-xs text-muted sm:col-span-2 ${BURNS ? "lg:col-span-3" : "lg:col-span-5"}`}>Liquidity and market-cap filters are not offered: this deployment does not index market data, and it will not estimate it.</p>
       </div>
 
       {query.isLoading ? (
@@ -101,7 +114,7 @@ export function Explore({ initialSearch }: { initialSearch: string }) {
         <ErrorState detail={query.error.message} onRetry={() => void query.refetch()} />
       ) : items.length === 0 ? (
         <EmptyState
-          title={filtered || search ? "No campaign matches these filters" : "No campaigns registered yet"}
+          title={filtered || search ? "Nothing matches these filters" : BURNS ? "The village is empty" : "No campaigns registered yet"}
           action={
             filtered || search ? undefined : (
               <Link href="/register" className="text-sm text-sky hover:underline">
@@ -115,16 +128,16 @@ export function Explore({ initialSearch }: { initialSearch: string }) {
       ) : layout === "cards" ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {items.map((c) => (
-            <CampaignCard key={c.campaignId} c={c} />
+            BURNS ? <IglooCard key={c.campaignId} c={c} /> : <CampaignCard key={c.campaignId} c={c} />
           ))}
         </div>
       ) : (
-        <CampaignTable items={items} />
+        <CampaignTable items={items} burn={BURNS} />
       )}
 
       {query.hasNextPage && (
         <Button variant="secondary" className="justify-self-center" loading={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
-          Load more campaigns
+          Load more
         </Button>
       )}
     </div>

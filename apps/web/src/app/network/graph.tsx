@@ -153,8 +153,8 @@ export function NetworkView() {
         const r = p.kind === "token" ? p.r : Math.max(1.6, p.r * Math.min(1.6, Math.sqrt(k)));
         context.globalAlpha = dim ? 0.18 : 1;
         if (p.kind === "token") {
-          context.fillStyle = "#0d1117";
-          context.strokeStyle = "#35bfff";
+          context.fillStyle = "#0a1320";
+          context.strokeStyle = "#5cb6ff";
           context.lineWidth = 1.5;
           context.beginPath();
           context.arc(x, y, r, 0, Math.PI * 2);
@@ -182,7 +182,7 @@ export function NetworkView() {
           context.beginPath();
           context.arc(x, y, r, 0, Math.PI * 2);
           if (p.retained === true) {
-            context.fillStyle = "#00e5a0";
+            context.fillStyle = "#bfe6ff";
             context.fill();
           } else if (p.retained === false) {
             context.strokeStyle = "#8492a6";

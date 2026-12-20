@@ -3,7 +3,7 @@
 import { Address, EmptyState, ErrorState, Panel, Skeleton, StatusBadge, Table, Td, Th, shortAddress } from "@holderflow/ui";
 import Link from "next/link";
 import { solscanAccount, solscanTx } from "@/lib/api";
-import { EVENT_LABEL, fmtBps, fmtCount, fmtSol, timeAgo } from "@/lib/format";
+import { EVENT_LABEL, IGLOO_STATE, fmtBps, fmtCount, fmtSol, timeAgo } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
 import type { ActivityItem, CampaignSummary } from "@/lib/types";
 
@@ -60,18 +60,18 @@ export function CampaignCard({ c }: { c: CampaignSummary }) {
   );
 }
 
-export function CampaignTable({ items }: { items: CampaignSummary[] }) {
+export function CampaignTable({ items, burn = false }: { items: CampaignSummary[]; burn?: boolean }) {
   return (
     <Table>
       <thead>
         <tr>
           <Th>Token</Th>
           <Th>Status</Th>
-          <Th className="text-right">Wallets reached</Th>
-          <Th className="text-right">Retained</Th>
-          <Th className="text-right">Retention</Th>
+          {burn ? <Th className="text-right">Snow gathered</Th> : <Th className="text-right">Wallets reached</Th>}
+          {!burn && <Th className="text-right">Retained</Th>}
+          {!burn && <Th className="text-right">Retention</Th>}
           <Th className="text-right">Spent</Th>
-          <Th className="text-right">Rounds</Th>
+          <Th className="text-right">{burn ? "Blocks" : "Rounds"}</Th>
           <Th>Registered</Th>
         </tr>
       </thead>
@@ -88,11 +88,11 @@ export function CampaignTable({ items }: { items: CampaignSummary[] }) {
               </Link>
             </Td>
             <Td>
-              <StatusBadge status={c.state} />
+              <StatusBadge status={c.state} label={burn ? IGLOO_STATE[c.state] : undefined} />
             </Td>
-            <Td className="tabular text-right">{fmtCount(c.walletsReached)}</Td>
-            <Td className="tabular text-right">{fmtCount(c.retainedRecipients)}</Td>
-            <Td className="tabular text-right">{fmtBps(c.retentionBps)}</Td>
+            {burn ? <Td className="tabular text-right">{fmtSol(c.solReceivedLamports, 3)}</Td> : <Td className="tabular text-right">{fmtCount(c.walletsReached)}</Td>}
+            {!burn && <Td className="tabular text-right">{fmtCount(c.retainedRecipients)}</Td>}
+            {!burn && <Td className="tabular text-right">{fmtBps(c.retentionBps)}</Td>}
             <Td className="tabular text-right">{fmtSol(c.solSpentLamports, 3)}</Td>
             <Td className="tabular text-right">{c.roundCount}</Td>
             <Td className="text-muted">{new Date(c.registeredAt).toLocaleDateString("en-GB", { dateStyle: "medium" })}</Td>
@@ -107,7 +107,7 @@ export function ActivityList({ items, loading, error, onRetry }: { items: Activi
   const now = useNow();
   if (loading) return <div className="grid gap-2">{Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-12" />)}</div>;
   if (error) return <ErrorState detail={error.message} onRetry={onRetry} />;
-  if (!items?.length) return <EmptyState title="No confirmed activity yet">Deposits, purchases and distributions appear here the moment their transactions confirm. Nothing is shown before that.</EmptyState>;
+  if (!items?.length) return <EmptyState title="No confirmed activity yet">Deposits, purchases, burns and distributions appear here the moment their transactions confirm. Nothing is shown before that.</EmptyState>;
   return (
     <ul className="divide-y divide-line-soft rounded-lg border border-line">
       {items.map((item, i) => (

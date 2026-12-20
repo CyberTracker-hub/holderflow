@@ -42,7 +42,7 @@ export function GlobalStats() {
 }
 
 const STEPS: Array<[string, string]> = [
-  ["Register", "Paste your token's mint address. HOLDERFLOW checks the token on-chain and verifies, from Pump's own records, that your wallet is its creator."],
+  ["Register", "Paste your token's mint address. The site checks the token on-chain and verifies, from Pump's own records, that your wallet is its creator."],
   ["Fund", "You get a dedicated campaign vault. One signature sends all of the coin's Pump.fun creator fees to it, permanently. You can also send SOL to it directly."],
   ["Purchase", "When enough SOL has accumulated, the vault buys your token on the open market, within the slippage and price-impact limits you set."],
   PAYS_HOLDERS

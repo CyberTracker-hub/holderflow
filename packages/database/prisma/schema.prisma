@@ -67,6 +67,8 @@ enum TxKind {
   REFUND
   /// The vault ran Pump.fun's creator-fee distribution for its coin, bringing its share in.
   FEE_COLLECTION
+  /// The vault burned tokens it had bought back.
+  BURN
 }
 
 enum TxStatus {
@@ -98,6 +100,8 @@ enum LedgerType {
   PROTOCOL_FEE
   WITHDRAWAL
   ADJUSTMENT
+  /// Tokens the vault bought back and destroyed.
+  TOKEN_BURN
 }
 
 enum LedgerAsset {

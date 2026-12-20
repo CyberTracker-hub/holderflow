@@ -1,4 +1,4 @@
-import { JupiterAdapter, PROGRAM_IDS, inspectMint } from "@holderflow/blockchain";
+import { evaluateFeeRouting, JupiterAdapter, PROGRAM_IDS, inspectMint } from "@holderflow/blockchain";
 import { executionBlocks, parseAdminWallets, type Env } from "@holderflow/config";
 import { formatUnits } from "@holderflow/core";
 import { getSwitches } from "@holderflow/database";
@@ -155,8 +155,31 @@ export async function runPreflight(env: Env, runtime: Runtime, options: Prefligh
       : ["WARN", "campaigns cannot be closed here, but the signer would still sign a refund if asked. Update it so it refuses too: on the signer server, git pull && ./scripts/signer-up.sh"];
   });
 
+  // --- The central vault --------------------------------------------------------------
+  await attempt("Central vault", async () => {
+    const share = env.CENTRAL_FEE_SHARE_BPS;
+    if (share === 0) return ["PASS", "no central share: the lock button sends 100% of a coin's creator fees to its own vault"];
+    const percent = `${share / 100}%`;
+    if (!env.MAIN_TOKEN_MINT) return ["WARN", `no main token is set, so the lock button locks nothing yet. When the main token exists: ./scripts/main-token.sh <mint>, then ./scripts/app-up.sh`];
+    const main = await db.campaign.findFirst({ where: { mint: env.MAIN_TOKEN_MINT, state: { not: "CLOSED" } }, include: { vault: true } });
+    if (!main?.vault) return ["WARN", `the main token ${env.MAIN_TOKEN_MINT.slice(0, 6)}… is not registered on the site yet, so the lock button locks nothing for other coins. Register it, then lock its fees on its page`];
+    const routing = evaluateFeeRouting(await runtime.ctx.readPumpState(main.mint), main.vault.address);
+    const own = routing.status === "ACTIVE" && routing.vaultShareBps === 10_000 && routing.locked;
+    return own
+      ? ["PASS", `central vault ${main.vault.address.slice(0, 6)}… receives 100% of the main token's creator fees (locked) and ${percent} from every coin that locks with the button`]
+      : ["WARN", `central vault ${main.vault.address.slice(0, 6)}… exists and other coins lock ${percent} to it, but the main token's own creator fees are not locked to it yet (use the button on its page)`];
+  });
+
   // --- Who is paid -------------------------------------------------------------------
   await attempt("Recipients", async () => {
+    if (env.RECIPIENT_MODE === "burn") {
+      if (await runtime.ctx.signer.supports?.("burn")) {
+        return (await runtime.ctx.signer.refusesTransfers?.()) === true
+          ? ["PASS", "nothing is handed out: each vault buys its token, keeps it locked and burns it, and the signer refuses to send a vault's tokens anywhere"]
+          : ["WARN", "vaults buy, lock and burn, but the signer would still sign a transfer of a vault's tokens if asked. Make it burn-only: on the signer server, ./scripts/signer-burn-only.sh on && ./scripts/signer-up.sh"];
+      }
+      return ["FAIL", "RECIPIENT_MODE is burn, but the signer runs an older version and cannot burn, so no vault would buy anything. On the signer server: git pull && ./scripts/signer-up.sh"];
+    }
     if (env.RECIPIENT_MODE !== "holders") return ["PASS", "only wallets that enrolled on the site are paid, each at most once per campaign"];
     if (!(await runtime.ctx.signer.supports?.("planned-amounts"))) {
       return ["FAIL", "RECIPIENT_MODE is holders, but the signer runs an older version and would refuse every payout. On the signer server: git pull && ./scripts/signer-up.sh"];

@@ -100,9 +100,11 @@ const EnvSchema = z.object({
   /**
    * Who receives distributions. "enrolled": wallets that signed up on the site, each once per
    * campaign. "holders": every wallet holding the campaign's token, in proportion to its
-   * balance, every round; holders can opt out on the site.
+   * balance, every round; holders can opt out on the site. "burn": nobody — the vault buys the
+   * token back, locks it and burns it (Seal: the whole block at once; Fracture: half now, the
+   * rest stays locked until the next Seal).
    */
-  RECIPIENT_MODE: z.enum(["enrolled", "holders"]).default("enrolled"),
+  RECIPIENT_MODE: z.enum(["enrolled", "holders", "burn"]).default("enrolled"),
   /**
    * false (default): what enters a vault stays in the coin. A campaign cannot be closed and
    * nothing is ever paid back to its creator; the vault only buys the token and distributes it.
@@ -110,6 +112,19 @@ const EnvSchema = z.object({
    * service has its own switch (SIGNER_REFUNDS_ENABLED) and refuses refunds unless that is on too.
    */
   CREATOR_REFUNDS_ENABLED: bool,
+  /**
+   * The mint of the platform's main token. Its campaign vault is the central vault: the main
+   * token routes 100% of its creator fees there, and every other coin routes
+   * CENTRAL_FEE_SHARE_BPS of its creator fees there. Unset: the central vault does not exist.
+   */
+  MAIN_TOKEN_MINT: optionalString,
+  /**
+   * Share of each other coin's creator fees that the "lock fees" button sends to the central
+   * vault, in basis points (3000 = 30%; the coin's own vault gets the rest). 0: no central
+   * share, every coin routes 100% to its own vault. While this is above 0 and the central
+   * vault does not exist yet, the button refuses to lock anything, because a lock is permanent.
+   */
+  CENTRAL_FEE_SHARE_BPS: z.coerce.number().int().min(0).max(9_000).default(3_000),
   DEMO_MODE: bool,
 
   /** Pinata API JWT: lets the launch page store token images and metadata on public IPFS. */

@@ -362,3 +362,53 @@ export function validateFeeCollectionInstructions(instructions: readonly Transac
   if (collects === 0) violations.push({ index: -1, rule: "NOTHING_TO_COLLECT", detail: "no fee-collection instruction" });
   return violations;
 }
+
+export interface BurnPolicy {
+  vault: PublicKey;
+  mint: PublicKey;
+  tokenProgram: PublicKey;
+  decimals: number;
+  /** Exactly this many base units may be burned. */
+  amount: bigint;
+  maxPriorityFeeMicroLamports: bigint;
+  maxComputeUnits: number;
+}
+
+/** SPL Token / Token-2022 `BurnChecked`: tag 15, u64 amount, u8 decimals; accounts [token account, mint, authority]. */
+const BURN_CHECKED_TAG = 15;
+
+/**
+ * A burn transaction may contain only compute budget instructions within caps and exactly one
+ * `BurnChecked` of the declared amount, from the vault's own token account of the campaign
+ * mint, authorised by the vault. Burning destroys tokens; it cannot send them anywhere.
+ */
+export function validateBurnInstructions(instructions: readonly TransactionInstruction[], policy: BurnPolicy): Violation[] {
+  const violations = checkSigners(instructions, policy.vault);
+  if (!isTokenProgram(policy.tokenProgram)) violations.push({ index: -1, rule: "TOKEN_PROGRAM", detail: "policy token program is not an SPL token program" });
+  if (policy.amount <= 0n) violations.push({ index: -1, rule: "BURN_AMOUNT", detail: "the declared amount must be positive" });
+  const vaultAta = getAssociatedTokenAddressSync(policy.mint, policy.vault, true, policy.tokenProgram);
+  let burns = 0;
+  instructions.forEach((ix, index) => {
+    if (ix.programId.equals(ComputeBudgetProgram.programId)) {
+      violations.push(...checkComputeBudget(ix, index, policy.maxPriorityFeeMicroLamports, policy.maxComputeUnits));
+      return;
+    }
+    if (!ix.programId.equals(policy.tokenProgram)) {
+      violations.push({ index, rule: "PROGRAM_NOT_ALLOWED", detail: ix.programId.toBase58() });
+      return;
+    }
+    if (ix.data[0] !== BURN_CHECKED_TAG || ix.data.length !== 10) {
+      violations.push({ index, rule: "TOKEN_INSTRUCTION", detail: "only BurnChecked is allowed" });
+      return;
+    }
+    const [account, mint, authority] = ix.keys.map((k) => k.pubkey);
+    if (!account?.equals(vaultAta)) violations.push({ index, rule: "BURN_SOURCE", detail: "must burn from the vault's own token account" });
+    if (!mint?.equals(policy.mint)) violations.push({ index, rule: "BURN_MINT", detail: "wrong mint" });
+    if (!authority?.equals(policy.vault)) violations.push({ index, rule: "BURN_AUTHORITY", detail: "authority must be the vault" });
+    if (ix.data[9] !== policy.decimals) violations.push({ index, rule: "BURN_DECIMALS", detail: "wrong decimals" });
+    if (u64(ix.data, 1) !== policy.amount) violations.push({ index, rule: "BURN_AMOUNT", detail: `amount ${u64(ix.data, 1)} differs from the declared amount` });
+    burns += 1;
+  });
+  if (burns !== 1) violations.push({ index: -1, rule: "BURN_COUNT", detail: "exactly one burn is allowed" });
+  return violations;
+}

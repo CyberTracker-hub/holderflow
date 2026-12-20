@@ -4,7 +4,7 @@
  * interfaces; the liquidity venue and Pump state are labeled fixtures (see engine tests).
  */
 import { SigningCore, type PumpState } from "@holderflow/blockchain";
-import { LiteSvmChainReader, MEMO_PROGRAM_ID, MemoryKeyStore, MemorySpendLog, PUMP_STATE_NOT_PUMP, WrapFixtureAdapter, sendTestTransaction } from "@holderflow/blockchain/testing";
+import { LiteSvmChainReader, MEMO_PROGRAM_ID, MemoryKeyStore, MemorySpendLog, PUMP_STATE_NOT_PUMP, WrapFixtureAdapter, createTestMint, sendTestTransaction } from "@holderflow/blockchain/testing";
 import { loadEnv } from "@holderflow/config";
 import { startTestDatabase, type TestDatabase } from "@holderflow/database/testing";
 import { DEFAULT_LIMITS, computeCampaignAnalytics, ingestSignature, runCampaignRound, silentLogger, type EngineContext } from "@holderflow/engine";
@@ -96,9 +96,9 @@ async function signIn(wallet: Keypair, action: "SIGN_IN" | "ADMIN_SIGN_IN" = "SI
   return { cookie, ...csrf };
 }
 
-async function registerCampaign(wallet = creator) {
-  const proof = await proofFor(wallet, "REGISTER_CAMPAIGN", MINT);
-  return app.inject({ method: "POST", url: "/v1/campaigns", payload: { mint: MINT, settings: { ...DEFAULT_CAMPAIGN_SETTINGS, eligibility: { minTransactionCount: 0, minWalletAgeDays: 0, activeWithinDays: 0 }, intervalSeconds: 60 }, acceptedRiskDisclosureVersion: RISK_DISCLOSURE_VERSION, proof } });
+async function registerCampaign(wallet = creator, mint = MINT) {
+  const proof = await proofFor(wallet, "REGISTER_CAMPAIGN", mint);
+  return app.inject({ method: "POST", url: "/v1/campaigns", payload: { mint, settings: { ...DEFAULT_CAMPAIGN_SETTINGS, eligibility: { minTransactionCount: 0, minWalletAgeDays: 0, activeWithinDays: 0 }, intervalSeconds: 60 }, acceptedRiskDisclosureVersion: RISK_DISCLOSURE_VERSION, proof } });
 }
 
 beforeAll(async () => {
@@ -286,6 +286,65 @@ describe("routing creator fees to the vault from the site", () => {
     expect(stopped.statusCode).toBe(422);
     expect(stopped.json()).toMatchObject({ error: { code: "WOULD_FAIL" } });
     expect(reader.sent.length).toBe(sentBefore);
+  });
+});
+
+describe("the central vault: 70% to the coin's own vault, 30% to the main token's vault", () => {
+  const updateData = async (url: string, headers: Record<string, string>) => {
+    const prepared = await app.inject({ method: "POST", url: `${url}/prepare`, headers });
+    expect(prepared.statusCode).toBe(200);
+    const body = prepared.json() as { transaction: string; split: { ownShareBps: number; centralShareBps: number; centralVault: string | null } };
+    const { VersionedTransaction } = await import("@solana/web3.js");
+    const transaction = VersionedTransaction.deserialize(Buffer.from(body.transaction, "base64"));
+    const update = transaction.message.compiledInstructions.map((ix) => Buffer.from(ix.data)).find((data) => data.length >= 46 && data.readUInt32LE(8) <= 2 && data[0] === 111)!;
+    return { body, transaction, update };
+  };
+
+  it("refuses to lock anything while the central vault does not exist, then locks 70/30, and 100% for the main token", async () => {
+    const { campaignId, vaultAddress } = (await registerCampaign()).json() as { campaignId: string; vaultAddress: string };
+    const url = `/v1/campaigns/${campaignId}/fee-routing`;
+    const mine = await signIn(creator);
+
+    // A lock is permanent, so with a central share configured and no central vault the button does nothing.
+    ctx.central = { mainMint: null, shareBps: 3_000 };
+    const early = await app.inject({ method: "POST", url: `${url}/prepare`, headers: mine });
+    expect(early.statusCode).toBe(409);
+    expect(early.json()).toMatchObject({ error: { code: "CENTRAL_NOT_READY" } });
+    const { mint: mainMint } = await createTestMint(reader);
+    ctx.central = { mainMint: mainMint.toBase58(), shareBps: 3_000 };
+    expect((await app.inject({ method: "POST", url: `${url}/prepare`, headers: mine })).json()).toMatchObject({ error: { code: "CENTRAL_NOT_READY" } });
+    expect(((await app.inject({ method: "GET", url: `/v1/tokens/${MINT}` })).json() as { feePlan: unknown }).feePlan).toMatchObject({ isMain: false, ownShareBps: 7_000, centralShareBps: 3_000, centralVault: null });
+
+    // The main token gets a campaign: its vault is the central vault.
+    const main = (await registerCampaign(creator, mainMint.toBase58())).json() as { campaignId: string; vaultAddress: string };
+    expect(main.vaultAddress).toBeTruthy();
+
+    const other = await updateData(url, mine);
+    expect(other.body.split).toEqual({ ownShareBps: 7_000, centralShareBps: 3_000, centralVault: main.vaultAddress });
+    expect(other.update.readUInt32LE(8)).toBe(2);
+    expect([new PublicKey(other.update.subarray(12, 44)).toBase58(), other.update.readUInt16LE(44)]).toEqual([vaultAddress, 7_000]);
+    expect([new PublicKey(other.update.subarray(46, 78)).toBase58(), other.update.readUInt16LE(78)]).toEqual([main.vaultAddress, 3_000]);
+
+    const own = await updateData(`/v1/campaigns/${main.campaignId}/fee-routing`, mine);
+    expect(own.body.split).toEqual({ ownShareBps: 10_000, centralShareBps: 0, centralVault: null });
+    expect(own.update.readUInt32LE(8)).toBe(1);
+    expect([new PublicKey(own.update.subarray(12, 44)).toBase58(), own.update.readUInt16LE(44)]).toEqual([main.vaultAddress, 10_000]);
+
+    // The relay holds the coin to its own split: the main token's 100% transaction is not accepted for another coin,
+    // and a 100%-to-own-vault transaction built without the central share is not accepted either.
+    const { blockhash } = await reader.getLatestBlockhash();
+    const { VersionedTransaction, TransactionMessage } = await import("@solana/web3.js");
+    const { buildFeeRoutingInstructions } = await import("@holderflow/blockchain");
+    const pump = await ctx.readPumpState(MINT);
+    const all = await buildFeeRoutingInstructions(pump, { mint: MINT, creator: creator.publicKey.toBase58(), vault: vaultAddress });
+    const greedy = new VersionedTransaction(new TransactionMessage({ payerKey: creator.publicKey, recentBlockhash: blockhash, instructions: all }).compileToV0Message());
+    greedy.sign([creator]);
+    const refused = await app.inject({ method: "POST", url: `${url}/send`, headers: mine, payload: { transaction: Buffer.from(greedy.serialize()).toString("base64") } });
+    expect(refused.statusCode).toBe(422);
+    expect(refused.json()).toMatchObject({ error: { code: "NOT_FEE_ROUTING" } });
+
+    expect(((await app.inject({ method: "GET", url: `/v1/tokens/${mainMint.toBase58()}` })).json() as { isMain: boolean; feePlan: unknown })).toMatchObject({ isMain: true, feePlan: { isMain: true, ownShareBps: 10_000 } });
+    expect((await app.inject({ method: "GET", url: "/v1/health" })).json()).toMatchObject({ centralShareBps: 3_000 });
   });
 });
 

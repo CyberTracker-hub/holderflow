@@ -22,6 +22,33 @@ export interface CampaignSummary {
   marketCapUsd: number | null;
   volume24hUsd: number | null;
   liquidityUsd: number | null;
+  /** True for the platform's main token, whose vault is the central vault. */
+  isMain?: boolean;
+  /** Base units of the token this campaign's vault has burned. */
+  tokensBurned?: string;
+}
+
+/** The split the "lock fees" button sets for a coin. */
+export interface FeePlan {
+  isMain: boolean;
+  ownShareBps: number;
+  centralShareBps: number;
+  centralVault: string | null;
+  centralMint: string | null;
+  notReady: string | null;
+}
+
+/** What a buy-lock-burn round decided and did. `burned` is "0" until the burn transaction is confirmed. */
+export interface RoundBurn {
+  decision: "SEAL" | "FRACTURE";
+  line: { round: number; lamports: string; tokens: string } | null;
+  price: { lamports: string; tokens: string } | null;
+  lockedBefore: string | null;
+  planned: string;
+  burned: string;
+  lockedAfter: string | null;
+  signature: string | null;
+  solscan: string | null;
 }
 
 export interface RetentionWindowResult {
@@ -63,6 +90,7 @@ export interface CampaignDetail extends CampaignSummary {
   lastEvaluatedAt: string | null;
   nextEligibleAt: string | null;
   vault: { address: string; custody: string; custodyExplanation: string; fundsPolicy?: { creatorRefunds: boolean; signerRefusesRefunds: boolean }; confirmedBalanceLamports: string; balanceObservedAt: string | null; bookBalanceLamports: string; bookTokenBalance: string; solscan: string } | null;
+  feePlan?: FeePlan;
   feeRouting: { status: string; vaultShareBps: number; locked: boolean; targetShareBps: number | null; shareholders: Array<{ address: string; shareBps: number }> } | null;
   bondingCurve: { migrated: boolean; venue: string } | null;
   settings: Record<string, string | number | null> | null;
@@ -77,6 +105,8 @@ export interface Stats {
   totalSolReceivedLamports: string;
   totalSolSpentLamports: string;
   completedRounds: number;
+  confirmedBurns?: number;
+  campaignsThatBurned?: number;
   retainedRecipients: number;
   observedRecipients: number;
   distributionValueUsdMicros: string | null;
@@ -117,6 +147,7 @@ export interface Round {
   note: string | null;
   purchase: { adapter: string; status: string; signature: string | null; solscan: string | null } | null;
   distributionTransactions: Array<{ signature: string; solscan: string }>;
+  burn?: RoundBurn | null;
 }
 
 export interface Recipient {

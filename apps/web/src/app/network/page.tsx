@@ -1,9 +1,13 @@
+import { BURNS } from "@/lib/api";
+import { redirect } from "next/navigation";
 import type { Metadata } from "next";
 import { NetworkView } from "./graph";
 
 export const metadata: Metadata = { title: "Network" };
 
 export default function Page() {
+  // Nothing is handed out in this model, so there are no recipients to show.
+  if (BURNS) redirect("/explore");
   return (
     <div className="container-page py-10">
       <h1 className="text-3xl">Distribution network</h1>

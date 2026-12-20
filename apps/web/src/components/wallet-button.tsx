@@ -6,7 +6,7 @@ import { useWallet } from "@solana/wallet-adapter-react";
 import { ChevronDown, LogOut, ShieldCheck, Wallet, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { PAYS_HOLDERS } from "@/lib/api";
+import { BURNS, PAYS_HOLDERS } from "@/lib/api";
 import { useSession } from "@/lib/hooks";
 
 /** Connect button, wallet picker (Wallet Standard discovery) and account dropdown. */
@@ -81,12 +81,16 @@ export function WalletButton() {
                   <ShieldCheck className="size-4 text-flow" aria-hidden /> Sign in with wallet
                 </button>
               )}
-              <Link role="menuitem" href={`/wallet/${address}`} onClick={() => setMenu(false)} className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm hover:bg-ink-2">
+              {!BURNS && (
+                <>
+                  <Link role="menuitem" href={`/wallet/${address}`} onClick={() => setMenu(false)} className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm hover:bg-ink-2">
                 <Wallet className="size-4 text-muted" aria-hidden /> My distributions
               </Link>
               <Link role="menuitem" href="/enroll" onClick={() => setMenu(false)} className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm hover:bg-ink-2">
                 <ShieldCheck className="size-4 text-muted" aria-hidden /> {PAYS_HOLDERS ? "Opt out or come back" : "Enrollment"}
               </Link>
+                </>
+              )}
               <button
                 role="menuitem"
                 onClick={() =>
@@ -138,7 +142,7 @@ export function WalletButton() {
             </button>
           ))}
           {error && <p className="text-sm text-bad">{error}</p>}
-          <p className="mt-1 text-xs text-muted">HOLDERFLOW never asks for a seed phrase or private key. Connecting only shares your public address.</p>
+          <p className="mt-1 text-xs text-muted">This site never asks for a seed phrase or private key. Connecting only shares your public address.</p>
         </div>
       </dialog>
     </>

@@ -171,7 +171,7 @@ export function Launch() {
                   )
                 )}
                 <Notice tone="info" title="You sign this yourself">
-                  Your wallet will ask you to approve one transaction that creates the token. HOLDERFLOW never sees your wallet key or the mint key, and never asks for a seed phrase. Creation cannot be undone.
+                  Your wallet will ask you to approve one transaction that creates the token. This site never sees your wallet key or the mint key, and never asks for a seed phrase. Creation cannot be undone.
                 </Notice>
                 <div className="flex justify-between gap-3">
                   <Button variant="ghost" onClick={() => setPhase({ name: "form" })}>
@@ -229,7 +229,7 @@ export function Launch() {
               </Field>
             </div>
             <label className="flex items-start gap-2.5 text-sm">
-              <input type="checkbox" className="mt-1 size-4 accent-[#00e5a0]" checked={registerAfter} onChange={(e) => setRegisterAfter(e.target.checked)} />
+              <input type="checkbox" className="mt-1 size-4 accent-[#bfe6ff]" checked={registerAfter} onChange={(e) => setRegisterAfter(e.target.checked)} />
               <span>
                 After launch, continue to campaign registration.
                 <span className="block text-muted">Launching alone starts no campaign and routes no fees.</span>

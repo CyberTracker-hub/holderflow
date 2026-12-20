@@ -1,21 +1,26 @@
 /*
- * HOLDERFLOW design tokens (Tailwind v4 theme). Import after `@import "tailwindcss"`.
- * Palette and type are fixed by the brand brief; everything else derives from them.
+ * IGLOO design tokens (Tailwind v4 theme). Import after `@import "tailwindcss"`.
+ * Polar night: a deep blue-black ground, ice for anything the product does (buy, lock, seal),
+ * glacier blue for links, and one warm tone kept for a fracture. Token names are historical
+ * ("flow" is the ice colour) so every component keeps working.
  */
 @theme {
-  --color-ink: #07090d;
-  --color-ink-2: #0d1117;
-  --color-surface: #111820;
-  --color-line: #202a35;
-  --color-line-soft: #18212b;
-  --color-flow: #00e5a0;
-  --color-flow-dim: #0a3d30;
-  --color-sky: #35bfff;
-  --color-sky-dim: #0f3145;
-  --color-text: #f4f7fa;
-  --color-muted: #8492a6;
+  --color-ink: #060b14;
+  --color-ink-2: #0a1320;
+  --color-surface: #0f1b2c;
+  --color-line: #1f3147;
+  --color-line-soft: #152438;
+  --color-flow: #bfe6ff;
+  --color-flow-dim: #12324a;
+  --color-sky: #5cb6ff;
+  --color-sky-dim: #0f2c47;
+  --color-text: #eef5fb;
+  --color-muted: #8196ae;
   --color-warn: #f5b942;
-  --color-bad: #ff5263;
+  --color-bad: #ff5d6c;
+  /* A fracture is the one warm thing on the page. */
+  --color-fracture: #f2a65a;
+  --color-fracture-dim: #3d2a17;
 
   --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, "SF Mono", Menlo, monospace;
@@ -37,10 +42,16 @@
 
   --animate-ticker: ticker 60s linear infinite;
   --animate-pulse-dot: pulse-dot 2.4s ease-in-out infinite;
+  --animate-snow: snow 14s linear infinite;
 
   @keyframes ticker {
     to {
       transform: translateX(-50%);
+    }
+  }
+  @keyframes snow {
+    to {
+      transform: translateY(110%);
     }
   }
   @keyframes pulse-dot {

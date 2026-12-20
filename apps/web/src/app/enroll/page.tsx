@@ -1,10 +1,13 @@
+import { redirect } from "next/navigation";
 import type { Metadata } from "next";
-import { PAYS_HOLDERS } from "@/lib/api";
+import { BURNS, PAYS_HOLDERS } from "@/lib/api";
 import { Enroll } from "./enroll";
 
 export const metadata: Metadata = { title: PAYS_HOLDERS ? "Receiving distributions" : "Enroll a wallet" };
 
 export default function Page() {
+  // Nothing is handed out in this model, so there are no recipients to show.
+  if (BURNS) redirect("/docs/igloo");
   return (
     <div className="container-page py-10">
       <h1 className="text-3xl">Receive distributions</h1>

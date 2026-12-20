@@ -1,5 +1,5 @@
 import { MEMO_PROGRAM_ID, LiteSvmChainReader, MemorySpendLog, createTestMint } from "@holderflow/blockchain/testing";
-import { buildDistributionTransaction, buildSolRefundTransaction } from "@holderflow/blockchain";
+import { attachVaultSignature, buildDistributionTransaction, buildSolRefundTransaction } from "@holderflow/blockchain";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -14,7 +14,7 @@ const masterKey = Buffer.alloc(32, 7).toString("base64");
 const TOKEN = "t".repeat(40);
 const auth = { authorization: `Bearer ${TOKEN}` };
 
-function setup(options: { refundsDisabled?: boolean } = {}) {
+function setup(options: { refundsDisabled?: boolean; transfersDisabled?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "hf-signer-"));
   const reader = new LiteSvmChainReader();
   const keys = new EncryptedFileKeyStore(join(dir, "keys"), new LocalAesEncryptor(masterKey));
@@ -25,6 +25,7 @@ function setup(options: { refundsDisabled?: boolean } = {}) {
     limits: { maxLamportsPerTransaction: 1_000_000_000n, maxLamportsPerDay: 2_000_000_000n, maxPriorityFeeMicroLamports: 200_000n, maxComputeUnits: 1_400_000, allowedVenuePrograms: new Set([MEMO_PROGRAM_ID.toBase58()]) },
     authToken: TOKEN,
     refundsDisabled: options.refundsDisabled,
+    transfersDisabled: options.transfersDisabled,
     haltFile: join(dir, "HALT"),
     auditFile: join(dir, "audit.jsonl"),
   });
@@ -136,7 +137,7 @@ describe("signing service API", () => {
 
   it("says what it understands, and signs a payout with one amount per recipient only when the amounts match", async () => {
     const { app, reader } = setup();
-    expect((await app.inject({ method: "GET", url: "/health" })).json()).toMatchObject({ status: "ok", features: ["planned-amounts", "collect-fees"] });
+    expect((await app.inject({ method: "GET", url: "/health" })).json()).toMatchObject({ status: "ok", features: ["planned-amounts", "collect-fees", "burn"] });
 
     const created = await app.inject({ method: "POST", url: "/v1/vaults", headers: auth, payload: { label: "campaign", refundAddress: CREATOR } });
     const { keyId, address } = created.json() as { keyId: string; address: string };
@@ -155,6 +156,45 @@ describe("signing service API", () => {
     expect((await sign(["700", "-300"])).statusCode).toBe(400); // not a number the service accepts
     expect((await sign(undefined)).statusCode).toBe(422); // no plan: falls back to the uniform amount, which does not match
     expect((await sign(["700", "300"])).statusCode).toBe(200);
+  });
+
+  it("signs a burn of exactly the declared amount of the vault's own tokens, and nothing dressed up as one", async () => {
+    const { app, reader } = setup();
+    const created = await app.inject({ method: "POST", url: "/v1/vaults", headers: auth, payload: { label: "campaign", refundAddress: CREATOR } });
+    const { keyId, address } = created.json() as { keyId: string; address: string };
+    const vault = new PublicKey(address);
+    reader.svm.airdrop(vault, 5_000_000_000n);
+    const { mint } = await createTestMint(reader, { supplyTo: vault, supply: 1_000_000n });
+    const { blockhash } = await reader.getLatestBlockhash();
+    const { TransactionMessage, VersionedTransaction } = await import("@solana/web3.js");
+    const spl = await import("@solana/spl-token");
+    const ata = spl.getAssociatedTokenAddressSync(mint, vault, true);
+    const tx = (instructions: ConstructorParameters<typeof TransactionMessage>[0]["instructions"]) => Buffer.from(new VersionedTransaction(new TransactionMessage({ payerKey: vault, recentBlockhash: blockhash, instructions }).compileToV0Message()).serialize()).toString("base64");
+    const intent = (amount: unknown) => ({ kind: "BURN", campaignId: "c", roundId: "r", mint: mint.toBase58(), tokenProgram: TOKEN_PROGRAM_ID.toBase58(), decimals: 6, amount });
+    const sign = (transaction: string, amount: unknown = "400000") => app.inject({ method: "POST", url: "/v1/sign", headers: auth, payload: { keyId, transaction, intent: intent(amount) } });
+    const burn = tx([spl.createBurnCheckedInstruction(ata, mint, vault, 400_000n, 6)]);
+
+    // A transfer of the tokens to someone else, declared as a burn.
+    const thief = spl.getAssociatedTokenAddressSync(mint, Keypair.generate().publicKey);
+    const moved = await sign(tx([spl.createTransferCheckedInstruction(ata, mint, thief, vault, 400_000n, 6)]));
+    expect(moved.statusCode).toBe(422);
+    expect(moved.json()).toMatchObject({ error: expect.stringContaining("TOKEN_INSTRUCTION") });
+    // A burn of a different amount than declared, and malformed amounts.
+    expect((await sign(burn, "399999")).json()).toMatchObject({ error: expect.stringContaining("BURN_AMOUNT") });
+    expect((await sign(burn, "-1")).statusCode).toBe(400);
+    expect((await sign(burn, "0")).statusCode).toBe(400);
+    // More than the vault holds fails in simulation: nothing is signed.
+    const tooMuch = await sign(tx([spl.createBurnCheckedInstruction(ata, mint, vault, 2_000_000n, 6)]), "2000000");
+    expect(tooMuch.statusCode).toBe(422);
+    expect(tooMuch.json()).toMatchObject({ error: expect.stringContaining("simulation failed") });
+
+    const signed = await sign(burn);
+    expect(signed.statusCode).toBe(200);
+    const final = VersionedTransaction.deserialize(Buffer.from(burn, "base64"));
+    attachVaultSignature(final, vault, (signed.json() as { signature: string }).signature);
+    await reader.send(final.serialize());
+    expect((await reader.getAccount(ata))!.data.readBigUInt64LE(64)).toBe(600_000n);
+    expect((await reader.getAccount(mint))!.data.readBigUInt64LE(36)).toBe(600_000n); // the supply itself fell
   });
 
   it("signs a fee collection only when it is nothing but Pump's own collection for the coin", async () => {
@@ -273,6 +313,34 @@ describe("signing service API", () => {
     expect(log.every((entry) => entry.outcome === "REJECTED")).toBe(true);
     // A signer that allows refunds does not claim otherwise.
     expect(((await setup().app.inject({ method: "GET", url: "/health" })).json() as { features: string[] }).features).not.toContain("no-refunds");
+  });
+
+  it("in burn-only mode, refuses to send a vault's tokens to anyone but still burns them, and says so", async () => {
+    const { app, reader } = setup({ refundsDisabled: true, transfersDisabled: true });
+    expect((await app.inject({ method: "GET", url: "/health" })).json()).toMatchObject({ features: expect.arrayContaining(["burn", "no-refunds", "no-transfers"]) });
+    const created = await app.inject({ method: "POST", url: "/v1/vaults", headers: auth, payload: { label: "campaign", refundAddress: CREATOR } });
+    const { keyId, address } = created.json() as { keyId: string; address: string };
+    const vault = new PublicKey(address);
+    reader.svm.airdrop(vault, 5_000_000_000n);
+    const { mint } = await createTestMint(reader, { supplyTo: vault, supply: 1_000_000n });
+    const recipients = [Keypair.generate().publicKey.toBase58()];
+    const { blockhash } = await reader.getLatestBlockhash();
+    // A payout that an ordinary signer would sign without complaint.
+    const params = { vault, mint, tokenProgram: TOKEN_PROGRAM_ID, decimals: 6, amountPerRecipient: 1_000n, computeUnitPriceMicroLamports: 1_000n, maxPriorityFeeMicroLamports: 200_000n, maxComputeUnits: 1_400_000 };
+    const payout = Buffer.from(buildDistributionTransaction(params as Parameters<typeof buildDistributionTransaction>[0], recipients, blockhash, 200_000).serialize()).toString("base64");
+    const refused = await app.inject({ method: "POST", url: "/v1/sign", headers: auth, payload: { keyId, transaction: payout, intent: { kind: "DISTRIBUTION", campaignId: "c", roundId: "r", mint: mint.toBase58(), tokenProgram: TOKEN_PROGRAM_ID.toBase58(), decimals: 6, amountPerRecipient: "1000", recipients } } });
+    expect(refused.statusCode).toBe(422);
+    expect(refused.json()).toMatchObject({ error: expect.stringContaining("transfers are disabled") });
+
+    const { TransactionMessage, VersionedTransaction } = await import("@solana/web3.js");
+    const spl = await import("@solana/spl-token");
+    const ata = spl.getAssociatedTokenAddressSync(mint, vault, true);
+    const burn = Buffer.from(new VersionedTransaction(new TransactionMessage({ payerKey: vault, recentBlockhash: blockhash, instructions: [spl.createBurnCheckedInstruction(ata, mint, vault, 1_000n, 6)] }).compileToV0Message()).serialize()).toString("base64");
+    const burned = await app.inject({ method: "POST", url: "/v1/sign", headers: auth, payload: { keyId, transaction: burn, intent: { kind: "BURN", campaignId: "c", roundId: "r", mint: mint.toBase58(), tokenProgram: TOKEN_PROGRAM_ID.toBase58(), decimals: 6, amount: "1000" } } });
+    expect(burned.statusCode).toBe(200);
+    // The same transfer dressed as a burn is still refused by the burn policy.
+    const disguised = await app.inject({ method: "POST", url: "/v1/sign", headers: auth, payload: { keyId, transaction: payout, intent: { kind: "BURN", campaignId: "c", roundId: "r", mint: mint.toBase58(), tokenProgram: TOKEN_PROGRAM_ID.toBase58(), decimals: 6, amount: "1000" } } });
+    expect(disguised.statusCode).toBe(422);
   });
 
   it("halts on request and stays halted", async () => {

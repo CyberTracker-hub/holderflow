@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { assertTransition, type CampaignState } from "@holderflow/core";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { Prisma, PrismaClient } from "./generated/client";
@@ -95,6 +96,24 @@ export async function appendLedger(tx: DbTx, entries: LedgerInput[]): Promise<nu
     skipDuplicates: true,
   });
   return result.count;
+}
+
+/**
+ * Books a burn: tokens that left the vault because they were destroyed. Idempotent on the
+ * transaction signature. Written with SQL because the entry type postdates the Prisma client
+ * that some build environments carry.
+ */
+export async function appendTokenBurn(tx: DbTx, entry: { campaignId: string; roundId: string; amount: bigint; signature: string }): Promise<number> {
+  if (entry.amount <= 0n) throw new Error("burn amount must be positive");
+  return tx.$executeRaw(
+    Prisma.sql`INSERT INTO "LedgerEntry" ("id", "campaignId", "roundId", "type", "asset", "amount", "signature", "idempotencyKey", "memo") VALUES (${`lb_${randomUUID()}`}, ${entry.campaignId}, ${entry.roundId}, 'TOKEN_BURN'::"LedgerType", 'TOKEN'::"LedgerAsset", ${(-entry.amount).toString()}::numeric, ${entry.signature}, ${`burn:${entry.signature}`}, 'burned') ON CONFLICT ("idempotencyKey") DO NOTHING`,
+  );
+}
+
+/** Tokens a campaign's vault has burned so far (positive number). */
+export async function tokensBurned(tx: DbTx, campaignId: string): Promise<bigint> {
+  const rows = await tx.$queryRaw<Array<{ total: string | null }>>(Prisma.sql`SELECT (-SUM("amount"))::text AS total FROM "LedgerEntry" WHERE "campaignId" = ${campaignId} AND "type"::text = 'TOKEN_BURN'`);
+  return BigInt(rows[0]?.total ?? "0");
 }
 
 /** Sum of ledger entries per asset — the book balance of a campaign vault. */

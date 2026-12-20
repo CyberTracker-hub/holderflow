@@ -128,7 +128,7 @@ export function Enroll() {
         </Notice>
         <Notice tone="warn" title="Stay safe">
           <ul className="list-disc pl-4">
-            <li>HOLDERFLOW never asks for a seed phrase or private key, and never asks you to send funds to receive a distribution.</li>
+            <li>This site never asks for a seed phrase or private key, and never asks you to send funds to receive a distribution.</li>
             <li>{PAYS_HOLDERS ? "Opting out or coming back" : "Enrolling"} is a message signature, not a transaction. If your wallet shows a transaction, reject it.</li>
             <li>Receiving a token is not an endorsement of it. Research before trading any token.</li>
           </ul>

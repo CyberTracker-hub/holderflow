@@ -106,6 +106,7 @@ export const REALTIME_EVENTS = [
   "round.progress",
   "round.completed",
   "distribution.confirmed",
+  "burn.confirmed",
   "refund.confirmed",
   "analytics.updated",
   "system.status",

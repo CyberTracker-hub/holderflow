@@ -7,11 +7,13 @@ import {
   StaleStateError,
   acquireCampaignLock,
   appendLedger,
+  appendTokenBurn,
   bigToDec,
   decToBig,
   lamportsSpentSince,
   ledgerBalance,
   releaseCampaignLock,
+  tokensBurned,
   transitionCampaign,
 } from "./index";
 import { startTestDatabase, type TestDatabase } from "./testing";
@@ -132,6 +134,27 @@ describe("ledger", () => {
     await expect(
       appendLedger(t.db, [{ campaignId: campaign.id, type: "DEPOSIT", asset: "SOL", amount: -1n, idempotencyKey: "bad:1" }]),
     ).rejects.toThrow();
+  });
+
+  it("books a burn once, as tokens leaving the vault, and refuses a burn of SOL or a burn with the wrong sign", async () => {
+    const campaign = await seedCampaign("MintBurn");
+    const round = await t.db.distributionRound.create({ data: { campaignId: campaign.id, number: 1, status: "RECONCILING", trigger: "TEST", availableLamports: 0n, budgetLamports: 0n, purchaseLamports: 0n, eligibleCount: 0, plannedRecipients: 0, eligibleSnapshot: {}, startedAt: new Date() } });
+    await appendLedger(t.db, [{ campaignId: campaign.id, roundId: round.id, type: "SWAP_TOKEN_IN", asset: "TOKEN", amount: 1_000n, idempotencyKey: "swap:burn-test:token" }]);
+    const burn = { campaignId: campaign.id, roundId: round.id, amount: 400n, signature: "burnSig1" };
+    expect(await appendTokenBurn(t.db, burn)).toBe(1);
+    expect(await appendTokenBurn(t.db, burn)).toBe(0); // the same burn settled twice is booked once
+    expect(await tokensBurned(t.db, campaign.id)).toBe(400n);
+    expect(await ledgerBalance(t.db, campaign.id)).toEqual({ sol: 0n, token: 600n });
+    await expect(appendTokenBurn(t.db, { ...burn, amount: 0n, signature: "burnSig2" })).rejects.toThrow();
+
+    const raw = (asset: string, amount: string, key: string) =>
+      t.db.$executeRawUnsafe(`INSERT INTO "LedgerEntry" ("id", "campaignId", "type", "asset", "amount", "idempotencyKey") VALUES ('${key}', '${campaign.id}', 'TOKEN_BURN'::"LedgerType", '${asset}'::"LedgerAsset", ${amount}, '${key}')`);
+    await expect(raw("TOKEN", "5", "burn-positive")).rejects.toThrow(); // a burn can only reduce what the vault holds
+    await expect(raw("SOL", "-5", "burn-sol")).rejects.toThrow(); // SOL is never burned
+    expect(await tokensBurned(t.db, campaign.id)).toBe(400n);
+    // The new transaction kind exists for the burn itself.
+    const kinds = await t.db.$queryRawUnsafe<Array<{ v: string }>>(`SELECT unnest(enum_range(NULL::"TxKind"))::text AS v`);
+    expect(kinds.map((k) => k.v)).toEqual(expect.arrayContaining(["BURN", "FEE_COLLECTION"]));
   });
 
   it("round-trips u64 token amounts through DECIMAL without loss", () => {

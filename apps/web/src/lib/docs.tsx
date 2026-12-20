@@ -1,6 +1,7 @@
 import { brand } from "@holderflow/config/branding";
 import type { ReactNode } from "react";
-import { API_URL, CREATOR_REFUNDS, PAYS_HOLDERS } from "./api";
+import { API_URL, BURNS, CREATOR_REFUNDS, PAYS_HOLDERS } from "./api";
+import { IGLOO_DOCS } from "./docs-igloo";
 
 export interface DocPage {
   slug: string;
@@ -35,7 +36,7 @@ const TRUST = `  UNTRUSTED                    │ ${B} APPLICATION              
                                │                               │ Halt switch, audit log
   * RPC is trusted for chain state; see the security model for what that implies.`;
 
-export const DOCS: DocPage[] = [
+const LEGACY_DOCS: DocPage[] = [
   {
     slug: "introduction",
     title: "Introduction",
@@ -404,3 +405,6 @@ POST /v1/recipients/opt-out         GET  /v1/campaigns/:id/ledger?format=csv`}</
     ),
   },
 ];
+
+/** With buy-lock-burn the mechanism is different enough to have its own documentation. */
+export const DOCS: DocPage[] = BURNS ? IGLOO_DOCS : LEGACY_DOCS;

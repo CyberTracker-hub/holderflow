@@ -11,7 +11,9 @@ Deployment scripts. Each one says at the top which server it runs on. `LANSERING
 | `app-init.sh` | app | Once: asks for domain, RPC, signer address and owner wallet; writes `.env.production` with generated secrets |
 | `app-up.sh` | app | Builds and starts (or updates) everything, waits for health, then runs the preflight check |
 | `devnet-autoupdate.sh` | both, devnet only | `install` makes a test server follow the main branch (checked every 5 minutes), `remove` stops it. Refuses on mainnet |
-| `recipient-mode.sh [holders\|enrolled]` | app | Shows or sets who campaigns pay. Refuses `holders` while the signer is too old for it. Takes effect after `app-up.sh` |
+| `recipient-mode.sh [burn\|holders\|enrolled]` | app | Shows or sets what vaults do with what they buy. Refuses `burn` and `holders` while the signer is too old for it. Takes effect after `app-up.sh` |
+| `main-token.sh [mint]` | app | Shows or sets the main token, whose vault is the central vault. Until it is set and registered, the lock button locks nothing. Takes effect after `app-up.sh` |
+| `signer-burn-only.sh [on\|off]` | signer | `on`: the signer never signs a transfer of a vault's tokens to another wallet. Takes effect after `signer-up.sh` |
 | `preflight.sh [mint]` | app | Read-only check of every live dependency. Signs and sends nothing |
 | `app-backup.sh` | app | `pg_dump` into `backups/`, keeps two weeks |
 

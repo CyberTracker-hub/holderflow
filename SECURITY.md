@@ -87,6 +87,14 @@ Everything else is refused: other programs, other signers, token approvals, lamp
 
 No route sends funds to a chosen address, changes a vault address or edits the ledger (a test scans the route table). Operators can pause; only the creator can resume. The creator — or the OWNER, to wind a campaign down — can close a campaign, which returns the vault's contents to the campaign's own creator; there is no destination input anywhere on that path. Emergency switches only stop activity, and an operator pause does not block refunds.
 
+## Buy, lock and burn
+
+- **`BURN` intent.** The signer accepts exactly one SPL `BurnChecked` from the vault's own token account, for the declared mint, decimals and amount, plus compute-budget instructions. Any other token instruction (transfer, approve, close), any other program and any second burn is rejected. In simulation it requires that the vault's token balance falls by exactly the declared amount and that at most 0.001 SOL leaves.
+- **Burn-only signer.** With `SIGNER_BURN_ONLY=true` the signer refuses every `DISTRIBUTION` intent. Together with refunds off (the default), tokens a vault holds can then leave it only by being burned. This is a software rule on the signer, not an on-chain lock; `/health` reports it as `no-transfers` and the site states what the signer reports.
+- **The decision is recorded before it is executed.** Seal or fracture, the line, the price and the burn amount are written to the round before a burn is signed, so a retry burns the same amount, and a burn that already landed is settled from its stored signature and never sent again.
+- **Fee lock.** The split (own vault, or own vault + central vault) is derived from server settings and the database. The relay recomputes it and requires the signed transaction to contain exactly one `update_fee_shares_v2` whose data equals that split byte for byte. A transaction that sends 100% to the coin's vault is refused where 70/30 is required, and the reverse. While a central share is configured and the central vault does not exist, nothing can be locked.
+- **Changing `MAIN_TOKEN_MINT`** changes where future locks send the central share. Locks already made are permanent and unaffected. The script refuses to change it without `--change`.
+
 ## Threat model
 
 | # | Threat | Mitigations | Residual |

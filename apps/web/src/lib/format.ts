@@ -15,7 +15,7 @@ export const fmtToken = (units: string | null | undefined, decimals: number, max
 export const fmtBps = (bps: string | number | null | undefined): string => {
   if (bps === null || bps === undefined) return "—";
   const n = BigInt(bps);
-  return `${n / 100n}.${(n % 100n).toString().padStart(2, "0").replace(/0$/, "")}%`.replace(/\.%$/, "%");
+  return `${n / 100n}.${(n % 100n).toString().padStart(2, "0").replace(/0+$/, "")}%`.replace(/\.%$/, "%");
 };
 
 export const fmtUsdMicros = (micros: string | null | undefined): string => (micros === null || micros === undefined ? "—" : `$${trim(formatUnits(BigInt(micros), 6), 2)}`);
@@ -33,11 +33,25 @@ export function timeAgo(iso: string | null | undefined, now = Date.now()): strin
 
 export const fmtDate = (iso: string | null | undefined): string => (iso ? new Date(iso).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }) : "—");
 
+/** What a campaign state is called where vaults buy, lock and burn. Unknown states fall back to the badge's own wording. */
+export const IGLOO_STATE: Record<string, string> = {
+  AWAITING_FUNDS: "Waiting for snow",
+  READY: "Ready to build",
+  QUOTING: "Building",
+  PURCHASING: "Building",
+  PURCHASE_CONFIRMED: "Block bought",
+  SELECTING_RECIPIENTS: "Fracture or seal",
+  DISTRIBUTING: "Freezing",
+  RECONCILING: "Checking the books",
+  COMPLETED: "Block built",
+};
+
 export const EVENT_LABEL: Record<string, string> = {
   "campaign.registered": "Campaign registered",
   "deposit.confirmed": "SOL received",
   "swap.confirmed": "Token purchase confirmed",
   "distribution.confirmed": "Distribution completed",
+  "burn.confirmed": "Tokens burned",
   "refund.confirmed": "Returned to creator",
   "round.completed": "Round completed",
   "round.started": "Round started",

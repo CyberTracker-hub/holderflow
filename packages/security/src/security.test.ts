@@ -1,4 +1,4 @@
-import {
+import { createBurnCheckedInstruction,
   NATIVE_MINT,
   TOKEN_PROGRAM_ID,
   createApproveInstruction,
@@ -18,6 +18,7 @@ import {
   createSessionToken,
   generateNonce,
   isOnCurveAddress,
+  validateBurnInstructions,
   validateDistributionInstructions,
   validateFeeCollectionInstructions,
   validateRefundInstructions,
@@ -25,6 +26,7 @@ import {
   verifyChallenge,
   verifySessionToken,
   verifyWebhookAuthorization,
+  type BurnPolicy,
   type DistributionPolicy,
   type FeeCollectionPolicy,
   type RefundPolicy,
@@ -330,5 +332,35 @@ describe("signing restrictions: collecting Pump.fun creator fees", () => {
     expect(rules([ix(pumpProgram, DISTRIBUTE, [mint, mallory], mallory)])).toContain("UNEXPECTED_SIGNER");
     expect(rules([ComputeBudgetProgram.setComputeUnitLimit({ units: 100_000 })])).toContain("NOTHING_TO_COLLECT");
     expect(rules([ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 5_000_000 }), ix(pumpProgram, DISTRIBUTE, [mint])])).toContain("PRIORITY_FEE_CAP");
+  });
+});
+
+describe("signing restrictions: burning what the vault bought back", () => {
+  const vault = Keypair.generate().publicKey;
+  const mint = Keypair.generate().publicKey;
+  const mallory = Keypair.generate().publicKey;
+  const vaultAta = getAssociatedTokenAddressSync(mint, vault);
+  const policy: BurnPolicy = { vault, mint, tokenProgram: TOKEN_PROGRAM_ID, decimals: 6, amount: 1_000n, maxPriorityFeeMicroLamports: 100_000n, maxComputeUnits: 400_000 };
+  const burn = (account: PublicKey, ofMint: PublicKey, authority: PublicKey, amount: bigint, decimals = 6) => createBurnCheckedInstruction(account, ofMint, authority, amount, decimals);
+  const rules = (ixs: TransactionInstruction[]) => validateBurnInstructions(ixs, policy).map((v) => v.rule);
+
+  it("accepts one burn of the declared amount from the vault's own token account", () => {
+    expect(rules([ComputeBudgetProgram.setComputeUnitLimit({ units: 60_000 }), burn(vaultAta, mint, vault, 1_000n)])).toEqual([]);
+  });
+
+  it("rejects another amount, a second burn, no burn, and a burn of someone else's tokens", () => {
+    expect(rules([burn(vaultAta, mint, vault, 1_001n)])).toContain("BURN_AMOUNT");
+    expect(rules([burn(vaultAta, mint, vault, 1_000n), burn(vaultAta, mint, vault, 1_000n)])).toContain("BURN_COUNT");
+    expect(rules([ComputeBudgetProgram.setComputeUnitLimit({ units: 60_000 })])).toContain("BURN_COUNT");
+    expect(rules([burn(getAssociatedTokenAddressSync(mint, mallory), mint, vault, 1_000n)])).toContain("BURN_SOURCE");
+    expect(rules([burn(vaultAta, Keypair.generate().publicKey, vault, 1_000n)])).toContain("BURN_MINT");
+    expect(rules([burn(vaultAta, mint, vault, 1_000n, 9)])).toContain("BURN_DECIMALS");
+  });
+
+  it("rejects anything that moves tokens or SOL instead of destroying tokens", () => {
+    expect(rules([createTransferCheckedInstruction(vaultAta, mint, getAssociatedTokenAddressSync(mint, mallory), vault, 1_000n, 6)])).toContain("TOKEN_INSTRUCTION");
+    expect(rules([createApproveInstruction(vaultAta, mallory, vault, 1_000n)])).toContain("TOKEN_INSTRUCTION");
+    expect(rules([burn(vaultAta, mint, vault, 1_000n), SystemProgram.transfer({ fromPubkey: vault, toPubkey: mallory, lamports: 1 })])).toContain("PROGRAM_NOT_ALLOWED");
+    expect(rules([burn(vaultAta, mint, mallory, 1_000n)])).toEqual(expect.arrayContaining(["UNEXPECTED_SIGNER", "BURN_AUTHORITY"]));
   });
 });

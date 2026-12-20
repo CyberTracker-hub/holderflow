@@ -1,7 +1,7 @@
 import { METRIC_DEFINITIONS } from "@holderflow/analytics";
 import { evaluateFeeRouting, solscanAccount, solscanTx } from "@holderflow/blockchain";
 import { decToBig, decodeCursor, encodeCursor, getSwitches, ledgerBalance, Prisma } from "@holderflow/database";
-import { walletEligibility, type CampaignAnalytics } from "@holderflow/engine";
+import { feePlanFor, walletEligibility, type CampaignAnalytics } from "@holderflow/engine";
 import { isValidAddress } from "@holderflow/security";
 import { CampaignStateSchema, CursorQuery, SolanaAddress } from "@holderflow/types";
 import type { FastifyInstance } from "fastify";
@@ -32,8 +32,21 @@ async function latestAnalytics(deps: ApiDeps, campaignIds: string[]): Promise<Ma
 
 type CampaignWithToken = Prisma.CampaignGetPayload<{ include: { token: true; vault: true } }>;
 
-function summarize(deps: ApiDeps, c: CampaignWithToken, a: CampaignAnalytics | undefined) {
+/** Tokens each campaign's vault has burned, as base-unit strings. Campaigns that burned nothing are absent. */
+async function burnTotals(deps: ApiDeps, campaignIds: string[]): Promise<Map<string, string>> {
+  if (campaignIds.length === 0) return new Map();
+  const rows = await deps.ctx.db.$queryRaw<Array<{ campaignId: string; total: string }>>(
+    Prisma.sql`SELECT "campaignId", (-SUM("amount"))::text AS total FROM "LedgerEntry" WHERE "type"::text = 'TOKEN_BURN' AND "campaignId" IN (${Prisma.join(campaignIds)}) GROUP BY "campaignId"`,
+  );
+  return new Map(rows.map((r) => [r.campaignId, r.total]));
+}
+
+function summarize(deps: ApiDeps, c: CampaignWithToken, a: CampaignAnalytics | undefined, burned?: Map<string, string>) {
   return {
+    /** True for the platform's main token, whose vault is the central vault. */
+    isMain: Boolean(deps.ctx.central?.mainMint) && (deps.ctx.central?.shareBps ?? 0) > 0 && c.mint === deps.ctx.central?.mainMint,
+    /** Base units of this token the vault has burned. From the ledger, which is checked against the chain. */
+    tokensBurned: burned?.get(c.id) ?? "0",
     campaignId: c.id,
     mint: c.mint,
     name: c.token.name,
@@ -58,6 +71,27 @@ function summarize(deps: ApiDeps, c: CampaignWithToken, a: CampaignAnalytics | u
     volume24hUsd: null,
     liquidityUsd: null,
     links: { solscan: solscanAccount(c.mint, deps.env.NEXT_PUBLIC_SOLANA_NETWORK) },
+  };
+}
+
+/**
+ * What a buy-lock-burn round decided and did, read from the round's stored snapshot. `burned`
+ * is only set when a confirmed burn transaction exists; `planned` is what the round set out to burn.
+ */
+function burnDecision(snapshot: unknown, signature: string | null, network: string) {
+  const s = snapshot as { mode?: string; decision?: "SEAL" | "FRACTURE"; line?: { round: number; lamports: string; tokens: string } | null; price?: { lamports: string; tokens: string }; lockedBefore?: string; burnAmount?: string } | null;
+  if (!s || s.mode !== "BURN" || !s.decision) return null;
+  const planned = s.burnAmount ?? "0";
+  return {
+    decision: s.decision,
+    line: s.line ?? null,
+    price: s.price ?? null,
+    lockedBefore: s.lockedBefore ?? null,
+    planned,
+    burned: signature ? planned : "0",
+    lockedAfter: s.lockedBefore !== undefined ? (BigInt(s.lockedBefore) - (signature ? BigInt(planned) : 0n)).toString() : null,
+    signature,
+    solscan: signature ? solscanTx(signature, network) : null,
   };
 }
 
@@ -88,6 +122,8 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
       demoMode: deps.env.DEMO_MODE,
       recipientMode: deps.env.RECIPIENT_MODE,
       creatorRefunds: deps.env.CREATOR_REFUNDS_ENABLED,
+      mainTokenMint: deps.ctx.central?.mainMint ?? null,
+      centralShareBps: deps.ctx.central?.shareBps ?? 0,
       responseMs: Date.now() - started,
       at: deps.ctx.now().toISOString(),
     });
@@ -95,7 +131,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
 
   app.get("/v1/stats", async () =>
     cached(deps, "stats", 15, async () => {
-      const [reached, tokens, active, received, spent, rounds, campaigns] = await Promise.all([
+      const [reached, tokens, active, received, spent, rounds, campaigns, burns] = await Promise.all([
         db.distributionRecipient.findMany({ where: { status: "CONFIRMED" }, distinct: ["wallet"], select: { wallet: true } }).then((r) => r.length),
         db.campaign.count({ where: { state: PUBLIC_STATES } }),
         db.campaign.count({ where: { state: { in: ["AWAITING_FUNDS", "READY", "QUOTING", "PURCHASING", "PURCHASE_CONFIRMED", "SELECTING_RECIPIENTS", "DISTRIBUTING", "RECONCILING", "COMPLETED"] } } }),
@@ -103,6 +139,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
         db.ledgerEntry.aggregate({ where: { asset: "SOL", type: { in: ["SWAP_SOL_OUT", "NETWORK_FEE", "ACCOUNT_RENT", "PROTOCOL_FEE"] } }, _sum: { amount: true } }),
         db.distributionRound.count({ where: { status: "COMPLETED" } }),
         db.campaign.findMany({ where: { state: PUBLIC_STATES }, select: { id: true } }),
+        db.$queryRaw<Array<{ burns: number; campaigns: number }>>(Prisma.sql`SELECT COUNT(*)::int AS burns, COUNT(DISTINCT "campaignId")::int AS campaigns FROM "LedgerEntry" WHERE "type"::text = 'TOKEN_BURN'`),
       ]);
       const analytics = [...(await latestAnalytics(deps, campaigns.map((c) => c.id))).values()];
       const usdKnown = analytics.length > 0 && analytics.every((a) => a.distributionValueUsdMicros !== null || a.walletsReached === 0);
@@ -113,6 +150,9 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
         totalSolReceivedLamports: (received._sum.amountLamports ?? 0n).toString(),
         totalSolSpentLamports: (-(decToBig(spent._sum.amount) ?? 0n)).toString(),
         completedRounds: rounds,
+        // Counts only: amounts of different tokens cannot be added together.
+        confirmedBurns: burns[0]?.burns ?? 0,
+        campaignsThatBurned: burns[0]?.campaigns ?? 0,
         retainedRecipients: analytics.reduce((n, a) => n + a.retainedRecipients, 0),
         observedRecipients: analytics.reduce((n, a) => n + a.observedRecipients, 0),
         // Summed only when every campaign has timestamped price observations; otherwise unknown.
@@ -134,8 +174,8 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
     const where: Prisma.CampaignWhereInput = { AND: conditions };
     const rows = await db.campaign.findMany({ where, include: { token: true, vault: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: query.limit + 1 });
     const page = rows.slice(0, query.limit);
-    const analytics = await latestAnalytics(deps, page.map((c) => c.id));
-    const items = page.map((c) => summarize(deps, c, analytics.get(c.id)));
+    const [analytics, burned] = await Promise.all([latestAnalytics(deps, page.map((c) => c.id)), burnTotals(deps, page.map((c) => c.id))]);
+    const items = page.map((c) => summarize(deps, c, analytics.get(c.id), burned));
     if (query.sort !== "recent") {
       const key = { retention: (i: (typeof items)[number]) => Number(i.retentionBps ?? -1), reach: (i: (typeof items)[number]) => i.walletsReached, spend: (i: (typeof items)[number]) => Number(BigInt(i.solSpentLamports) / 1_000n) }[query.sort];
       items.sort((a, b) => key(b) - key(a));
@@ -151,14 +191,23 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
     const creatorRefunds = deps.env.CREATOR_REFUNDS_ENABLED;
     // Asked of the signing service itself, so the page only says "refuses" when it does.
     const signerRefusesRefunds = await cached(deps, "signer:refuses-refunds", 60, async () => (await deps.ctx.signer.refusesRefunds?.()) === true).catch(() => false);
+    const burnMode = deps.env.RECIPIENT_MODE === "burn";
+    const signerRefusesTransfers = burnMode ? await cached(deps, "signer:refuses-transfers", 60, async () => (await deps.ctx.signer.refusesTransfers?.()) === true).catch(() => false) : false;
     const analytics = (await latestAnalytics(deps, [campaign.id])).get(campaign.id);
-    const [book, pump] = await Promise.all([
+    const [book, pump, burned, plan] = await Promise.all([
       ledgerBalance(db, campaign.id),
       cached(deps, `pump:${mint}`, 30, () => deps.ctx.readPumpState(mint)).catch(() => null),
+      burnTotals(deps, [campaign.id]),
+      feePlanFor(deps.ctx, campaign),
     ]);
     const routing = pump && campaign.vault ? evaluateFeeRouting(pump, campaign.vault.address) : null;
     return {
-      ...summarize(deps, campaign, analytics),
+      ...summarize(deps, campaign, analytics, burned),
+      /**
+       * The split the "lock fees" button sets for this coin. What is actually set on-chain is in
+       * `feeRouting.shareholders`; the two can differ for a coin that was locked another way.
+       */
+      feePlan: { isMain: plan.isMain, ownShareBps: plan.ownShareBps, centralShareBps: plan.centralShareBps, centralVault: plan.central?.address ?? null, centralMint: plan.central?.mint ?? null, notReady: plan.notReady },
       decimals: campaign.token.decimals,
       tokenProgram: campaign.token.tokenProgram,
       warnings: campaign.token.warnings,
@@ -171,13 +220,21 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
       vault: campaign.vault && {
         address: campaign.vault.address,
         custody: campaign.vault.custody,
-        custodyExplanation: creatorRefunds
-          ? "Custodial: this vault is an ordinary Solana account whose key is held by HOLDERFLOW's isolated signing service. The service only signs purchases of this token, transfers of it to the recipients of a round, collection of this coin's Pump.fun creator fees into the vault, and — once the campaign is closed — the return of what is left to the creator, within spending limits. That restriction is enforced by HOLDERFLOW's software, not by an on-chain program."
+        custodyExplanation: burnMode
+          ? `Custodial: this vault is an ordinary Solana account whose key is held by the platform's isolated signing service. Here the vault is only ever asked to do three things: collect this coin's Pump.fun creator fees, buy this token, and burn it. ${
+              signerRefusesTransfers && signerRefusesRefunds
+                ? "The signing service itself refuses to send the vault's tokens to any wallet and refuses any payout to the creator, so tokens the vault holds can leave it only by being burned."
+                : signerRefusesTransfers
+                  ? "The signing service itself refuses to send the vault's tokens to any wallet."
+                  : "The signing service on this deployment has not been switched to burn-only, so it would still sign a transfer to a round's recipients if the application asked; the application never does in this mode."
+            } "Locked" means held by this vault under those rules. It is enforced by the platform's software and its operator, not by an on-chain program.`
+          : creatorRefunds
+          ? "Custodial: this vault is an ordinary Solana account whose key is held by the platform's isolated signing service. The service only signs purchases of this token, transfers of it to the recipients of a round, collection of this coin's Pump.fun creator fees into the vault, and — once the campaign is closed — the return of what is left to the creator, within spending limits. That restriction is enforced by the platform's software, not by an on-chain program."
           : signerRefusesRefunds
-            ? "Custodial: this vault is an ordinary Solana account whose key is held by HOLDERFLOW's isolated signing service. The service only signs purchases of this token, transfers of it to the recipients of a round, and collection of this coin's Pump.fun creator fees into the vault. It refuses any payout to the creator, and the campaign cannot be closed: what enters the vault stays in the coin. That is enforced by HOLDERFLOW's software and its operator, not by an on-chain program."
-            : "Custodial: this vault is an ordinary Solana account whose key is held by HOLDERFLOW's isolated signing service. The campaign cannot be closed and the application never asks for a payout to the creator, but the signing service on this deployment has not yet been updated to refuse one itself. Enforced by HOLDERFLOW's software and its operator, not by an on-chain program.",
+            ? "Custodial: this vault is an ordinary Solana account whose key is held by the platform's isolated signing service. The service only signs purchases of this token, transfers of it to the recipients of a round, and collection of this coin's Pump.fun creator fees into the vault. It refuses any payout to the creator, and the campaign cannot be closed: what enters the vault stays in the coin. That is enforced by the platform's software and its operator, not by an on-chain program."
+            : "Custodial: this vault is an ordinary Solana account whose key is held by the platform's isolated signing service. The campaign cannot be closed and the application never asks for a payout to the creator, but the signing service on this deployment has not yet been updated to refuse one itself. Enforced by the platform's software and its operator, not by an on-chain program.",
         /** Whether anything can be paid from this vault back to its creator. */
-        fundsPolicy: { creatorRefunds, signerRefusesRefunds },
+        fundsPolicy: { creatorRefunds, signerRefusesRefunds, signerRefusesTransfers },
         confirmedBalanceLamports: campaign.vault.confirmedBalanceLamports,
         balanceObservedAt: campaign.vault.balanceObservedAt,
         bookBalanceLamports: book.sol,
@@ -233,8 +290,13 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
     });
     const page = rows.slice(0, query.limit);
     const last = page[page.length - 1];
+    const burnRows = page.length
+      ? await db.$queryRaw<Array<{ roundId: string; signature: string }>>(Prisma.sql`SELECT "roundId", "signature" FROM "BlockchainTransaction" WHERE "kind"::text = 'BURN' AND "status"::text = 'CONFIRMED' AND "roundId" IN (${Prisma.join(page.map((r) => r.id))})`)
+      : [];
+    const burnOf = new Map(burnRows.map((b) => [b.roundId, b.signature]));
     return {
       items: page.map((r) => ({
+        burn: burnDecision(r.eligibleSnapshot, burnOf.get(r.id) ?? null, network),
         id: r.id,
         number: r.number,
         status: r.status,
@@ -396,6 +458,11 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
       db.ledgerEntry.findMany({ where: { type: "WITHDRAWAL", asset: "SOL", createdAt: { lt: before } }, orderBy: { createdAt: "desc" }, take, include: { campaign: { include: { token: true } } } }),
     ]);
     const token = (c: { mint: string; token: { symbol: string | null; name: string | null; logoUri: string | null } }) => ({ mint: c.mint, symbol: c.token.symbol, name: c.token.name, logoUri: c.token.logoUri });
+    const burns = await db.$queryRaw<Array<{ signature: string; at: Date; amount: string; mint: string; symbol: string | null; name: string | null; logoUri: string | null; algorithm: string | null }>>(
+      Prisma.sql`SELECT l."signature", l."createdAt" AS at, (-l."amount")::text AS amount, c."mint", t."symbol", t."name", t."logoUri", r."selectionAlgorithm" AS algorithm
+        FROM "LedgerEntry" l JOIN "Campaign" c ON c."id" = l."campaignId" JOIN "Token" t ON t."mint" = c."mint" LEFT JOIN "DistributionRound" r ON r."id" = l."roundId"
+        WHERE l."type"::text = 'TOKEN_BURN' AND l."createdAt" < ${before} ORDER BY l."createdAt" DESC LIMIT ${take}`,
+    );
     // Rounds that pay holders have no single per-recipient amount; show what each transaction carried in total.
     const variable = batches.filter((b) => b.round && b.round.amountPerRecipient === null).map((b) => b.signature);
     const totals = variable.length ? await db.distributionRecipient.groupBy({ by: ["signature"], where: { signature: { in: variable }, status: "CONFIRMED" }, _sum: { amount: true } }) : [];
@@ -404,6 +471,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
       ...deposits.map((d) => ({ type: "deposit.confirmed", at: d.processedAt, ...token(d.campaign), amount: d.amountLamports.toString(), amountKind: "LAMPORTS", signature: d.signature, status: d.commitment, detail: d.source })),
       ...swaps.map((s) => ({ type: "swap.confirmed", at: s.confirmedAt ?? s.createdAt, ...token(s.campaign!), amount: s.round?.solSpentLamports.toString() ?? null, amountKind: "LAMPORTS", signature: s.signature, status: "CONFIRMED", detail: s.round?.swap?.adapter ?? null })),
       ...batches.map((b) => ({ type: "distribution.confirmed", at: b.confirmedAt ?? b.createdAt, ...token(b.campaign!), amount: b.round?.amountPerRecipient?.toFixed(0) ?? totalOf.get(b.signature)?.toFixed(0) ?? null, amountKind: b.round?.amountPerRecipient ? "TOKEN_BASE_UNITS_PER_RECIPIENT" : "TOKEN_BASE_UNITS", signature: b.signature, status: "CONFIRMED", detail: b.round ? `round ${b.round.number}` : null })),
+      ...burns.map((b) => ({ type: "burn.confirmed", at: b.at, mint: b.mint, symbol: b.symbol, name: b.name, logoUri: b.logoUri, amount: b.amount, amountKind: "TOKEN_BASE_UNITS", signature: b.signature, status: "CONFIRMED", detail: b.algorithm === "igloo-fracture-v1" ? "fracture" : "seal" })),
       ...registrations.map((c) => ({ type: "campaign.registered", at: c.createdAt, ...token(c), amount: null, amountKind: null, signature: null, status: "RECORDED", detail: null })),
       ...refunds.map((r) => ({ type: "refund.confirmed", at: r.createdAt, ...token(r.campaign), amount: r.amount.abs().toFixed(0), amountKind: "LAMPORTS", signature: r.signature, status: "CONFIRMED", detail: "returned to creator" })),
     ]

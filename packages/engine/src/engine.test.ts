@@ -8,10 +8,10 @@
  */
 import { SigningCore, readTokenBalances, type PumpState, type SigningAuditEntry } from "@holderflow/blockchain";
 import { FixtureFeeSource, LiteSvmChainReader, MEMO_PROGRAM_ID, MemoryKeyStore, MemorySpendLog, PUMP_STATE_NOT_PUMP, WrapFixtureAdapter, createTestMint, sendTestTransaction, withFixtureFeeCollection } from "@holderflow/blockchain/testing";
-import { decToBig, ledgerBalance } from "@holderflow/database";
+import { appendLedger, bigToDec, decToBig, ledgerBalance, tokensBurned } from "@holderflow/database";
 import { startTestDatabase, type TestDatabase } from "@holderflow/database/testing";
 import { DEFAULT_CAMPAIGN_SETTINGS, type CampaignSettingsInput } from "@holderflow/types";
-import { ACCOUNT_SIZE, NATIVE_MINT, TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, createInitializeAccount3Instruction, createSyncNativeInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { ACCOUNT_SIZE, NATIVE_MINT, TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, createInitializeAccount3Instruction, createSyncNativeInstruction, createTransferInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -755,6 +755,199 @@ describe("paying holders automatically, in proportion to what they hold", () => 
     expect(balances.get(a)).toBe(2_000_000n);
     expect(balances.get(b)).toBe(2_000_000n);
     expect(w.audit.some((entry) => JSON.stringify(entry).includes("TRANSFER_AMOUNT"))).toBe(true);
+    await expectBooksMatchChain(w, campaignId, vault);
+  });
+});
+
+describe("one fee payout to two vaults (a coin's own vault and the central vault)", () => {
+  it("books each vault's share to its own campaign from the same transaction, once", async () => {
+    const w = world();
+    const first = await register(w);
+    const { mint } = await createTestMint(w.reader);
+    const second = await registerCampaign(w.ctx, { mint: mint.toBase58(), creatorWallet: w.creator.publicKey.toBase58(), settings: settings(), riskDisclosureVersion: "test" });
+    const central = new PublicKey(second.vaultAddress);
+    // Stand-in for Pump.fun paying a coin's shareholders: one transaction, 70 to one vault and 30 to the other.
+    const payer = Keypair.generate();
+    w.reader.svm.airdrop(payer.publicKey, 2n * SOL);
+    const signature = await sendTestTransaction(w.reader, payer, [
+      SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: first.vault, lamports: 700_000_000n }),
+      SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: central, lamports: 300_000_000n }),
+    ]);
+    const result = await ingestSignature(w.ctx, signature);
+    expect(result.recorded.map((r) => [r.campaignId, r.amountLamports]).sort()).toEqual([[first.campaignId, 700_000_000n], [second.campaignId, 300_000_000n]].sort());
+    expect((await ingestSignature(w.ctx, signature)).recorded).toEqual([]); // seen again: nothing booked twice
+    expect((await ledgerBalance(database.db, first.campaignId)).sol).toBe(700_000_000n);
+    expect((await ledgerBalance(database.db, second.campaignId)).sol).toBe(300_000_000n);
+    expect(await w.reader.getBalance(central)).toBe(300_000_000n);
+  });
+});
+
+describe("buy, lock and burn: Seal and Fracture", () => {
+  /**
+   * The fixture venue only "sells" wrapped SOL, which the token program refuses to burn. These
+   * tests therefore use an ordinary mint and put each purchase in place by hand — real tokens
+   * arrive in the vault and the purchase is recorded exactly as the engine records one — and
+   * then let the engine take over. Everything after the purchase is the production path: the
+   * decision, the real signing core with its burn policy, the token program, the books.
+   */
+  interface Igloo {
+    w: World;
+    campaignId: string;
+    vault: PublicKey;
+    mint: PublicKey;
+    stock: Keypair;
+  }
+  async function igloo(): Promise<Igloo> {
+    const w = world();
+    w.ctx.recipientMode = "BURN";
+    w.ctx.refundsEnabled = false;
+    const stock = Keypair.generate();
+    w.reader.svm.airdrop(stock.publicKey, 10n * SOL);
+    const { mint } = await createTestMint(w.reader, { supplyTo: stock.publicKey, supply: 10n ** 15n });
+    const result = await registerCampaign(w.ctx, { mint: mint.toBase58(), creatorWallet: w.creator.publicKey.toBase58(), settings: settings(), riskDisclosureVersion: "test" });
+    const vault = new PublicKey(result.vaultAddress);
+    await ingestSignature(w.ctx, await fund(w, vault, SOL / 10n));
+    return { w, campaignId: result.campaignId, vault, mint, stock };
+  }
+  /** Puts a finished purchase in place: `tokens` bought for `lamports`. */
+  async function purchased(g: Igloo, lamports: bigint, tokens: bigint): Promise<void> {
+    const from = getAssociatedTokenAddressSync(g.mint, g.stock.publicKey, true);
+    const to = getAssociatedTokenAddressSync(g.mint, g.vault, true);
+    await sendTestTransaction(g.w.reader, g.stock, [createAssociatedTokenAccountIdempotentInstruction(g.stock.publicKey, to, g.vault, g.mint), createTransferInstruction(from, to, g.stock.publicKey, tokens)]);
+    const number = (await database.db.distributionRound.count({ where: { campaignId: g.campaignId } })) + 1;
+    const signature = `fixture-purchase-${g.campaignId}-${number}`;
+    const now = g.w.ctx.now();
+    const round = await database.db.distributionRound.create({
+      data: { campaignId: g.campaignId, number, status: "PURCHASED", trigger: "TEST", availableLamports: lamports, budgetLamports: lamports, purchaseLamports: lamports, solSpentLamports: lamports, tokensPurchased: bigToDec(tokens), eligibleCount: 0, plannedRecipients: 0, eligibleSnapshot: { mode: "BURN", takenAt: now.toISOString(), candidatesExamined: 0, eligible: [], excluded: {} }, startedAt: now },
+    });
+    await database.db.swapExecution.create({ data: { campaignId: g.campaignId, roundId: round.id, adapter: "TEST-FIXTURE-stock", inputLamports: lamports, expectedOut: bigToDec(tokens), minOut: bigToDec(tokens), actualOut: bigToDec(tokens), slippageBps: 100, quoteFetchedAt: now, routeSummary: {}, status: "CONFIRMED", signature } });
+    await appendLedger(database.db, [{ campaignId: g.campaignId, roundId: round.id, type: "SWAP_TOKEN_IN", asset: "TOKEN", amount: tokens, signature, idempotencyKey: `swap:${signature}:token` }]);
+    await database.db.campaign.update({ where: { id: g.campaignId }, data: { state: "PURCHASE_CONFIRMED", roundCount: number } });
+  }
+  const go = (g: Igloo, jobId?: string) => run(g.w, g.campaignId, jobId);
+  const locked = async (g: Igloo) => (await readTokenBalances(g.w.reader, g.mint, TOKEN_PROGRAM_ID, [g.vault.toBase58()])).get(g.vault.toBase58()) ?? 0n;
+  const supply = async (g: Igloo) => (await g.w.reader.getAccount(g.mint))!.data.readBigUInt64LE(36);
+  const roundOf = (g: Igloo, number: number) => database.db.distributionRound.findFirstOrThrow({ where: { campaignId: g.campaignId, number } });
+  /** The books must equal the chain: every lamport, and every token unit still in the vault. */
+  async function expectBooks(g: Igloo) {
+    const book = await ledgerBalance(database.db, g.campaignId);
+    expect(await g.w.reader.getBalance(g.vault)).toBe(book.sol);
+    expect(await locked(g)).toBe(book.token);
+  }
+
+  it("seals the first block: everything bought is burned, the supply falls, nobody receives anything", async () => {
+    const g = await igloo();
+    const supplyBefore = await supply(g);
+    await purchased(g, 1_000_000n, 500_000n);
+    expect(await go(g)).toMatchObject({ outcome: "COMPLETED", recipients: 0 });
+
+    const round = await roundOf(g, 1);
+    expect(round).toMatchObject({ status: "COMPLETED", selectionAlgorithm: "igloo-seal-v1", plannedRecipients: 0 });
+    expect(round.eligibleSnapshot).toMatchObject({ mode: "BURN", decision: "SEAL", line: null, burnAmount: "500000" });
+    expect(await tokensBurned(database.db, g.campaignId)).toBe(500_000n);
+    expect(await locked(g)).toBe(0n);
+    expect(await supply(g)).toBe(supplyBefore - 500_000n);
+    expect(await database.db.distributionRecipient.count({ where: { campaignId: g.campaignId } })).toBe(0);
+    const [tx] = await database.db.$queryRaw<Array<{ kind: string; status: string }>>`SELECT "kind"::text AS kind, "status"::text AS status FROM "BlockchainTransaction" WHERE "roundId" = ${round.id}`;
+    expect(tx).toEqual({ kind: "BURN", status: "CONFIRMED" });
+    expect(g.w.events.events.map((e) => e.type)).toEqual(expect.arrayContaining(["burn.confirmed", "round.completed"]));
+    await expectBooks(g);
+  });
+
+  it("fractures under the line: half is burned and half stays locked; the next seal burns it all", async () => {
+    const g = await igloo();
+    await purchased(g, 1_000_000n, 500_000n);
+    await go(g);
+
+    // The same SOL now buys twice as many tokens: the price is under what the vault paid last time.
+    await purchased(g, 1_000_000n, 1_000_001n);
+    expect(await go(g)).toMatchObject({ outcome: "COMPLETED" });
+    const second = await roundOf(g, 2);
+    expect(second.selectionAlgorithm).toBe("igloo-fracture-v1");
+    expect(second.eligibleSnapshot).toMatchObject({ decision: "FRACTURE", line: { round: 1, lamports: "1000000", tokens: "500000" }, burnAmount: "500000" });
+    expect(await locked(g)).toBe(500_001n);
+    expect(await tokensBurned(database.db, g.campaignId)).toBe(1_000_000n);
+    await expectBooks(g);
+
+    // The price is back at the line (the fractured purchase): sealed. The new block and the locked half both burn.
+    await purchased(g, 1_000_000n, 1_000_001n);
+    expect(await go(g)).toMatchObject({ outcome: "COMPLETED" });
+    expect((await roundOf(g, 3)).eligibleSnapshot).toMatchObject({ decision: "SEAL", line: { round: 2 }, lockedBefore: "1500002", burnAmount: "1500002" });
+    expect(await locked(g)).toBe(0n);
+    expect(await tokensBurned(database.db, g.campaignId)).toBe(2_500_002n);
+    await expectBooks(g);
+  });
+
+  it("never burns twice when the worker dies after the burn landed", async () => {
+    const g = await igloo();
+    await purchased(g, 1_000_000n, 500_000n);
+    g.w.crashAt.name = "burn:broadcast";
+    await expect(go(g)).rejects.toBeInstanceOf(SimulatedCrash);
+    expect(await stateOf(g.campaignId)).toBe("DISTRIBUTING");
+    expect(await tokensBurned(database.db, g.campaignId)).toBe(0n); // landed, not yet booked
+
+    const sentBefore = g.w.reader.sent.length;
+    expect(await go(g, "recovery")).toMatchObject({ outcome: "COMPLETED" });
+    expect(g.w.reader.sent.length).toBe(sentBefore); // resolved from the stored signature, nothing resent
+    expect(await tokensBurned(database.db, g.campaignId)).toBe(500_000n);
+    await expectBooks(g);
+  });
+
+  it("a lost burn expires with nothing destroyed and is rebuilt on the next run", async () => {
+    const g = await igloo();
+    await purchased(g, 1_000_000n, 500_000n);
+    g.w.hooks.set("burn:signed", async () => void (g.w.reader.dropNextSend = true));
+    expect(await go(g)).toMatchObject({ outcome: "PENDING" });
+    expect(await tokensBurned(database.db, g.campaignId)).toBe(0n);
+    expect(await locked(g)).toBe(500_000n);
+    g.w.hooks.clear();
+    expect(await go(g, "recovery")).toMatchObject({ outcome: "COMPLETED" });
+    expect(await locked(g)).toBe(0n);
+    await expectBooks(g);
+  });
+
+  it("the signer refuses a burn of a different amount", async () => {
+    const g = await igloo();
+    await purchased(g, 1_000_000n, 500_000n);
+    const real = g.w.ctx.signer;
+    g.w.ctx.signer = {
+      createVault: (label, refundAddress) => real.createVault(label, refundAddress),
+      supports: async () => true,
+      sign: (request) => (request.intent.kind === "BURN" ? real.sign({ ...request, intent: { ...request.intent, amount: (BigInt(request.intent.amount) - 1n).toString() } }) : real.sign(request)),
+    };
+    expect(await go(g)).toMatchObject({ outcome: "FAILED" });
+    expect(await tokensBurned(database.db, g.campaignId)).toBe(0n);
+    expect(await locked(g)).toBe(500_000n);
+    expect(g.w.audit.some((entry) => JSON.stringify(entry).includes("BURN_AMOUNT"))).toBe(true);
+    await expectBooks(g);
+  });
+
+  it("buys nothing while the signing service is too old to burn", async () => {
+    const w = world();
+    w.ctx.recipientMode = "BURN";
+    const { campaignId, vault } = await register(w);
+    await ingestSignature(w.ctx, await fund(w, vault, SOL));
+    const real = w.ctx.signer;
+    w.ctx.signer = { createVault: (label, refundAddress) => real.createVault(label, refundAddress), sign: (request) => real.sign(request) };
+    const sentBefore = w.reader.sent.length;
+    expect(await run(w, campaignId)).toMatchObject({ outcome: "DEFERRED", reason: "SIGNER_NEEDS_UPDATE" });
+    expect(w.reader.sent.length).toBe(sentBefore);
+  });
+
+  it("in burn mode a real purchase is planned without recipients and its tokens stay locked when they cannot be burned", async () => {
+    // wSOL is the one token that cannot be burned, so the fixture venue shows the fallback: the
+    // round still completes, the tokens stay in the vault, and the books still match.
+    const w = world();
+    w.ctx.recipientMode = "BURN";
+    const { campaignId, vault } = await register(w);
+    await enroll(w, 3);
+    await ingestSignature(w.ctx, await fund(w, vault, SOL));
+    expect(await run(w, campaignId)).toMatchObject({ outcome: "COMPLETED", recipients: 0 });
+    const round = await database.db.distributionRound.findFirstOrThrow({ where: { campaignId } });
+    expect(round.selectionAlgorithm).toBe("igloo-seal-v1");
+    expect(round.deferReason).toContain("stay locked");
+    expect(await database.db.distributionRecipient.count({ where: { campaignId } })).toBe(0);
+    expect((await wsolBalances(w, [vault.toBase58()])).get(vault.toBase58())).toBe(decToBig(round.tokensPurchased));
     await expectBooksMatchChain(w, campaignId, vault);
   });
 });
