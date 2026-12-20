@@ -17,6 +17,8 @@ x-next-args: &next-args
   NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?}
   NEXT_PUBLIC_SOLANA_NETWORK: ${NEXT_PUBLIC_SOLANA_NETWORK:?}
   NEXT_PUBLIC_SOLANA_RPC_URL: ${NEXT_PUBLIC_SOLANA_RPC_URL:?}
+  # The site explains who is paid, so it is built with the same choice the services run with.
+  NEXT_PUBLIC_RECIPIENT_MODE: ${RECIPIENT_MODE:-enrolled}
 
 x-service: &service
   <<: *services-image

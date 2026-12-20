@@ -290,6 +290,53 @@ describe("token distribution through the isolated signer", () => {
     expect(h.audit.at(-1)).toMatchObject({ outcome: "REJECTED" });
   });
 
+  describe("when recipients are paid different amounts (holders)", () => {
+    const planFor = (batch: string[]) => new Map(batch.map((wallet, i) => [wallet, BigInt(i + 1) * 111n]));
+    const intentFor = (batch: string[], amounts: string[]) => ({ kind: "DISTRIBUTION" as const, campaignId: "c1", roundId: "r1", mint: params.mint.toBase58(), tokenProgram: TOKEN_PROGRAM_ID.toBase58(), decimals: 6, amountPerRecipient: "0", recipients: batch, amounts });
+
+    it("delivers each recipient its own planned amount, and the vault loses exactly the sum", async () => {
+      const batch = recipients.slice(0, 5);
+      params = { ...params, amountPerRecipient: 0n, amounts: planFor(batch) };
+      expect((await send(batch)).status).toBe("CONFIRMED");
+      expect([...(await readTokenBalances(h.reader, params.mint, params.tokenProgram, batch)).values()]).toEqual([111n, 222n, 333n, 444n, 555n]);
+      expect((await readTokenBalances(h.reader, params.mint, params.tokenProgram, [h.vault.toBase58()])).get(h.vault.toBase58())).toBe(1_000_000_000n - 1_665n);
+    });
+
+    it("refuses to build a transaction for a recipient that has no planned amount", async () => {
+      const batch = recipients.slice(0, 2);
+      params = { ...params, amountPerRecipient: 0n, amounts: planFor(batch.slice(0, 1)) };
+      await expect(send(batch)).rejects.toThrow(/No planned amount/);
+    });
+
+    it("signer refuses a transaction whose amounts differ from the declared plan, in either direction", async () => {
+      const batch = recipients.slice(0, 2);
+      const { blockhash } = await h.reader.getLatestBlockhash();
+      const built = buildDistributionTransaction({ ...params, amountPerRecipient: 0n, amounts: new Map([[batch[0]!, 900n], [batch[1]!, 100n]]) }, batch, blockhash, 200_000);
+      const transaction = Buffer.from(built.serialize()).toString("base64");
+      // The same total, moved between recipients.
+      await expect(h.signer.sign({ keyId: h.keyId, transaction, intent: intentFor(batch, ["100", "900"]) })).rejects.toThrow(/TRANSFER_AMOUNT/);
+      // One recipient short-changed by a single unit.
+      await expect(h.signer.sign({ keyId: h.keyId, transaction, intent: intentFor(batch, ["900", "101"]) })).rejects.toThrow(/TRANSFER_AMOUNT/);
+      // A plan that does not cover every declared recipient.
+      await expect(h.signer.sign({ keyId: h.keyId, transaction, intent: intentFor(batch, ["900"]) })).rejects.toThrow(SigningRejectedError);
+      await expect(h.signer.sign({ keyId: h.keyId, transaction, intent: intentFor(batch, ["900", "0"]) })).rejects.toThrow(/PLANNED_AMOUNT/);
+      // The honest plan signs.
+      await expect(h.signer.sign({ keyId: h.keyId, transaction, intent: intentFor(batch, ["900", "100"]) })).resolves.toEqual(expect.any(String));
+    });
+  });
+
+  it("lists who holds a token and how much, including accounts outside the standard address", async () => {
+    const batch = recipients.slice(0, 3);
+    params = { ...params, amountPerRecipient: 0n, amounts: new Map(batch.map((wallet, i) => [wallet, BigInt(i + 1) * 1_000n])) };
+    expect((await send(batch)).status).toBe("CONFIRMED");
+    const holdings = await h.reader.getTokenHoldings(params.mint, TOKEN_PROGRAM_ID);
+    const byOwner = new Map(holdings.map((holding) => [holding.owner, holding.amount]));
+    expect(batch.map((wallet) => byOwner.get(wallet))).toEqual([1_000n, 2_000n, 3_000n]);
+    expect(byOwner.get(h.vault.toBase58())).toBe(1_000_000_000n - 6_000n);
+    // Nothing from another mint leaks in.
+    expect(await h.reader.getTokenHoldings(NATIVE_MINT, TOKEN_PROGRAM_ID)).toEqual([]);
+  });
+
   it("signer refuses everything while the emergency switch is on", async () => {
     h.halted.value = true;
     const before = h.reader.sent.length;

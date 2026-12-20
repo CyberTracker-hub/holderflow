@@ -81,7 +81,13 @@ Source of truth: the indexer walks each vault's finalized signature history from
 
 ## Eligibility and selection
 
-Candidates are wallets with active, unexpired consent — nothing else is ever considered. A snapshot records which were eligible and how many were excluded for each reason. After the purchase confirms, consent is re-checked, then recipients are chosen by `sha256(seed | wallet)` ordering where the seed includes the purchase signature. Snapshot, hash and seed are stored on the round.
+Two modes, chosen per deployment with `RECIPIENT_MODE` (`scripts/recipient-mode.sh`):
+
+**`enrolled` (default).** Candidates are wallets with active, unexpired consent — nothing else is ever considered. A snapshot records which were eligible and how many were excluded for each reason. After the purchase confirms, consent is re-checked, then recipients are chosen by `sha256(seed | wallet)` ordering where the seed includes the purchase signature. Snapshot, hash and seed are stored on the round.
+
+**`holders`.** When a round is planned, every token account of the campaign mint is read from chain (`ChainReader.getTokenHoldings`: `getProgramAccounts` on the mint's token program, filtered by mint, fetching only owner and amount) and summed per owner. Left out: owners that are not on the ed25519 curve (the bonding curve, pools and other program addresses), the coin's creator, every campaign vault, wallets whose latest word is a signed opt-out, and denylisted or flagged wallets. The largest `maxRecipientsPerRound` remain. `planHolderRound` then drops any holder whose share of the purchase would be worth less than its delivery cost (its share of network fees, plus token-account rent if it holds the token outside its associated token account) and repeats until nobody else falls out. After the purchase confirms, opt-outs are re-checked and the tokens in the vault are split with `allocateProRata`: `floor(tokens × balance / sum of balances)`, on the balances recorded *before* the purchase. Rounding leftovers stay in the vault. There is no random draw; the snapshot (wallets and balances) and its hash are stored on the round, and each recipient row carries its own amount. The activity, age and minimum-value settings of a campaign are not used in this mode.
+
+A holder round needs a signer that understands one amount per recipient. The engine asks the signer (`GET /health` → `features`) before it buys anything, and defers with `SIGNER_NEEDS_UPDATE` if it does not.
 
 ## Realtime
 

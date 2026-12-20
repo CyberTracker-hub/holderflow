@@ -41,8 +41,13 @@ export interface EngineLimits {
   maxCandidatesPerRound: number;
 }
 
+/** See RECIPIENT_MODE in @holderflow/config. */
+export type RecipientMode = "ENROLLED" | "HOLDERS";
+
 export interface EngineContext {
   db: Db;
+  /** Defaults to "ENROLLED". */
+  recipientMode?: RecipientMode;
   reader: ChainReader;
   signer: VaultSigner;
   /** Liquidity adapters in order of preference; the first that supports the token is used. */

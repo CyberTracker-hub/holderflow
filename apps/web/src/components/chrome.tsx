@@ -8,7 +8,7 @@ import { Bell, Menu, Search, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useState, type FormEvent } from "react";
-import { API_URL, NETWORK, api, solscanTx } from "@/lib/api";
+import { API_URL, NETWORK, PAYS_HOLDERS, api, solscanTx } from "@/lib/api";
 import { EVENT_LABEL, fmtSol, timeAgo } from "@/lib/format";
 import { useLiveEvents, useNow, type LiveStatus } from "@/lib/hooks";
 import type { ActivityItem, Health } from "@/lib/types";
@@ -239,7 +239,7 @@ export function Footer() {
         </div>
         {[
           ["Product", [["/launch", "Launch a token"], ["/register", "Register a token"], ["/explore", "Explore campaigns"], ["/leaderboard", "Leaderboard"]]],
-          ["Recipients", [["/enroll", "Enroll a wallet"], ["/enroll#opt-out", "Opt out"], ["/docs/eligibility", "Eligibility"], ["/docs/privacy", "Privacy"]]],
+          ["Recipients", [...(PAYS_HOLDERS ? [] : ([["/enroll", "Enroll a wallet"]] as Array<[string, string]>)), ["/enroll#opt-out", "Opt out"], ["/docs/eligibility", "Eligibility"], ["/docs/privacy", "Privacy"]]],
           ["Reference", [["/docs", "Documentation"], ["/docs/security", "Security model"], ["/docs/risks", "Risk disclosures"], ["/docs/api", "API"]]],
         ].map(([title, links]) => (
           <div key={title as string}>

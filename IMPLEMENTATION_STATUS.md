@@ -52,7 +52,27 @@ The installation at igloo.fun runs on mainnet-beta with execution off. What has 
 | Text lengths adding up to 37 bytes | **Cannot be created on Pump.** Token-2022 pads a 355-byte mint by two bytes and `create_v2` does not fund them, so the transaction fails with `InsufficientFundsForRent`. `prepareLaunch` refuses this combination |
 | The website talking to a Solana node from the browser | **Did not work.** `api.mainnet-beta.solana.com` answers browsers with 403. The launch page no longer does it: the API relays the signed creation (`POST /v1/launch/send`, creation transactions for the signed-in wallet only, simulated first) and reports the wallet balance |
 | Phantom "Request blocked. This dApp could be malicious" on launch | **Seen once, with an empty wallet.** Phantom documents that a transaction it cannot simulate successfully triggers this. The page now stops before the wallet is asked when the wallet cannot pay. Whether Phantom also flags the new domain itself is not known |
-| Registration, enrollment, deposits, buys, distribution, refunds | **Not yet run on mainnet** |
+| Launch through the site, registration, a deposit, a bonding-curve purchase and a distribution to one enrolled wallet | **Ran on mainnet** (2026-12-20, one campaign, one round completed). Two earlier rounds failed without spending anything because the signer's RPC address was wrong; the third completed, and both transactions were checked independently against a second RPC provider |
+| Closing a campaign and the refund, purchases through Jupiter (graduated tokens), more than one recipient per round | **Not yet run on mainnet** |
+
+## Paying holders automatically (2026-12-20)
+
+Asked for by the operator: instead of enrolled wallets, every wallet holding the campaign's token is paid in every round, the more it holds the more it gets. It is a second mode beside the first, switched for the whole deployment with `RECIPIENT_MODE` (`scripts/recipient-mode.sh`); the default stays `enrolled`.
+
+| Thing | Status |
+| --- | --- |
+| Holder list from chain, exclusions (creator, vaults, program addresses, opt-outs, denylist), largest-first cap | Completed. Tested in the local VM with real SPL token accounts |
+| Proportional split with integer math, dust and rent rules, remainder carried over | Completed. Unit tests and full rounds in the local VM; books match the chain after every scenario |
+| Per-recipient amounts through transaction builder, signing policy and signer; outflow equals the sum | Completed. The signer refuses swapped amounts, an amount off by one unit, and a plan with a missing or zero amount |
+| Crash after a payout landed, opt-out between snapshot and payout, more holders than one transaction holds, a signer that is too old | Completed. Tested |
+| Opt-out for wallets that never enrolled; signed opt-outs are no longer deleted after a year | Completed |
+| Site text, wallet lookup, opt-out page, registration wizard and docs follow the mode | Completed. Both builds were checked for the right text |
+| Database: `repeatable` rows may repeat per campaign, never per round; enrolled rows keep the once-per-campaign unique index | Completed. Migration `20261220000000_holder_distribution` |
+| Token account layout assumed by the holder list (mint at 0, owner at 32, amount at 64; 170 bytes for this Token-2022 mint) | **Checked read-only against the live campaign's accounts on mainnet** (vault and bonding-curve token accounts decode to the right owners and amounts) |
+| `getProgramAccounts` for the holder list on the deployment's own RPC provider | **Not verified.** The public endpoint used for checks refuses this call. `./scripts/preflight.sh` runs it on the server ("Recipients") and says how many holding addresses came back |
+| A holder round with real money | **Not yet run on mainnet** |
+
+Things to know about this mode: it never adds a holder (everyone paid already holds); the activity, age and minimum-value settings of a campaign are ignored; `maxRecipientsPerRound` decides how many holders are paid, largest first; reading the holder list is one heavy RPC call per round and grows with the number of holders; and the per-campaign choice that was discussed is not built — the mode is one setting for the whole deployment, because a per-campaign setting needs a database column and the Prisma client could not be regenerated in the build environment to use one.
 
 ## Definition of done (from the brief)
 
@@ -147,7 +167,9 @@ The operator has asked for a launchable system. It is delivered with every spend
 - `bigint: Failed to load bindings, pure JS will be used` is printed at start-up by a Solana dependency. It is a performance note, not an error.
 - A refund of leftover tokens needs a little SOL in the vault (fee, and rent if the creator has no token account yet). The 0.02 SOL reserve covers it; if a vault was drained below that, the refund reports what is missing.
 - In the sandbox `prisma generate` needed `PRISMA_ENGINES_CHECKSUM_IGNORE_MISSING=1 PRISMA_SCHEMA_ENGINE_BINARY=/bin/true`. With normal internet access neither is needed.
-- Sybil resistance is weak (SECURITY.md, T9).
+- Sybil resistance is weak (SECURITY.md, T9). When holders are paid, buying in just before a round is possible and cannot be prevented (T9b).
+- When holders are paid, stored rows grow with holders × rounds (one recipient row and one balance reading per wallet per round, up to 96 rounds a day). Analytics reads all of them for a campaign on every pass. Fine for hundreds of holders; with thousands it needs summarising or pruning, which is not built.
+- `DistributionRecipient.repeatable` and the partial unique index exist in the migration and in `schema.prisma`, but holder rows are written with raw SQL: the generated Prisma client in the build environment predates the column and could not be regenerated there.
 
 ## Next steps, in order
 

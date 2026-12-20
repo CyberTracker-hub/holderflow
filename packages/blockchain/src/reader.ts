@@ -1,3 +1,4 @@
+import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import {
   Connection,
   PublicKey,
@@ -64,6 +65,15 @@ export interface SignatureInfo {
  * The read/write surface HOLDERFLOW needs from Solana. The production implementation
  * wraps @solana/web3.js with a fallback RPC; tests use a LiteSVM-backed implementation.
  */
+/** One token account of a mint: who owns it and how much it holds. */
+export interface TokenHolding {
+  /** Address of the token account itself. */
+  account: string;
+  /** Wallet (or program address) that owns the token account. */
+  owner: string;
+  amount: bigint;
+}
+
 export interface ChainReader {
   getAccount(address: PublicKey): Promise<AccountData | null>;
   getMultipleAccounts(addresses: PublicKey[]): Promise<Array<AccountData | null>>;
@@ -75,6 +85,8 @@ export interface ChainReader {
   getTransaction(signature: string): Promise<TxFacts | null>;
   getSignaturesForAddress(address: PublicKey, options: { until?: string; before?: string; limit: number }): Promise<SignatureInfo[]>;
   getAddressLookupTables(addresses: PublicKey[]): Promise<AddressLookupTableAccount[]>;
+  /** Every token account of `mint` under `tokenProgram`, including empty ones. */
+  getTokenHoldings(mint: PublicKey, tokenProgram: PublicKey): Promise<TokenHolding[]>;
   simulate(transaction: Transaction | VersionedTransaction, watch: PublicKey[]): Promise<SimulationResult>;
   /** Broadcasts a fully signed transaction and returns its signature. Never retries. */
   send(rawTransaction: Uint8Array): Promise<string>;
@@ -197,6 +209,21 @@ export class Web3ChainReader implements ChainReader {
       tables.push(value);
     }
     return tables;
+  }
+
+  async getTokenHoldings(mint: PublicKey, tokenProgram: PublicKey): Promise<TokenHolding[]> {
+    // A token account starts with its mint (32 bytes), then its owner (32) and amount (u64).
+    // Only owner and amount are fetched. Classic token accounts are always 165 bytes; Token-2022
+    // accounts vary with their extensions, so no size filter is possible there.
+    const filters: Array<{ memcmp: { offset: number; bytes: string } } | { dataSize: number }> = [{ memcmp: { offset: 0, bytes: mint.toBase58() } }];
+    if (tokenProgram.equals(TOKEN_PROGRAM_ID)) filters.push({ dataSize: 165 });
+    const accounts = await this.read((c) => c.getProgramAccounts(tokenProgram, { commitment: this.commitment, filters, dataSlice: { offset: 32, length: 40 } }));
+    return accounts
+      .filter((entry) => entry.account.data.length === 40)
+      .map((entry) => {
+        const data = Buffer.from(entry.account.data);
+        return { account: entry.pubkey.toBase58(), owner: new PublicKey(data.subarray(0, 32)).toBase58(), amount: data.readBigUInt64LE(32) };
+      });
   }
 
   async simulate(transaction: Transaction | VersionedTransaction, watch: PublicKey[]): Promise<SimulationResult> {

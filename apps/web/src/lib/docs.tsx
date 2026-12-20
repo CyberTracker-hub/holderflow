@@ -1,6 +1,6 @@
 import { brand } from "@holderflow/config/branding";
 import type { ReactNode } from "react";
-import { API_URL } from "./api";
+import { API_URL, PAYS_HOLDERS } from "./api";
 
 export interface DocPage {
   slug: string;
@@ -42,12 +42,12 @@ export const DOCS: DocPage[] = [
     summary: `What ${B} is and what it is not.`,
     body: (
       <>
-        <p>{B} is infrastructure for token creators on Solana. A creator routes part of their creator fees into a campaign vault; the vault buys the creator's token on the open market and distributes it to wallets that asked to receive distributions and do not hold the token yet.</p>
+        <p>{B} is infrastructure for token creators on Solana. A creator routes part of their creator fees into a campaign vault; the vault buys the creator's token on the open market and distributes it {PAYS_HOLDERS ? "to the wallets that hold the token, in proportion to how much each one holds" : "to wallets that asked to receive distributions and do not hold the token yet"}.</p>
         <p>Every deposit, purchase and transfer is an ordinary Solana transaction. The dashboards on this site are built from those transactions and say so when something is not known.</p>
         <h2>What it is not</h2>
         <ul>
           <li>It is not a way to create trading volume. {B} never sells, never trades with itself and never runs transactions whose purpose is volume.</li>
-          <li>It is not a holder-count inflator. Tokens only go to wallets that opted in, every drop must be worth at least what the campaign's rules require, and rankings are based on recipients who kept their tokens.</li>
+          <li>{PAYS_HOLDERS ? "It is not a holder-count inflator. Tokens only go to wallets that already hold the token, so a distribution never adds a holder; a transfer worth less than it costs to send is not made; and rankings are based on recipients who kept their tokens." : "It is not a holder-count inflator. Tokens only go to wallets that opted in, every drop must be worth at least what the campaign's rules require, and rankings are based on recipients who kept their tokens."}</li>
           <li>It is not an investment product. Nothing here promises price, holders or returns.</li>
         </ul>
       </>
@@ -89,7 +89,7 @@ export const DOCS: DocPage[] = [
           <li><strong>Contract address.</strong> Paste the mint. It must be a valid address of an existing SPL Token or Token-2022 mint.</li>
           <li><strong>Token preview.</strong> Name, symbol, supply, authorities, extensions and venue are read from chain. Tokens with a freeze authority, transfer fees, transfer hooks, a permanent delegate, non-transferable or pausable configuration are refused, with the reason shown.</li>
           <li><strong>Creator verification.</strong> You sign a message to prove you control your wallet. Separately, the chain must show that wallet as the coin's creator (or as admin of its fee-sharing configuration). A signature alone is never accepted as proof of ownership.</li>
-          <li><strong>Settings.</strong> Minimum round size, a per-round limit, an optional daily limit, minimum value per recipient, price-impact and slippage limits, interval, eligibility rules, start and stop conditions.</li>
+          <li><strong>Settings.</strong> Minimum round size, a per-round limit, an optional daily limit, {PAYS_HOLDERS ? "how many holders are paid per round" : "minimum value per recipient"}, price-impact and slippage limits, interval, {PAYS_HOLDERS ? "" : "eligibility rules, "}start and stop conditions.</li>
           <li><strong>Review and confirm.</strong> You see fees, costs, risks and exactly what you permit, then sign a registration message bound to this mint.</li>
           <li><strong>Vault and fee routing.</strong> The vault address, QR code and instructions for Pump.fun fee sharing.</li>
         </ol>
@@ -150,6 +150,16 @@ export const DOCS: DocPage[] = [
     summary: "Planning, selection, batching and reconciliation.",
     body: (
       <>
+        {PAYS_HOLDERS && (
+          <>
+            <h2>This deployment pays holders</h2>
+            <p>When a round is planned, the list of wallets holding the campaign's token is read from chain. Left out: the coin's creator, campaign vaults, addresses that are not ordinary wallets (the bonding curve, pools, other program addresses), wallets that opted out and addresses on the exclusion list. If more wallets remain than the campaign pays per round, the largest holders are kept.</p>
+            <pre>{`share(w)  = floor(tokens bought × balance(w) / sum of balances of the wallets paid)
+dropped   : any wallet whose share is worth less than it costs to deliver
+remainder : rounding leftovers stay in the vault for the next round`}</pre>
+            <p>Balances are the ones recorded before the purchase, so the purchase itself cannot shift anyone's share. There is no random draw, no sign-up, and the same wallet is paid again in every round for as long as it holds. The planning and selection rules below describe the other mode, where only enrolled wallets are paid, and do not apply here; batching and reconciliation apply to both.</p>
+          </>
+        )}
         <h2>Planning</h2>
         <p>With usable budget U, delivery cost c per recipient (token-account rent plus fees) and minimum value v:</p>
         <pre>{`value rule:  recipients ≤ U / (c + v)
@@ -169,12 +179,21 @@ selected = the N eligible wallets with the lowest score`}</pre>
   },
   {
     slug: "enrollment",
-    title: "Wallet enrollment",
-    summary: "Opting in and out.",
+    title: PAYS_HOLDERS ? "Opting out" : "Wallet enrollment",
+    summary: PAYS_HOLDERS ? "How to stop receiving, and how to come back." : "Opting in and out.",
     body: (
       <>
-        <p>To receive distributions, connect a wallet on the enrollment page and sign the consent message. It is a message signature, not a transaction: it costs nothing and cannot move funds. The signed text is stored as the record of your consent.</p>
-        <p>Enrollment lasts 180 days and can be renewed. Opting out uses the same kind of signature and takes effect immediately, including for rounds that were planned but not yet sent.</p>
+        {PAYS_HOLDERS ? (
+          <>
+            <p>There is nothing to enroll in on this deployment: a campaign pays every wallet that holds its token. If you would rather receive nothing, connect the wallet on the opt-out page and sign the opt-out message. It is a message signature, not a transaction: it costs nothing and cannot move funds.</p>
+            <p>Opting out takes effect immediately, including for rounds that were planned but not yet sent, and stays in force until you choose “Receive again” with the same wallet.</p>
+          </>
+        ) : (
+          <>
+            <p>To receive distributions, connect a wallet on the enrollment page and sign the consent message. It is a message signature, not a transaction: it costs nothing and cannot move funds. The signed text is stored as the record of your consent.</p>
+            <p>Enrollment lasts 180 days and can be renewed. Opting out uses the same kind of signature and takes effect immediately, including for rounds that were planned but not yet sent.</p>
+          </>
+        )}
         <p>{B} will never ask you to pay, to share a seed phrase or to approve a transaction in order to receive a distribution.</p>
       </>
     ),
@@ -185,16 +204,33 @@ selected = the N eligible wallets with the lowest score`}</pre>
     summary: "Who can receive a distribution, and why a wallet may be excluded.",
     body: (
       <>
+        {PAYS_HOLDERS ? (
+          <>
+            <p>For a given campaign, a wallet is paid in a round when all of the following hold:</p>
+            <ul>
+              <li>it holds the campaign's token when the round is planned, read from chain;</li>
+              <li>it is not the coin's creator and not a campaign vault;</li>
+              <li>it is an ordinary wallet, not the bonding curve, a pool or another program address;</li>
+              <li>it has not opted out, and is not on the exclusion list or under manual review;</li>
+              <li>it is among the largest holders the campaign pays per round;</li>
+              <li>its share is worth at least what it costs to deliver.</li>
+            </ul>
+            <p>The wallet lookup shows the exact reasons for any exclusion. How much a wallet receives depends only on how much it holds compared with the other wallets paid in that round.</p>
+          </>
+        ) : (
+          <>
         <p>For a given campaign, a wallet is eligible when all of the following hold:</p>
-        <ul>
-          <li>it is enrolled, and the enrollment has not expired or been revoked;</li>
-          <li>it holds none of the campaign's token, verified on-chain when the round is planned;</li>
-          <li>it has never received a distribution from that campaign;</li>
-          <li>it is a plain wallet, not a program, program-derived address, pool or campaign vault;</li>
-          <li>it meets the campaign's activity rules (transaction count, wallet age, recent activity);</li>
-          <li>it is not on the exclusion list and not under manual review.</li>
-        </ul>
-        <p>The wallet lookup shows the exact reasons for any exclusion. Eligibility is not a promise: selection among eligible wallets is random.</p>
+            <ul>
+              <li>it is enrolled, and the enrollment has not expired or been revoked;</li>
+              <li>it holds none of the campaign's token, verified on-chain when the round is planned;</li>
+              <li>it has never received a distribution from that campaign;</li>
+              <li>it is a plain wallet, not a program, program-derived address, pool or campaign vault;</li>
+              <li>it meets the campaign's activity rules (transaction count, wallet age, recent activity);</li>
+              <li>it is not on the exclusion list and not under manual review.</li>
+            </ul>
+            <p>The wallet lookup shows the exact reasons for any exclusion. Eligibility is not a promise: selection among eligible wallets is random.</p>
+          </>
+        )}
         <p>A wallet is an address. {B} does not claim that a wallet is a unique person, and does not try to find out who controls it.</p>
       </>
     ),
@@ -258,9 +294,9 @@ selected = the N eligible wallets with the lowest score`}</pre>
     summary: "What is stored and for how long.",
     body: (
       <>
-        <p>{B} stores: wallet addresses that enrolled or registered a campaign; the signed consent or registration message; a summary of an enrolled wallet's public activity (transaction count, first and last seen); and the public transactions of campaign vaults. Server logs contain IP addresses for security purposes.</p>
-        <p>{B} does not link wallets to people, does not buy or build identity data, and does not track wallets that have not enrolled.</p>
-        <p>Retention: wallet activity samples 180 days; revoked consents one year after revocation; job records 30 days; analytics history 90 days. Blockchain data is public and permanent and outside anyone's ability to delete.</p>
+        <p>{B} stores: wallet addresses that enrolled, opted out or registered a campaign; the signed consent, opt-out or registration message; a summary of an enrolled wallet's public activity (transaction count, first and last seen); and the public transactions of campaign vaults, which name the wallets they paid. Server logs contain IP addresses for security purposes.</p>
+        <p>{B} does not link wallets to people and does not buy or build identity data. {PAYS_HOLDERS ? "To pay holders it reads the public list of who holds a campaign's token at the moment a round is planned, and keeps with each round the wallets it paid and the balances their shares were based on. It does not follow what those wallets do elsewhere." : "It does not track wallets that have not enrolled."}</p>
+        <p>Retention: wallet activity samples 180 days; consents replaced by a renewal one year; a signed opt-out for as long as it is to be honoured; job records 30 days; analytics history 90 days. Blockchain data is public and permanent and outside anyone's ability to delete.</p>
         <p>This text describes how the software behaves. The operator of a deployment is responsible for a privacy policy that meets the law where they operate.</p>
       </>
     ),
@@ -323,13 +359,13 @@ POST /v1/recipients/opt-out         GET  /v1/campaigns/:id/ledger?format=csv`}</
     body: (
       <>
         <h2>Will this raise my token's price or holder count?</h2>
-        <p>Nobody can promise that. It puts tokens in wallets that asked for distributions and measures how many keep them.</p>
+        <p>Nobody can promise that. It puts tokens in {PAYS_HOLDERS ? "the wallets that hold the token" : "wallets that asked for distributions"} and measures how many keep them.</p>
         <h2>Can {B} take my creator fees?</h2>
         <p>No. Only you can add the vault to your fee sharing on Pump.fun. What reaches the vault can only be used for purchases of your token and their delivery.</p>
         <h2>Why did no round run?</h2>
-        <p>The campaign page shows the reason: funds below the minimum, no eligible enrolled wallet, a daily limit if the creator set one, a price-impact limit, or a pause. Funds carry over.</p>
+        <p>The campaign page shows the reason: funds below the minimum, {PAYS_HOLDERS ? "no holder to pay" : "no eligible enrolled wallet"}, a daily limit if the creator set one, a price-impact limit, or a pause. Funds carry over.</p>
         <h2>I received a token I did not expect.</h2>
-        <p>Campaign distributions only go to enrolled wallets. Anyone on Solana can send tokens to any address, so a token from another source has nothing to do with {B}. Be careful with unknown tokens.</p>
+        <p>{PAYS_HOLDERS ? "Campaign distributions only go to wallets that already hold that campaign's token, and you can opt out." : "Campaign distributions only go to enrolled wallets."} Anyone on Solana can send tokens to any address, so a token from another source has nothing to do with {B}. Be careful with unknown tokens.</p>
         <h2>Is the vault safe?</h2>
         <p>It is custodial, with the protections described in the security model. Send only what you intend to have distributed.</p>
       </>

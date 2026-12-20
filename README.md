@@ -1,8 +1,8 @@
 # HOLDERFLOW
 
-Automated, consent-based token distribution infrastructure on Solana. A creator routes part of their Pump.fun creator fees into a campaign vault; the vault buys the creator's token and distributes it to wallets that opted in and do not hold it yet. Every step is an on-chain transaction, and the dashboards are built from those transactions.
+Automated, consent-based token distribution infrastructure on Solana. A creator routes part of their Pump.fun creator fees into a campaign vault; the vault buys the creator's token and distributes it. Who receives is one deployment-wide choice (`RECIPIENT_MODE`): wallets that opted in and do not hold the token yet, each once per campaign; or every wallet that already holds the token, in proportion to its balance, in every round, with an opt-out. Every step is an on-chain transaction, and the dashboards are built from those transactions.
 
-> **Status: deployable, not yet proven live.** The engine, signer, API and apps are built, covered by 173 automated tests plus 10 browser tests, and the deployment has been run in containers. Nothing has run against a live Solana cluster, Pump.fun or Jupiter yet: the first deployment is that test. Start on devnet, then mainnet with small amounts. Read [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) first.
+> **Status: one small live run, not proven at scale.** The engine, signer, API and apps are built and covered by 211 automated tests plus 10 browser tests. On mainnet, one token was launched through the site and one round (a bonding-curve purchase and a distribution to one enrolled wallet) has completed. Not yet run with real money: paying holders (`RECIPIENT_MODE=holders`), closing a campaign with its refund, and purchases through Jupiter. There has been no independent security review. Read [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) first.
 
 ## Documents
 

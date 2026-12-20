@@ -97,6 +97,12 @@ const EnvSchema = z.object({
   WORKER_PORT: z.coerce.number().int().default(4200),
   INDEXER_PORT: z.coerce.number().int().default(4300),
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(50).default(5),
+  /**
+   * Who receives distributions. "enrolled": wallets that signed up on the site, each once per
+   * campaign. "holders": every wallet holding the campaign's token, in proportion to its
+   * balance, every round; holders can opt out on the site.
+   */
+  RECIPIENT_MODE: z.enum(["enrolled", "holders"]).default("enrolled"),
   DEMO_MODE: bool,
 
   /** Pinata API JWT: lets the launch page store token images and metadata on public IPFS. */

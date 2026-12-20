@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   InvalidTransitionError,
   CAMPAIGN_STATES,
+  allocateProRata,
   allocateTokens,
   assertTransition,
   canTransition,
@@ -14,6 +15,7 @@ import {
   lamportsToSol,
   mulBps,
   parseUnits,
+  planHolderRound,
   planRound,
   ratioBps,
   ratioStringToBps,
@@ -160,6 +162,65 @@ describe("distribution planning", () => {
     expect(a.amountPerRecipient).toBe(142_857n);
     expect(a.totalAllocated + a.remainder).toBe(1_000_003n);
     expect(() => allocateTokens(3n, 7)).toThrow();
+  });
+});
+
+describe("paying holders in proportion to their balance", () => {
+  it("splits what arrived by balance, rounds every share down and keeps the remainder", () => {
+    const a = allocateProRata(1_000_003n, [1n, 3n, 6n]);
+    expect(a.amounts).toEqual([100_000n, 300_000n, 600_001n]);
+    expect(a.totalAllocated + a.remainder).toBe(1_000_003n);
+    expect(a.remainder).toBe(2n);
+    // Never hands out more than arrived, whatever the weights.
+    const b = allocateProRata(10n, [7n, 7n, 7n]);
+    expect(b.amounts).toEqual([3n, 3n, 3n]);
+    expect(b.totalAllocated).toBeLessThanOrEqual(10n);
+    // Works for balances far beyond what a JS number can hold.
+    const huge = allocateProRata(10n ** 30n, [10n ** 28n, 3n * 10n ** 28n]);
+    expect(huge.amounts).toEqual([25n * 10n ** 28n, 75n * 10n ** 28n]);
+  });
+
+  it("rejects an empty or non-positive input instead of guessing", () => {
+    expect(() => allocateProRata(0n, [1n])).toThrow();
+    expect(() => allocateProRata(10n, [])).toThrow();
+    expect(() => allocateProRata(10n, [1n, 0n])).toThrow();
+  });
+
+  const base = { budgetLamports: 100_000_000n, minRoundLamports: 50_000_000n, maxRecipients: 100, swapFeeReserveLamports: 100_000n, maxCostToValueBps: 10_000n };
+  const holder = (wallet: string, balance: bigint, deliveryCostLamports = 1_000n) => ({ wallet, balance, deliveryCostLamports });
+
+  it("pays every holder whose share covers its delivery cost and reserves exactly those costs", () => {
+    const plan = planHolderRound({ ...base, holders: [holder("a", 10n), holder("b", 30n), holder("c", 60n)] });
+    expect(plan).toMatchObject({ kind: "EXECUTE", distributionReserveLamports: 3_000n, purchaseLamports: 100_000_000n - 100_000n - 3_000n, limitedBy: "ELIGIBLE" });
+    expect(plan.kind === "EXECUTE" && plan.holders.map((h) => h.wallet)).toEqual(["c", "b", "a"]);
+  });
+
+  it("drops dust holders, and frees their delivery cost for the purchase", () => {
+    const plan = planHolderRound({ ...base, holders: [holder("whale", 1_000_000_000n), holder("dust", 1n), holder("no-account", 1_000n, 2_000_000n)] });
+    expect(plan.kind === "EXECUTE" && plan.holders.map((h) => h.wallet)).toEqual(["whale"]);
+    expect(plan).toMatchObject({ distributionReserveLamports: 1_000n, purchaseLamports: 100_000_000n - 100_000n - 1_000n, limitedBy: "COST_RATIO" });
+  });
+
+  it("keeps the largest holders when there are more than the campaign pays per round, whatever the input order", () => {
+    const holders = Array.from({ length: 10 }, (_, i) => holder(`w${i}`, BigInt(i + 1) * 1_000n));
+    const forward = planHolderRound({ ...base, maxRecipients: 4, holders });
+    const backward = planHolderRound({ ...base, maxRecipients: 4, holders: [...holders].reverse() });
+    expect(forward).toEqual(backward);
+    expect(forward.kind === "EXECUTE" && forward.holders.map((h) => h.wallet)).toEqual(["w9", "w8", "w7", "w6"]);
+    expect(forward).toMatchObject({ limitedBy: "MAX_RECIPIENTS" });
+  });
+
+  it("defers instead of spending when nobody can be paid sensibly", () => {
+    expect(planHolderRound({ ...base, holders: [] })).toMatchObject({ kind: "DEFER", reason: "NO_ELIGIBLE_RECIPIENTS" });
+    expect(planHolderRound({ ...base, budgetLamports: 1n, holders: [holder("a", 1n)] })).toMatchObject({ kind: "DEFER", reason: "BELOW_MINIMUM_BALANCE" });
+    expect(planHolderRound({ ...base, minRoundLamports: 0n, budgetLamports: 100_000n, holders: [holder("a", 1n)] })).toMatchObject({ kind: "DEFER", reason: "FEES_EXCEED_BUDGET" });
+    // Delivery would cost more than the whole purchase.
+    expect(planHolderRound({ ...base, holders: [holder("a", 1n, 80_000_000n)] })).toMatchObject({ kind: "DEFER", reason: "COST_EXCEEDS_VALUE" });
+  });
+
+  it("still pays the big holders when reserving for everyone at once would eat the budget", () => {
+    const plan = planHolderRound({ ...base, holders: [holder("big", 1_000n, 1_000n), holder("x", 10n, 60_000_000n), holder("y", 9n, 60_000_000n)] });
+    expect(plan.kind === "EXECUTE" && plan.holders.map((h) => h.wallet)).toEqual(["big"]);
   });
 });
 

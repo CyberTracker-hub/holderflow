@@ -8,7 +8,7 @@ import { Clock, ExternalLink } from "lucide-react";
 import Link from "next/link";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { TokenMark } from "@/components/campaigns";
-import { API_URL, ApiError, api, solscanAccount } from "@/lib/api";
+import { API_URL, ApiError, PAYS_HOLDERS, api, solscanAccount } from "@/lib/api";
 import { fmtBps, fmtCount, fmtDate, fmtSol, fmtToken, fmtUsdMicros, timeAgo } from "@/lib/format";
 import { useNow, useSession } from "@/lib/hooks";
 import type { CampaignAnalytics, CampaignDetail, Page, Recipient, Round } from "@/lib/types";
@@ -113,7 +113,7 @@ function Rounds({ mint, decimals }: { mint: string; decimals: number }) {
   const rounds = query.data?.pages.flatMap((p) => p.items) ?? [];
   if (query.isLoading) return <Skeleton className="h-40" />;
   if (query.error) return <ErrorState detail={query.error.message} onRetry={() => void query.refetch()} />;
-  if (rounds.length === 0) return <EmptyState title="No distribution rounds yet">A round runs once the vault holds at least the campaign's minimum and an enrolled wallet is eligible.</EmptyState>;
+  if (rounds.length === 0) return <EmptyState title="No distribution rounds yet">{PAYS_HOLDERS ? "A round runs once the vault holds at least the campaign's minimum and at least one wallet other than the creator holds the token." : "A round runs once the vault holds at least the campaign's minimum and an enrolled wallet is eligible."}</EmptyState>;
   return (
     <div className="grid gap-3">
       <Table>
@@ -429,7 +429,7 @@ export function Dashboard({ mint }: { mint: string }) {
         <Rounds mint={mint} decimals={c.decimals} />
       </section>
       <section>
-        <SectionHeading title="Recipient history" description="Recipients are wallets that opted in and received a confirmed transfer. They are not organic purchasers." />
+        <SectionHeading title="Recipient history" description={PAYS_HOLDERS ? "Each row is one confirmed transfer to a wallet that held the token when the round was planned. A wallet appears once for every round that paid it." : "Recipients are wallets that opted in and received a confirmed transfer. They are not organic purchasers."} />
         <Recipients mint={mint} decimals={c.decimals} />
       </section>
     </div>

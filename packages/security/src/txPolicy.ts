@@ -14,6 +14,12 @@ export interface DistributionPolicy {
   tokenProgram: PublicKey;
   decimals: number;
   amountPerRecipient: bigint;
+  /**
+   * Planned amount per recipient wallet, for rounds that pay different amounts (holders,
+   * in proportion to what they hold). When present it replaces `amountPerRecipient`, and
+   * every allowed recipient must have a positive entry.
+   */
+  amounts?: ReadonlyMap<string, bigint>;
   /** Wallets (owners, not token accounts) that may be paid by this transaction. */
   allowedRecipients: ReadonlySet<string>;
   maxPriorityFeeMicroLamports: bigint;
@@ -68,7 +74,8 @@ function checkSigners(instructions: readonly TransactionInstruction[], vault: Pu
  * A distribution transaction may contain only:
  *   - compute budget instructions within caps,
  *   - idempotent associated-token-account creation for an allowed recipient and the campaign mint,
- *   - TransferChecked of exactly `amountPerRecipient` from the vault's token account to that recipient.
+ *   - TransferChecked of exactly the planned amount (`amounts` for that recipient, else
+ *     `amountPerRecipient`) from the vault's token account to that recipient.
  * Each recipient may be paid at most once per transaction.
  */
 export function validateDistributionInstructions(instructions: readonly TransactionInstruction[], policy: DistributionPolicy): Violation[] {
@@ -79,6 +86,11 @@ export function validateDistributionInstructions(instructions: readonly Transact
   const recipientByAta = new Map([...policy.allowedRecipients].map((owner) => [ataFor(owner).toBase58(), owner]));
 
   if (!isTokenProgram(policy.tokenProgram)) violations.push({ index: -1, rule: "TOKEN_PROGRAM", detail: "policy token program is not an SPL token program" });
+  if (policy.amounts) {
+    for (const owner of policy.allowedRecipients) {
+      if (!((policy.amounts.get(owner) ?? 0n) > 0n)) violations.push({ index: -1, rule: "PLANNED_AMOUNT", detail: `no positive planned amount for ${owner}` });
+    }
+  }
 
   instructions.forEach((ix, index) => {
     if (ix.programId.equals(ComputeBudgetProgram.programId)) {
@@ -110,7 +122,8 @@ export function validateDistributionInstructions(instructions: readonly Transact
       if (!mint?.equals(policy.mint)) violations.push({ index, rule: "TRANSFER_MINT", detail: "wrong mint" });
       if (!authority?.equals(policy.vault)) violations.push({ index, rule: "TRANSFER_AUTHORITY", detail: "authority must be the vault" });
       if (ix.data[9] !== policy.decimals) violations.push({ index, rule: "TRANSFER_DECIMALS", detail: "wrong decimals" });
-      if (amount !== policy.amountPerRecipient) violations.push({ index, rule: "TRANSFER_AMOUNT", detail: `amount ${amount} differs from the planned amount` });
+      const planned = policy.amounts ? (owner ? policy.amounts.get(owner) : undefined) : policy.amountPerRecipient;
+      if (planned === undefined || amount !== planned) violations.push({ index, rule: "TRANSFER_AMOUNT", detail: `amount ${amount} differs from the planned amount` });
       if (!owner) violations.push({ index, rule: "TRANSFER_DESTINATION", detail: "destination is not a selected recipient's token account" });
       else if (paid.has(owner)) violations.push({ index, rule: "DUPLICATE_RECIPIENT", detail: owner });
       else paid.add(owner);

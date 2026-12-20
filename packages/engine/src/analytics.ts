@@ -35,22 +35,17 @@ export async function snapshotRecipientBalances(ctx: EngineContext, campaignId: 
   const campaign = await ctx.db.campaign.findUniqueOrThrow({ where: { id: campaignId }, include: { token: true } });
   const mint = new PublicKey(campaign.mint);
   const tokenProgram = new PublicKey(campaign.token.tokenProgram);
-  let cursor: string | undefined;
+  // One reading per wallet, however many rounds have paid it.
+  let after = "";
   let written = 0;
   for (;;) {
-    const page = await ctx.db.distributionRecipient.findMany({
-      where: { campaignId, status: "CONFIRMED" },
-      orderBy: { id: "asc" },
-      take: chunk,
-      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-      select: { id: true, wallet: true },
-    });
+    const page = await ctx.db.distributionRecipient.groupBy({ by: ["wallet"], where: { campaignId, status: "CONFIRMED", wallet: { gt: after } }, orderBy: { wallet: "asc" }, take: chunk });
     if (page.length === 0) break;
     const observedAt = ctx.now();
     const balances = await readTokenBalances(ctx.reader, mint, tokenProgram, page.map((p) => p.wallet));
     await ctx.db.tokenBalanceSnapshot.createMany({ data: page.map((p) => ({ mint: campaign.mint, wallet: p.wallet, balance: bigToDec(balances.get(p.wallet) ?? 0n), observedAt })) });
     written += page.length;
-    cursor = page[page.length - 1]!.id;
+    after = page[page.length - 1]!.wallet;
     if (page.length < chunk) break;
   }
   return written;
@@ -61,7 +56,7 @@ export async function computeCampaignAnalytics(ctx: EngineContext, campaignId: s
   const now = ctx.now();
   const campaign = await ctx.db.campaign.findUniqueOrThrow({ where: { id: campaignId } });
 
-  const [recipients, snapshots, deposits, ledger, rounds, transactions, prices] = await Promise.all([
+  const [transfers, snapshots, deposits, ledger, rounds, transactions, prices] = await Promise.all([
     ctx.db.distributionRecipient.findMany({ where: { campaignId, status: "CONFIRMED" }, select: { wallet: true, confirmedAt: true } }),
     ctx.db.tokenBalanceSnapshot.findMany({ where: { mint: campaign.mint }, select: { wallet: true, balance: true, observedAt: true }, orderBy: { observedAt: "asc" } }),
     ctx.db.feeDeposit.groupBy({ by: ["source"], where: { campaignId }, _sum: { amountLamports: true } }),
@@ -70,6 +65,15 @@ export async function computeCampaignAnalytics(ctx: EngineContext, campaignId: s
     ctx.db.blockchainTransaction.findMany({ where: { campaignId }, select: { status: true, feeLamports: true } }),
     ctx.db.priceSnapshot.findMany({ where: { asset: "SOL", quote: "USD" }, select: { observedAt: true, price: true } }),
   ]);
+
+  // A wallet can be paid in many rounds (campaigns that pay holders). Reach and retention count
+  // each wallet once, measured from its first confirmed transfer.
+  const firstTransfer = new Map<string, { wallet: string; confirmedAt: Date | null }>();
+  for (const t of transfers) {
+    const seen = firstTransfer.get(t.wallet);
+    if (!seen || (t.confirmedAt && (!seen.confirmedAt || t.confirmedAt < seen.confirmedAt))) firstTransfer.set(t.wallet, t);
+  }
+  const recipients = [...firstTransfer.values()];
 
   const byWallet = new Map<string, Array<{ observedAt: Date; balance: bigint }>>();
   for (const s of snapshots) byWallet.set(s.wallet, [...(byWallet.get(s.wallet) ?? []), { observedAt: s.observedAt, balance: decToBig(s.balance) }]);
@@ -124,7 +128,7 @@ export async function computeCampaignAnalytics(ctx: EngineContext, campaignId: s
     }
   }
 
-  const lastDistribution = recipients.reduce<Date | null>((latest, r) => (r.confirmedAt && (!latest || r.confirmedAt > latest) ? r.confirmedAt : latest), null);
+  const lastDistribution = transfers.reduce<Date | null>((latest, r) => (r.confirmedAt && (!latest || r.confirmedAt > latest) ? r.confirmedAt : latest), null);
   const tokensOut = -(decToBig(ledger.find((l) => l.type === "DISTRIBUTION_TOKEN_OUT")?._sum.amount ?? null) ?? 0n);
 
   const analytics: CampaignAnalytics = {

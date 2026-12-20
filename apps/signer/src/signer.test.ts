@@ -133,6 +133,29 @@ describe("signing service API", () => {
     expect(readdirSync(join(dir, "keys"))).toHaveLength(1);
   });
 
+  it("says what it understands, and signs a payout with one amount per recipient only when the amounts match", async () => {
+    const { app, reader } = setup();
+    expect((await app.inject({ method: "GET", url: "/health" })).json()).toMatchObject({ status: "ok", features: ["planned-amounts"] });
+
+    const created = await app.inject({ method: "POST", url: "/v1/vaults", headers: auth, payload: { label: "campaign", refundAddress: CREATOR } });
+    const { keyId, address } = created.json() as { keyId: string; address: string };
+    const vault = new PublicKey(address);
+    reader.svm.airdrop(vault, 5_000_000_000n);
+    const { mint } = await createTestMint(reader, { supplyTo: vault, supply: 1_000_000n });
+    const recipients = [Keypair.generate().publicKey.toBase58(), Keypair.generate().publicKey.toBase58()];
+    const params = { vault, mint, tokenProgram: TOKEN_PROGRAM_ID, decimals: 6, amountPerRecipient: 0n, amounts: new Map([[recipients[0]!, 700n], [recipients[1]!, 300n]]), computeUnitPriceMicroLamports: 1_000n, maxPriorityFeeMicroLamports: 200_000n, maxComputeUnits: 1_400_000 };
+    const { blockhash } = await reader.getLatestBlockhash();
+    const transaction = Buffer.from(buildDistributionTransaction(params, recipients, blockhash, 200_000).serialize()).toString("base64");
+    const intent = (amounts: unknown) => ({ kind: "DISTRIBUTION", campaignId: "c", roundId: "r", mint: mint.toBase58(), tokenProgram: TOKEN_PROGRAM_ID.toBase58(), decimals: 6, amountPerRecipient: "0", recipients, amounts });
+    const sign = (amounts: unknown) => app.inject({ method: "POST", url: "/v1/sign", headers: auth, payload: { keyId, transaction, intent: intent(amounts) } });
+
+    expect((await sign(["300", "700"])).statusCode).toBe(422); // swapped
+    expect((await sign(["700"])).statusCode).toBe(422); // one amount missing
+    expect((await sign(["700", "-300"])).statusCode).toBe(400); // not a number the service accepts
+    expect((await sign(undefined)).statusCode).toBe(422); // no plan: falls back to the uniform amount, which does not match
+    expect((await sign(["700", "300"])).statusCode).toBe(200);
+  });
+
   it("hands the token to the first caller exactly once, only while a fresh pairing file exists", async () => {
     const pair = (app: ReturnType<typeof buildSignerApp>) => app.inject({ method: "POST", url: "/v1/pair" });
     const build = (dir: string, extra: { pairingFile?: string; pairingTtlMs?: number }) =>
@@ -195,7 +218,7 @@ describe("signing service API", () => {
   it("halts on request and stays halted", async () => {
     const { app } = setup();
     expect((await app.inject({ method: "POST", url: "/v1/halt", headers: auth })).json()).toEqual({ status: "halted" });
-    expect((await app.inject({ method: "GET", url: "/health" })).json()).toEqual({ status: "halted" });
+    expect((await app.inject({ method: "GET", url: "/health" })).json()).toMatchObject({ status: "halted" });
     expect((await app.inject({ method: "POST", url: "/v1/vaults", headers: auth, payload: { label: "x", refundAddress: CREATOR } })).statusCode).toBe(503);
   });
 

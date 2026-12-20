@@ -165,6 +165,28 @@ describe("signing restrictions: distribution transactions", () => {
     expect(rules([ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 5_000_000 })])).toContain("PRIORITY_FEE_CAP");
   });
 
+  describe("when recipients are paid different amounts (holders)", () => {
+    const bob = Keypair.generate().publicKey;
+    const planned: DistributionPolicy = { ...policy, amountPerRecipient: 0n, allowedRecipients: new Set([alice.toBase58(), bob.toBase58()]), amounts: new Map([[alice.toBase58(), 700n], [bob.toBase58(), 300n]]) };
+    const pay = (owner: PublicKey, amount: bigint) => createTransferCheckedInstruction(vaultAta, mint, ata(owner), vault, amount, 6);
+    const check = (ixs: TransactionInstruction[], p: DistributionPolicy = planned) => validateDistributionInstructions(ixs, p).map((v) => v.rule);
+
+    it("accepts each recipient's own planned amount", () => {
+      expect(check([pay(alice, 700n), pay(bob, 300n)])).toEqual([]);
+    });
+
+    it("rejects amounts swapped between recipients, or any amount off the plan by one unit", () => {
+      expect(check([pay(alice, 300n), pay(bob, 700n)])).toEqual(["TRANSFER_AMOUNT", "TRANSFER_AMOUNT"]);
+      expect(check([pay(alice, 701n)])).toContain("TRANSFER_AMOUNT");
+      expect(check([pay(mallory, 700n)])).toContain("TRANSFER_DESTINATION");
+    });
+
+    it("rejects a plan with a missing or zero amount for an allowed recipient", () => {
+      expect(check([pay(alice, 700n)], { ...planned, amounts: new Map([[alice.toBase58(), 700n]]) })).toContain("PLANNED_AMOUNT");
+      expect(check([pay(alice, 700n)], { ...planned, amounts: new Map([[alice.toBase58(), 700n], [bob.toBase58(), 0n]]) })).toContain("PLANNED_AMOUNT");
+    });
+  });
+
   it("rejects SOL transfers, approvals and unknown programs", () => {
     expect(rules([SystemProgram.transfer({ fromPubkey: vault, toPubkey: mallory, lamports: 1 })])).toContain("PROGRAM_NOT_ALLOWED");
     expect(rules([createApproveInstruction(vaultAta, mallory, vault, 1_000n)])).toContain("TOKEN_INSTRUCTION");

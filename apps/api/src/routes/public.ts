@@ -86,6 +86,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
       heartbeats,
       inactiveIntegrations: deps.inactive,
       demoMode: deps.env.DEMO_MODE,
+      recipientMode: deps.env.RECIPIENT_MODE,
       responseMs: Date.now() - started,
       at: deps.ctx.now().toISOString(),
     });
@@ -294,9 +295,9 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
           FROM "TokenBalanceSnapshot" s ORDER BY s."mint", s."wallet", s."observedAt" DESC
         )
         SELECT c."id", c."mint", c."state"::text AS state, t."name", t."symbol", t."logoUri",
-               COUNT(r."id")::int AS reached,
-               COUNT(l."wallet") FILTER (WHERE l."observedAt" > r."confirmedAt")::int AS observed,
-               COUNT(l."wallet") FILTER (WHERE l."observedAt" > r."confirmedAt" AND l."balance" > 0)::int AS retained
+               COUNT(DISTINCT r."wallet")::int AS reached,
+               COUNT(DISTINCT l."wallet") FILTER (WHERE l."observedAt" > r."confirmedAt")::int AS observed,
+               COUNT(DISTINCT l."wallet") FILTER (WHERE l."observedAt" > r."confirmedAt" AND l."balance" > 0)::int AS retained
         FROM "Campaign" c
         JOIN "Token" t ON t."mint" = c."mint"
         LEFT JOIN "DistributionRecipient" r ON r."campaignId" = c."id" AND r."status" = 'CONFIRMED' ${sinceFilter}
@@ -386,10 +387,14 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
       db.ledgerEntry.findMany({ where: { type: "WITHDRAWAL", asset: "SOL", createdAt: { lt: before } }, orderBy: { createdAt: "desc" }, take, include: { campaign: { include: { token: true } } } }),
     ]);
     const token = (c: { mint: string; token: { symbol: string | null; name: string | null; logoUri: string | null } }) => ({ mint: c.mint, symbol: c.token.symbol, name: c.token.name, logoUri: c.token.logoUri });
+    // Rounds that pay holders have no single per-recipient amount; show what each transaction carried in total.
+    const variable = batches.filter((b) => b.round && b.round.amountPerRecipient === null).map((b) => b.signature);
+    const totals = variable.length ? await db.distributionRecipient.groupBy({ by: ["signature"], where: { signature: { in: variable }, status: "CONFIRMED" }, _sum: { amount: true } }) : [];
+    const totalOf = new Map(totals.map((t) => [t.signature, t._sum.amount]));
     const items = [
       ...deposits.map((d) => ({ type: "deposit.confirmed", at: d.processedAt, ...token(d.campaign), amount: d.amountLamports.toString(), amountKind: "LAMPORTS", signature: d.signature, status: d.commitment, detail: d.source })),
       ...swaps.map((s) => ({ type: "swap.confirmed", at: s.confirmedAt ?? s.createdAt, ...token(s.campaign!), amount: s.round?.solSpentLamports.toString() ?? null, amountKind: "LAMPORTS", signature: s.signature, status: "CONFIRMED", detail: s.round?.swap?.adapter ?? null })),
-      ...batches.map((b) => ({ type: "distribution.confirmed", at: b.confirmedAt ?? b.createdAt, ...token(b.campaign!), amount: b.round?.amountPerRecipient?.toFixed(0) ?? null, amountKind: "TOKEN_BASE_UNITS_PER_RECIPIENT", signature: b.signature, status: "CONFIRMED", detail: b.round ? `round ${b.round.number}` : null })),
+      ...batches.map((b) => ({ type: "distribution.confirmed", at: b.confirmedAt ?? b.createdAt, ...token(b.campaign!), amount: b.round?.amountPerRecipient?.toFixed(0) ?? totalOf.get(b.signature)?.toFixed(0) ?? null, amountKind: b.round?.amountPerRecipient ? "TOKEN_BASE_UNITS_PER_RECIPIENT" : "TOKEN_BASE_UNITS", signature: b.signature, status: "CONFIRMED", detail: b.round ? `round ${b.round.number}` : null })),
       ...registrations.map((c) => ({ type: "campaign.registered", at: c.createdAt, ...token(c), amount: null, amountKind: null, signature: null, status: "RECORDED", detail: null })),
       ...refunds.map((r) => ({ type: "refund.confirmed", at: r.createdAt, ...token(r.campaign), amount: r.amount.abs().toFixed(0), amountKind: "LAMPORTS", signature: r.signature, status: "CONFIRMED", detail: "returned to creator" })),
     ]

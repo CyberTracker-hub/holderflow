@@ -96,7 +96,9 @@ async function prune(): Promise<void> {
   await db.notification.deleteMany({ where: { createdAt: { lt: days(90) } } });
   // Keep one analytics snapshot history of 90 days; consent records are kept for 1 year after revocation.
   await db.analyticsSnapshot.deleteMany({ where: { computedAt: { lt: days(90) } } });
-  await db.walletConsent.deleteMany({ where: { status: "REVOKED", revokedAt: { lt: days(365) } } });
+  // Consents replaced by a renewal are dropped after a year. A signed opt-out is kept: it has to
+  // stay on record for as long as it is to be honoured.
+  await db.walletConsent.deleteMany({ where: { status: "REVOKED", revokeSignature: null, revokedAt: { lt: days(365) } } });
 }
 
 const heartbeat = () => redis.set("hf:heartbeat:indexer", new Date().toISOString(), "EX", 90).catch(() => undefined);

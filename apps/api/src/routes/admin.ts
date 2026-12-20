@@ -49,6 +49,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: ApiDeps): void {
       health: { database: true, redis, rpc, heartbeats },
       queues,
       inactiveIntegrations: deps.inactive,
+      recipientMode: deps.env.RECIPIENT_MODE,
     };
   });
 

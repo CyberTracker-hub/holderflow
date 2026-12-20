@@ -88,6 +88,23 @@ describe("critical invariant: one distribution per campaign and wallet", () => {
     ]);
     expect(a.count + b.count).toBe(3);
   });
+
+  it("lets a holder row repeat in a later round, never within one round, and leaves the enrolled guarantee intact", async () => {
+    const campaign = await seedCampaign("MintUnique3");
+    const r1 = await t.db.distributionRound.create({ data: { campaignId: campaign.id, number: 1, trigger: "TEST", availableLamports: 1n, budgetLamports: 1n } });
+    const r2 = await t.db.distributionRound.create({ data: { campaignId: campaign.id, number: 2, trigger: "TEST", availableLamports: 1n, budgetLamports: 1n } });
+    const insert = (id: string, roundId: string, wallet: string, repeatable: boolean) =>
+      t.db.$executeRaw`INSERT INTO "DistributionRecipient" ("id", "campaignId", "roundId", "wallet", "amount", "repeatable", "updatedAt") VALUES (${id}, ${campaign.id}, ${roundId}, ${wallet}, 1, ${repeatable}, NOW()) ON CONFLICT DO NOTHING`;
+
+    expect(await insert("h1", r1.id, "Holder", true)).toBe(1);
+    expect(await insert("h2", r2.id, "Holder", true)).toBe(1); // next round: allowed
+    expect(await insert("h3", r2.id, "Holder", true)).toBe(0); // same round again: refused
+    // An enrolled recipient is still limited to one distribution per campaign.
+    expect(await insert("e1", r1.id, "Enrolled", false)).toBe(1);
+    expect(await insert("e2", r2.id, "Enrolled", false)).toBe(0);
+    await expect(t.db.distributionRecipient.create({ data: { campaignId: campaign.id, roundId: r2.id, wallet: "Enrolled", amount: bigToDec(1n) } })).rejects.toThrow();
+    expect(await t.db.distributionRecipient.count({ where: { campaignId: campaign.id } })).toBe(3);
+  });
 });
 
 describe("ledger", () => {

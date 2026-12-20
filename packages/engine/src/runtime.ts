@@ -58,6 +58,7 @@ export function createRuntime(env: Env, logger: Logger): Runtime {
       maxPriorityFeeMicroLamports: BigInt(env.MAX_PRIORITY_FEE_MICROLAMPORTS),
       priorityFeeMicroLamports: BigInt(Math.min(10_000, env.MAX_PRIORITY_FEE_MICROLAMPORTS)),
     },
+    recipientMode: env.RECIPIENT_MODE === "holders" ? "HOLDERS" : "ENROLLED",
     network: env.NEXT_PUBLIC_SOLANA_NETWORK,
     executionBlocks: async () => executionBlocks(env, await getSwitches(db)),
     readPumpState: (mint) => readPumpState(reader, mint),

@@ -9,7 +9,7 @@ import { ComputeBudgetProgram, PublicKey, VersionedTransaction, type AddressLook
 import bs58 from "bs58";
 import { FailedTransactionMetadata, LiteSVM } from "litesvm";
 import { SIGNATURE_FEE_LAMPORTS } from "../constants";
-import type { AccountData, ChainReader, SignatureInfo, SignatureStatus, SimulationResult, TokenBalanceFact, TxFacts } from "../reader";
+import type { AccountData, ChainReader, SignatureInfo, SignatureStatus, SimulationResult, TokenBalanceFact, TokenHolding, TxFacts } from "../reader";
 
 const BLOCKHASH_LIFETIME = 150;
 
@@ -89,6 +89,25 @@ export class LiteSvmChainReader implements ChainReader {
       const tx = this.facts.get(entry.signature)!;
       out.push({ signature: entry.signature, slot: tx.slot, err: tx.err, blockTime: tx.blockTime });
       if (out.length >= options.limit) break;
+    }
+    return out;
+  }
+
+  /** Token accounts a test created outside a transaction sent through this reader. */
+  readonly knownTokenAccounts = new Set<string>();
+
+  /**
+   * The VM cannot list a program's accounts, so this looks at every account that appeared in a
+   * transaction sent through this reader (plus `knownTokenAccounts`) and reads each one live.
+   */
+  async getTokenHoldings(mint: PublicKey, tokenProgram: PublicKey): Promise<TokenHolding[]> {
+    const seen = new Set<string>([...this.knownTokenAccounts, ...this.history.flatMap((entry) => entry.accounts)]);
+    const out: TokenHolding[] = [];
+    for (const address of seen) {
+      const account = this.toData(new PublicKey(address));
+      if (!account || !account.owner.equals(tokenProgram) || account.data.length < 165) continue;
+      if (!new PublicKey(account.data.subarray(0, 32)).equals(mint)) continue;
+      out.push({ account: address, owner: new PublicKey(account.data.subarray(32, 64)).toBase58(), amount: account.data.readBigUInt64LE(64) });
     }
     return out;
   }

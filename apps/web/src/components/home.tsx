@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
-import { api } from "@/lib/api";
+import { PAYS_HOLDERS, api } from "@/lib/api";
 import { fmtCount, fmtSol, fmtUsdMicros, timeAgo } from "@/lib/format";
 import type { ActivityItem, CampaignSummary, Page, Stats } from "@/lib/types";
 import { ActivityList, CampaignCard } from "./campaigns";
@@ -45,7 +45,9 @@ const STEPS: Array<[string, string]> = [
   ["Register", "Paste your token's mint address. HOLDERFLOW checks the token on-chain and verifies, from Pump's own records, that your wallet is its creator."],
   ["Fund", "You get a dedicated campaign vault. Add it as a shareholder of your creator fees on Pump.fun, or send SOL to it directly."],
   ["Purchase", "When enough SOL has accumulated, the vault buys your token on the open market, within the slippage and price-impact limits you set."],
-  ["Distribute", "The tokens go to wallets that opted in, do not hold your token yet and have never received it from your campaign."],
+  PAYS_HOLDERS
+    ? ["Distribute", "The tokens go to the wallets that hold your token, in proportion to how much each one holds. Your own wallet is left out, and any holder can opt out."]
+    : ["Distribute", "The tokens go to wallets that opted in, do not hold your token yet and have never received it from your campaign."],
   ["Verify", "Every deposit, purchase and transfer is a Solana transaction you can open in an explorer. The dashboard is built from those records."],
 ];
 
@@ -109,7 +111,7 @@ export function WalletLookup() {
   };
   return (
     <form onSubmit={submit} className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
-      <Field label="Solana wallet address" htmlFor="lookup" error={error} hint="Shows public blockchain data and enrollment status only.">
+      <Field label="Solana wallet address" htmlFor="lookup" error={error} hint={PAYS_HOLDERS ? "Shows public blockchain data and whether the wallet opted out." : "Shows public blockchain data and enrollment status only."}>
         <Input id="lookup" value={value} onChange={(e) => (setValue(e.target.value), setError(null))} placeholder="Paste a wallet address" className="tabular" autoComplete="off" spellCheck={false} />
       </Field>
       <Button type="submit" variant="secondary" className="sm:mb-[22px]">

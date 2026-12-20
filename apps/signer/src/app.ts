@@ -1,4 +1,4 @@
-import { SigningCore, SigningRejectedError, type ChainReader, type KeyStore, type SigningAuditEntry, type SigningLimits, type SpendLog } from "@holderflow/blockchain";
+import { SIGNER_FEATURES, SigningCore, SigningRejectedError, type ChainReader, type KeyStore, type SigningAuditEntry, type SigningLimits, type SpendLog } from "@holderflow/blockchain";
 import { constantTimeEqual } from "@holderflow/security";
 import Fastify, { type FastifyInstance } from "fastify";
 import { appendFileSync, existsSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -45,6 +45,7 @@ const IntentSchema = z.discriminatedUnion("kind", [
     decimals: z.number().int().min(0).max(18),
     amountPerRecipient: z.string().regex(/^\d+$/),
     recipients: z.array(z.string().min(32).max(44)).min(1).max(64),
+    amounts: z.array(z.string().regex(/^\d+$/)).min(1).max(64).optional(),
   }),
   z.object({
     kind: z.literal("REFUND"),
@@ -104,7 +105,9 @@ export function buildSignerApp(deps: SignerAppDeps): FastifyInstance {
     }
   });
 
-  app.get("/health", { logLevel: "warn" }, async () => ({ status: halted() ? "halted" : "ok" }));
+  // `features` tells the application which request shapes this build understands, so it never
+  // buys tokens for a payout this signer would refuse.
+  app.get("/health", { logLevel: "warn" }, async () => ({ status: halted() ? "halted" : "ok", features: SIGNER_FEATURES }));
 
   /**
    * Hands the access token to the first caller, once. The service listens only on a private

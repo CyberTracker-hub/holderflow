@@ -2,6 +2,7 @@ import { brand } from "@holderflow/config/branding";
 import { buttonStyles } from "@holderflow/ui/variants";
 import Link from "next/link";
 import { FlowIllustration } from "@/components/flow-illustration";
+import { PAYS_HOLDERS } from "@/lib/api";
 import { FeaturedCampaigns, GlobalStats, HowItWorks, LiveActivity, SectionHeading, WalletLookup } from "@/components/home";
 
 export default function HomePage() {
@@ -55,11 +56,23 @@ export default function HomePage() {
             <SectionHeading title="Look up a wallet" description="See which campaigns a wallet is eligible for, what it has received and why it may be excluded." />
             <WalletLookup />
             <div className="mt-8 rounded-lg border border-line bg-ink-2 p-5 text-sm">
-              <p className="font-medium">Want to receive distributions?</p>
-              <p className="mt-1 text-muted">Tokens are only ever sent to wallets that opted in. Enrolling takes one signature and no funds; you can opt out the same way.</p>
-              <Link href="/enroll" className={buttonStyles({ variant: "secondary", size: "sm", className: "mt-4" })}>
-                Enroll a wallet
-              </Link>
+              {PAYS_HOLDERS ? (
+                <>
+                  <p className="font-medium">Who receives distributions?</p>
+                  <p className="mt-1 text-muted">Every wallet that holds a campaign's token is paid automatically, in proportion to what it holds. There is nothing to sign up for. If you would rather receive nothing, opt out with one signature.</p>
+                  <Link href="/enroll#opt-out" className={buttonStyles({ variant: "secondary", size: "sm", className: "mt-4" })}>
+                    Opt out
+                  </Link>
+                </>
+              ) : (
+                <>
+                  <p className="font-medium">Want to receive distributions?</p>
+                  <p className="mt-1 text-muted">Tokens are only ever sent to wallets that opted in. Enrolling takes one signature and no funds; you can opt out the same way.</p>
+                  <Link href="/enroll" className={buttonStyles({ variant: "secondary", size: "sm", className: "mt-4" })}>
+                    Enroll a wallet
+                  </Link>
+                </>
+              )}
             </div>
           </section>
         </div>

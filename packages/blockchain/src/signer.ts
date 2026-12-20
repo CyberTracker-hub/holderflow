@@ -32,6 +32,8 @@ export type SigningIntent =
       decimals: number;
       amountPerRecipient: string;
       recipients: string[];
+      /** Planned amount for each entry of `recipients`, when recipients are paid different amounts. */
+      amounts?: string[];
     }
   | {
       /**
@@ -52,6 +54,10 @@ export interface SignRequest {
   intent: SigningIntent;
 }
 
+/** Optional abilities a signer can have. `planned-amounts`: a payout may name an amount per recipient. */
+export const SIGNER_FEATURES = ["planned-amounts"] as const;
+export type SignerFeature = (typeof SIGNER_FEATURES)[number];
+
 /** What the worker sees of the signing service: it can ask, it can never hold a key. */
 export interface VaultSigner {
   /**
@@ -61,6 +67,8 @@ export interface VaultSigner {
   createVault(label: string, refundAddress: string): Promise<{ keyId: string; address: string }>;
   /** Returns the base58 ed25519 signature of the vault over the transaction message. */
   sign(request: SignRequest): Promise<string>;
+  /** Whether this signer understands `feature`. A signer without this method predates all of them. */
+  supports?(feature: SignerFeature): Promise<boolean>;
 }
 
 export interface VaultKey {
@@ -122,6 +130,13 @@ export interface SigningCoreDeps {
   now?: () => number;
 }
 
+/** Maps recipients to their planned amounts; undefined when the intent pays everyone the same. */
+function plannedAmounts(recipients: readonly string[], amounts: readonly string[] | undefined): Map<string, bigint> | undefined {
+  if (!amounts) return undefined;
+  if (amounts.length !== recipients.length) throw new SigningRejectedError("the intent lists a different number of amounts than recipients");
+  return new Map(recipients.map((wallet, index) => [wallet, BigInt(amounts[index]!)]));
+}
+
 const tokenAmount = (data: Buffer | undefined): bigint => (data && data.length >= 72 ? data.readBigUInt64LE(64) : 0n);
 
 /**
@@ -136,6 +151,10 @@ export class SigningCore implements VaultSigner {
   createVault(label: string, refundAddress: string): Promise<{ keyId: string; address: string }> {
     // Throws on anything that is not a valid public key.
     return this.deps.keys.create(label, new PublicKey(refundAddress).toBase58());
+  }
+
+  async supports(feature: SignerFeature): Promise<boolean> {
+    return SIGNER_FEATURES.includes(feature);
   }
 
   async sign(request: SignRequest): Promise<string> {
@@ -216,6 +235,7 @@ export class SigningCore implements VaultSigner {
           tokenProgram,
           decimals: intent.decimals,
           amountPerRecipient: BigInt(intent.amountPerRecipient),
+          amounts: plannedAmounts(intent.recipients, intent.amounts),
           allowedRecipients: new Set(intent.recipients),
           maxPriorityFeeMicroLamports: limits.maxPriorityFeeMicroLamports,
           maxComputeUnits: limits.maxComputeUnits,
@@ -246,8 +266,9 @@ export class SigningCore implements VaultSigner {
       if (lamportsOut > BigInt(intent.maxLamportsOut) + SIGNATURE_FEE_LAMPORTS) throw new SigningRejectedError("spends more SOL than the round budget");
       if (tokensAfter - tokensBefore < BigInt(intent.minTokensIn)) throw new SigningRejectedError("receives fewer tokens than the enforced minimum");
     } else {
-      const paid = instructions.filter((ix) => ix.programId.equals(tokenProgram)).length;
-      if (tokensBefore - tokensAfter !== BigInt(intent.amountPerRecipient) * BigInt(paid)) {
+      // Every transfer was already checked against its planned amount, so their sum is the plan.
+      const planned = instructions.filter((ix) => ix.programId.equals(tokenProgram)).reduce((sum, ix) => sum + Buffer.from(ix.data).readBigUInt64LE(1), 0n);
+      if (tokensBefore - tokensAfter !== planned) {
         throw new SigningRejectedError("token outflow does not equal the planned distribution");
       }
     }
@@ -290,6 +311,21 @@ export class RemoteSigner implements VaultSigner {
 
   async sign(request: SignRequest): Promise<string> {
     return (await this.post<{ signature: string }>("/v1/sign", request)).signature;
+  }
+
+  private features: readonly string[] | null = null;
+
+  /** Asks the signing service what it understands. A positive answer is remembered; anything else is asked again. */
+  async supports(feature: SignerFeature): Promise<boolean> {
+    if (this.features?.includes(feature)) return true;
+    try {
+      const response = await this.fetchImpl(new URL("/health", this.baseUrl), { signal: AbortSignal.timeout(10_000) });
+      const payload = (await response.json().catch(() => ({}))) as { features?: unknown };
+      this.features = Array.isArray(payload.features) ? payload.features.filter((f): f is string => typeof f === "string") : [];
+    } catch {
+      return false;
+    }
+    return this.features.includes(feature);
   }
 }
 

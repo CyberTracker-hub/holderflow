@@ -1,4 +1,6 @@
+import { createHash, randomUUID } from "node:crypto";
 import {
+  amountFor,
   estimateFeeLamports,
   packBatches,
   readTokenBalances,
@@ -12,10 +14,12 @@ import {
   type SwapRequest,
 } from "@holderflow/blockchain";
 import {
+  allocateProRata,
   allocateTokens,
   capRoundBudget,
   computeSpendable,
   minBig,
+  planHolderRound,
   planRound,
   selectRecipients,
   type CampaignState,
@@ -32,12 +36,12 @@ import {
   transitionCampaign,
   writeAudit,
   type DbTx,
-  type Prisma,
+  Prisma,
 } from "@holderflow/database";
 import { TOKEN_2022_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { PublicKey } from "@solana/web3.js";
 import type { EngineContext } from "./context";
-import { buildEligibleSet, type EligibleSet } from "./eligibility";
+import { buildEligibleSet, buildHolderSet, optedOutWallets, type EligibleSet, type HolderSet } from "./eligibility";
 
 export type RoundResult =
   | { outcome: "SKIPPED"; reason: string }
@@ -54,6 +58,8 @@ export interface RoundOptions {
 const LOCK_TTL_MS = 10 * 60_000;
 const MAX_STEPS = 60;
 const MAX_EXPIRED_BATCHES = 3;
+/** Recorded as the round's selection algorithm when holders are paid in proportion to their balance. */
+export const HOLDER_ALGORITHM = "hf-holders-v1";
 const DISTRIBUTION_CU_ESTIMATE = 300_000;
 const SWAP_CU_ESTIMATE = 400_000;
 /** Conservative number of recipients per transaction used to amortise network fees when planning. */
@@ -268,27 +274,59 @@ class RoundRunner {
     const adapter = ctx.adapters.find((a) => a.supports(pump));
     if (!adapter) return this.defer(c, "NO_SUPPORTED_ROUTE", false);
 
-    const eligible = await buildEligibleSet(ctx, {
-      id: c.id,
-      mint: c.mint,
-      tokenProgramId: c.token.tokenProgram,
-      rules: { minTransactionCount: settings.minTransactionCount, minWalletAgeDays: settings.minWalletAgeDays, activeWithinDays: settings.activeWithinDays },
-    });
-
     const accountSize = tokenProgram.equals(TOKEN_2022_PROGRAM_ID) ? 170 : 165;
     const [rent, vaultAtaAccount] = await Promise.all([ctx.reader.getMinimumBalanceForRentExemption(accountSize), ctx.reader.getAccount(vaultAta)]);
     const feePerBatch = estimateFeeLamports(DISTRIBUTION_CU_ESTIMATE, ctx.limits.priorityFeeMicroLamports);
-    const plan = planRound({
-      budgetLamports: budget.budgetLamports,
-      minRoundLamports: settings.minRoundLamports,
-      eligibleCount: eligible.eligible.length,
-      maxRecipients: settings.maxRecipientsPerRound,
-      minValuePerRecipientLamports: settings.minValuePerRecipientLamports,
-      perRecipientCostLamports: rent + (feePerBatch + FEE_AMORTISATION - 1n) / FEE_AMORTISATION,
-      swapFeeReserveLamports: estimateFeeLamports(SWAP_CU_ESTIMATE, ctx.limits.maxPriorityFeeMicroLamports) + (vaultAtaAccount ? 0n : rent),
-      maxCostToValueBps: BigInt(settings.maxCostToValueBps),
-    });
-    if (plan.kind === "DEFER") return this.defer(c, plan.reason, plan.reason === "BELOW_MINIMUM_BALANCE");
+    const feePerRecipient = (feePerBatch + FEE_AMORTISATION - 1n) / FEE_AMORTISATION;
+    const swapFeeReserveLamports = estimateFeeLamports(SWAP_CU_ESTIMATE, ctx.limits.maxPriorityFeeMicroLamports) + (vaultAtaAccount ? 0n : rent);
+
+    let eligible: EligibleSet | HolderSet;
+    let plan: Extract<RoundPlan, { kind: "EXECUTE" }>;
+    if (ctx.recipientMode === "HOLDERS") {
+      // An older signing service would refuse the payout after the tokens were bought. Check first.
+      if (!(await ctx.signer.supports?.("planned-amounts"))) return this.defer(c, "SIGNER_NEEDS_UPDATE", false);
+      // Everyone holding the token right now, largest first. No sign-up is involved.
+      const holders = await buildHolderSet(ctx, { mint: c.mint, tokenProgramId: c.token.tokenProgram, creatorWallet: c.creatorWallet, keep: settings.maxRecipientsPerRound });
+      const holderPlan = planHolderRound({
+        budgetLamports: budget.budgetLamports,
+        minRoundLamports: settings.minRoundLamports,
+        holders: holders.holders.map((h) => ({ wallet: h.wallet, balance: BigInt(h.balance), deliveryCostLamports: feePerRecipient + (h.hasTokenAccount ? 0n : rent) })),
+        maxRecipients: settings.maxRecipientsPerRound,
+        swapFeeReserveLamports,
+        maxCostToValueBps: BigInt(settings.maxCostToValueBps),
+      });
+      if (holderPlan.kind === "DEFER") return this.defer(c, holderPlan.reason, holderPlan.reason === "BELOW_MINIMUM_BALANCE");
+      const paid = new Set(holderPlan.holders.map((h) => h.wallet));
+      eligible = { ...holders, eligible: holders.eligible.filter((w) => paid.has(w)), holders: holders.holders.filter((h) => paid.has(h.wallet)) };
+      plan = {
+        kind: "EXECUTE",
+        recipients: holderPlan.holders.length,
+        purchaseLamports: holderPlan.purchaseLamports,
+        distributionReserveLamports: holderPlan.distributionReserveLamports,
+        swapFeeReserveLamports,
+        valuePerRecipientLamports: holderPlan.purchaseLamports / BigInt(holderPlan.holders.length),
+        limitedBy: holderPlan.limitedBy,
+      };
+    } else {
+      eligible = await buildEligibleSet(ctx, {
+        id: c.id,
+        mint: c.mint,
+        tokenProgramId: c.token.tokenProgram,
+        rules: { minTransactionCount: settings.minTransactionCount, minWalletAgeDays: settings.minWalletAgeDays, activeWithinDays: settings.activeWithinDays },
+      });
+      const enrolledPlan = planRound({
+        budgetLamports: budget.budgetLamports,
+        minRoundLamports: settings.minRoundLamports,
+        eligibleCount: eligible.eligible.length,
+        maxRecipients: settings.maxRecipientsPerRound,
+        minValuePerRecipientLamports: settings.minValuePerRecipientLamports,
+        perRecipientCostLamports: rent + feePerRecipient,
+        swapFeeReserveLamports,
+        maxCostToValueBps: BigInt(settings.maxCostToValueBps),
+      });
+      if (enrolledPlan.kind === "DEFER") return this.defer(c, enrolledPlan.reason, enrolledPlan.reason === "BELOW_MINIMUM_BALANCE");
+      plan = enrolledPlan;
+    }
 
     const round = await ctx.db.$transaction(async (db) => {
       if (c.state === "AWAITING_FUNDS") await transitionCampaign(db, { campaignId: c.id, from: "AWAITING_FUNDS", to: "READY", trigger: "funds available", jobId: this.options.jobId });
@@ -484,9 +522,10 @@ class RoundRunner {
       return null;
     }
 
-    const snapshot = round.eligibleSnapshot as unknown as EligibleSet | null;
+    const snapshot = round.eligibleSnapshot as unknown as EligibleSet | HolderSet | null;
     const { vault, mint, tokenProgram } = this.keys(c);
     const available = (await readTokenBalances(ctx.reader, mint, tokenProgram, [vault.toBase58()])).get(vault.toBase58()) ?? 0n;
+    if (snapshot && "mode" in snapshot && snapshot.mode === "HOLDERS") return this.selectHolders(c, round, snapshot, available);
 
     // Consent is re-checked at selection time: anyone who opted out since the snapshot is dropped.
     const stillConsenting = snapshot?.eligible.length
@@ -506,9 +545,12 @@ class RoundRunner {
     const allocation = allocateTokens(available, selection.selected.length);
 
     await this.transition("SELECTING_RECIPIENTS", "DISTRIBUTING", "recipients selected", async (db) => {
-      // The (campaignId, wallet) unique constraint is the final guard against double allocation.
+      // An enrolled wallet receives at most once per campaign. The eligible set already left out
+      // earlier recipients and this is a second look inside the transaction; the database's
+      // unique index on (campaignId, wallet) is the final guard against double allocation.
+      const earlier = new Set((await db.distributionRecipient.findMany({ where: { campaignId: c.id, wallet: { in: selection.selected } }, select: { wallet: true } })).map((r) => r.wallet));
       const inserted = await db.distributionRecipient.createMany({
-        data: selection.selected.map((wallet) => ({ campaignId: c.id, roundId: round.id, wallet, amount: bigToDec(allocation.amountPerRecipient) })),
+        data: selection.selected.filter((wallet) => !earlier.has(wallet)).map((wallet) => ({ campaignId: c.id, roundId: round.id, wallet, amount: bigToDec(allocation.amountPerRecipient) })),
         skipDuplicates: true,
       });
       await db.distributionRound.update({
@@ -527,17 +569,74 @@ class RoundRunner {
     return null;
   }
 
+  /**
+   * Holder rounds: every holder in the snapshot is paid in proportion to the balance recorded
+   * in that snapshot (taken before the purchase, so the purchase itself cannot shift shares).
+   * There is no random draw. Wallets that opted out since the snapshot are dropped.
+   */
+  private async selectHolders(c: LoadedCampaign, round: LoadedRound, snapshot: HolderSet, available: bigint): Promise<RoundResult | null> {
+    const { ctx } = this;
+    const optedOut = await optedOutWallets(ctx, snapshot.holders.map((h) => h.wallet));
+    const pool = snapshot.holders.filter((h) => !optedOut.has(h.wallet) && BigInt(h.balance) > 0n);
+
+    const shares = pool.length > 0 && available > 0n ? allocateProRata(available, pool.map((h) => BigInt(h.balance))) : null;
+    const paid = shares ? pool.map((h, index) => ({ wallet: h.wallet, amount: shares.amounts[index]! })).filter((r) => r.amount > 0n) : [];
+
+    if (paid.length === 0 || !round.swap?.signature) {
+      await this.transition("SELECTING_RECIPIENTS", "RECONCILING", "nothing to distribute", async (db) => {
+        await db.distributionRound.update({ where: { id: round.id }, data: { plannedRecipients: 0, deferReason: "No holder to pay at selection time; purchased tokens carry over." } });
+      }, round.id);
+      return null;
+    }
+
+    const eligibleSetHash = createHash("sha256").update(pool.map((h) => `${h.wallet}:${h.balance}`).join("\n")).digest("hex");
+    await this.transition("SELECTING_RECIPIENTS", "DISTRIBUTING", "holders allocated", async (db) => {
+      // Written as "repeatable": the same wallet may be paid again next round, but the unique
+      // index on (roundId, wallet) still makes a second row in this round impossible.
+      let inserted = 0;
+      for (let i = 0; i < paid.length; i += 1_000) {
+        const values = paid.slice(i, i + 1_000).map((r) => Prisma.sql`(${`hr_${randomUUID()}`}, ${c.id}, ${round.id}, ${r.wallet}, ${r.amount.toString()}::numeric, true, NOW())`);
+        inserted += await db.$executeRaw(Prisma.sql`INSERT INTO "DistributionRecipient" ("id", "campaignId", "roundId", "wallet", "amount", "repeatable", "updatedAt") VALUES ${Prisma.join(values)} ON CONFLICT DO NOTHING`);
+      }
+      await db.distributionRound.update({
+        where: { id: round.id },
+        data: {
+          status: "DISTRIBUTING",
+          plannedRecipients: inserted,
+          // Holders are paid different amounts; each recipient row carries its own.
+          amountPerRecipient: null,
+          selectionAlgorithm: HOLDER_ALGORITHM,
+          selectionSeed: null,
+          eligibleSetHash,
+          eligibleSnapshot: { ...(snapshot as object), eligibleAtSelection: pool.map((h) => h.wallet) } as Prisma.InputJsonValue,
+        },
+      });
+    }, round.id);
+    return null;
+  }
+
   // ───────────────────────────── stage 4: distribute ─────────────────────────────
 
   private async distribute(c: LoadedCampaign): Promise<RoundResult | null> {
     const { ctx } = this;
     const round = await this.currentRound();
-    const amount = decToBig(round.amountPerRecipient);
-    if (!amount) {
-      await this.transition("DISTRIBUTING", "RECONCILING", "no allocation", undefined, round.id);
-      return null;
+    let params: DistributionParams;
+    if (round.selectionAlgorithm === HOLDER_ALGORITHM) {
+      const rows = await ctx.db.distributionRecipient.findMany({ where: { roundId: round.id }, select: { wallet: true, amount: true } });
+      const amounts = new Map(rows.map((r) => [r.wallet, decToBig(r.amount)]));
+      if (amounts.size === 0) {
+        await this.transition("DISTRIBUTING", "RECONCILING", "no allocation", undefined, round.id);
+        return null;
+      }
+      params = { ...this.distributionParams(c, 0n), amounts };
+    } else {
+      const amount = decToBig(round.amountPerRecipient);
+      if (!amount) {
+        await this.transition("DISTRIBUTING", "RECONCILING", "no allocation", undefined, round.id);
+        return null;
+      }
+      params = this.distributionParams(c, amount);
     }
-    const params = this.distributionParams(c, amount);
 
     // 1. Anything already signed must be resolved from its signature before sending more.
     const submitted = await ctx.db.distributionRecipient.findMany({ where: { roundId: round.id, status: "SUBMITTED" } });
@@ -654,12 +753,12 @@ class RoundRunner {
       const ata = getAssociatedTokenAddressSync(params.mint, new PublicKey(wallet), false, params.tokenProgram).toBase58();
       const pre = facts.preTokenBalances.find((b) => b.account === ata)?.amount ?? 0n;
       const post = facts.postTokenBalances.find((b) => b.account === ata)?.amount ?? 0n;
-      if (post - pre === params.amountPerRecipient) {
+      if (post - pre === amountFor(params, wallet)) {
         delivered.push(wallet);
         postBalances.set(wallet, post);
       }
     }
-    const tokensOut = params.amountPerRecipient * BigInt(delivered.length);
+    const tokensOut = delivered.reduce((sum, wallet) => sum + amountFor(params, wallet), 0n);
 
     await ctx.db.$transaction(async (db) => {
       await appendLedger(db, [
@@ -673,7 +772,7 @@ class RoundRunner {
       if (updated.count > 0) {
         await db.distributionRound.update({
           where: { id: round.id },
-          data: { confirmedRecipients: { increment: updated.count }, tokensDistributed: { increment: bigToDec(params.amountPerRecipient * BigInt(updated.count)) }, feesLamports: { increment: facts.feeLamports }, rentLamports: { increment: rent } },
+          data: { confirmedRecipients: { increment: updated.count }, tokensDistributed: { increment: bigToDec(params.amounts ? tokensOut : params.amountPerRecipient * BigInt(updated.count)) }, feesLamports: { increment: facts.feeLamports }, rentLamports: { increment: rent } },
         });
         await db.tokenBalanceSnapshot.createMany({ data: delivered.map((wallet) => ({ mint: c.mint, wallet, balance: bigToDec(postBalances.get(wallet) ?? 0n), slot: BigInt(facts.slot), observedAt: blockTime })) });
       }

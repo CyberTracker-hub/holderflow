@@ -17,11 +17,23 @@ export function Lookup({ address }: { address: string }) {
         <h1 className="text-3xl">Wallet</h1>
         <Address value={address} href={solscanAccount(address)} full className="mt-2 text-muted" />
         <div className="mt-4 flex flex-wrap items-center gap-3 text-sm">
-          <StatusBadge status={data.enrolled ? "ACTIVE" : "CLOSED"} />
-          <span className="text-muted">{data.enrolled ? `Enrolled until ${fmtDate(data.enrollmentExpiresAt)}` : "Not enrolled: this wallet receives no distributions."}</span>
-          <Link href="/enroll" className="text-sky hover:underline">
-            {data.enrolled ? "Manage enrollment" : "Enroll"}
-          </Link>
+          {data.mode === "HOLDERS" ? (
+            <>
+              <StatusBadge status={data.optedOut ? "CLOSED" : "ACTIVE"} />
+              <span className="text-muted">{data.optedOut ? "Opted out: this wallet receives no distributions." : "Paid automatically by every campaign whose token it holds."}</span>
+              <Link href="/enroll" className="text-sky hover:underline">
+                {data.optedOut ? "Receive again" : "Opt out"}
+              </Link>
+            </>
+          ) : (
+            <>
+              <StatusBadge status={data.enrolled ? "ACTIVE" : "CLOSED"} />
+              <span className="text-muted">{data.enrolled ? `Enrolled until ${fmtDate(data.enrollmentExpiresAt)}` : "Not enrolled: this wallet receives no distributions."}</span>
+              <Link href="/enroll" className="text-sky hover:underline">
+                {data.enrolled ? "Manage enrollment" : "Enroll"}
+              </Link>
+            </>
+          )}
         </div>
       </header>
 
@@ -40,7 +52,7 @@ export function Lookup({ address }: { address: string }) {
                   <StatusBadge status={c.eligible ? "READY" : "CLOSED"} className={c.eligible ? "" : "text-muted"} />
                 </div>
                 {c.eligible ? (
-                  <p className="mt-2 text-sm text-muted">Eligible. Selection among eligible wallets is random and reproducible; eligibility is not a promise of a distribution.</p>
+                  <p className="mt-2 text-sm text-muted">{data.mode === "HOLDERS" ? "Paid in every round, in proportion to its balance, as long as its share is worth more than it costs to send and it is among the largest holders the campaign pays per round." : "Eligible. Selection among eligible wallets is random and reproducible; eligibility is not a promise of a distribution."}</p>
                 ) : (
                   <ul className="mt-2 list-disc pl-5 text-sm text-muted">
                     {c.reasons.map((r) => (

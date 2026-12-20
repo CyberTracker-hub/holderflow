@@ -1,5 +1,7 @@
 import { classifyWalletAccounts, readTokenBalances } from "@holderflow/blockchain";
 import { evaluateEligibility, type EligibilityRules, type ExclusionReason } from "@holderflow/core";
+import { isOnCurveAddress } from "@holderflow/security";
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { PublicKey } from "@solana/web3.js";
 import type { EngineContext } from "./context";
 
@@ -9,6 +11,103 @@ export interface EligibleSet {
   eligible: string[];
   /** How many candidates were excluded for each reason (a candidate can count under several). */
   excluded: Partial<Record<ExclusionReason, number>>;
+}
+
+export type HolderExclusion = "NOT_A_WALLET" | "CREATOR" | "VAULT" | "OPTED_OUT" | "DENYLISTED";
+
+/** Snapshot for a round that pays holders. `eligible` is ordered largest balance first. */
+export interface HolderSet extends Omit<EligibleSet, "excluded"> {
+  mode: "HOLDERS";
+  excluded: Partial<Record<HolderExclusion, number>>;
+  /**
+   * The largest holders (at most the campaign's recipients-per-round), with their balances.
+   * `hasTokenAccount` is false when the wallet holds the token somewhere other than its
+   * standard token account, which the vault would then have to pay rent to create.
+   */
+  holders: Array<{ wallet: string; balance: string; hasTokenAccount: boolean }>;
+}
+
+export interface CampaignForHolders {
+  mint: string;
+  tokenProgramId: string;
+  creatorWallet: string;
+  /** Keep at most this many holders in the snapshot. */
+  keep: number;
+}
+
+/**
+ * Wallets whose most recent word to the site is a signed opt-out: they have a signed opt-out
+ * on record and have not enrolled again after it.
+ */
+export async function optedOutWallets(ctx: EngineContext, wallets: readonly string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (let i = 0; i < wallets.length; i += 5_000) {
+    const rows = await ctx.db.walletConsent.findMany({
+      where: { walletAddress: { in: wallets.slice(i, i + 5_000) } },
+      select: { walletAddress: true, grantedAt: true, revokedAt: true, revokeSignature: true },
+    });
+    const lastOptOut = new Map<string, number>();
+    const lastGrant = new Map<string, number>();
+    for (const row of rows) {
+      if (row.revokeSignature && row.revokedAt) lastOptOut.set(row.walletAddress, Math.max(lastOptOut.get(row.walletAddress) ?? 0, row.revokedAt.getTime()));
+      lastGrant.set(row.walletAddress, Math.max(lastGrant.get(row.walletAddress) ?? 0, row.grantedAt.getTime()));
+    }
+    for (const [wallet, at] of lastOptOut) if ((lastGrant.get(wallet) ?? 0) <= at) out.add(wallet);
+  }
+  return out;
+}
+
+/**
+ * Builds the snapshot for a round that pays holders: everyone holding the token right now,
+ * read from chain, except addresses that are not ordinary wallets (the bonding curve, pools
+ * and other program addresses), the coin's creator, campaign vaults, and wallets that opted
+ * out or are denylisted. Nothing about who controls a wallet is looked up or inferred.
+ */
+export async function buildHolderSet(ctx: EngineContext, campaign: CampaignForHolders): Promise<HolderSet> {
+  const now = ctx.now();
+  const mint = new PublicKey(campaign.mint);
+  const tokenProgram = new PublicKey(campaign.tokenProgramId);
+  const holdings = await ctx.reader.getTokenHoldings(mint, tokenProgram);
+
+  const balances = new Map<string, bigint>();
+  const accountsOf = new Map<string, Set<string>>();
+  for (const holding of holdings) {
+    accountsOf.set(holding.owner, (accountsOf.get(holding.owner) ?? new Set()).add(holding.account));
+    if (holding.amount > 0n) balances.set(holding.owner, (balances.get(holding.owner) ?? 0n) + holding.amount);
+  }
+
+  const excluded: Partial<Record<HolderExclusion, number>> = {};
+  const drop = (reason: HolderExclusion) => void (excluded[reason] = (excluded[reason] ?? 0) + 1);
+  const owners = [...balances.keys()];
+  const [vaults, optedOut, denied] = await Promise.all([
+    ctx.db.campaignVault.findMany({ select: { address: true } }),
+    optedOutWallets(ctx, owners),
+    ctx.db.wallet.findMany({ where: { OR: [{ denylisted: true }, { underReview: true }] }, select: { address: true } }),
+  ]);
+  const vaultSet = new Set(vaults.map((v) => v.address));
+  const deniedSet = new Set(denied.map((w) => w.address));
+
+  const kept: Array<{ wallet: string; balance: bigint }> = [];
+  for (const [wallet, balance] of balances) {
+    if (!isOnCurveAddress(wallet)) drop("NOT_A_WALLET");
+    else if (wallet === campaign.creatorWallet) drop("CREATOR");
+    else if (vaultSet.has(wallet)) drop("VAULT");
+    else if (optedOut.has(wallet)) drop("OPTED_OUT");
+    else if (deniedSet.has(wallet)) drop("DENYLISTED");
+    else kept.push({ wallet, balance });
+  }
+  kept.sort((a, b) => (a.balance === b.balance ? (a.wallet < b.wallet ? -1 : 1) : a.balance > b.balance ? -1 : 1));
+
+  const hasTokenAccount = (wallet: string) => accountsOf.get(wallet)?.has(getAssociatedTokenAddressSync(mint, new PublicKey(wallet), false, tokenProgram).toBase58()) === true;
+  const top = kept.slice(0, Math.max(1, campaign.keep));
+  return {
+    mode: "HOLDERS",
+    takenAt: now.toISOString(),
+    candidatesExamined: owners.length,
+    eligible: top.map((holder) => holder.wallet),
+    excluded,
+    holders: top.map((holder) => ({ wallet: holder.wallet, balance: holder.balance.toString(), hasTokenAccount: hasTokenAccount(holder.wallet) })),
+  };
 }
 
 export interface CampaignForEligibility {

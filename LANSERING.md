@@ -156,6 +156,39 @@ En creator kan sette strengere grenser for sin egen kampanje, også en døgngren
 
 Uten døgngrense er det bare rundegrensen og tiden mellom rundene som bremser. Hvis noe går galt i programvaren, kan en vault tømmes på timer i stedet for dager. Pengene kan fortsatt bare gå til kjøp av kampanjens eget token og til påmeldte lommebøker, ikke til en fremmed adresse. Vil du ha en grense likevel, er det én linje.
 
+## Hvem som får tokens
+
+Du velger én av to måter. Valget gjelder alle kampanjer på siden.
+
+| Valg | Hvem får | Hvor ofte |
+| --- | --- | --- |
+| `enrolled` (standard) | Lommebøker som har meldt seg på under «Enroll» og ikke holder tokenet fra før | Én gang per kampanje |
+| `holders` | Alle lommebøker som holder tokenet. Den som holder mest, får mest | Hver runde |
+
+Slik bytter du til `holders`:
+
+```bash
+# 1. På signeringsserveren (alltid først)
+cd /opt/holderflow && sudo git pull && sudo ./scripts/signer-up.sh
+
+# 2. På app-serveren
+cd /opt/holderflow && sudo git pull
+sudo ./scripts/recipient-mode.sh holders
+sudo ./scripts/app-up.sh
+```
+
+Skriptet i punkt 2 sier fra hvis signeringsserveren ikke er oppdatert, og endrer da ingenting. Bytt tilbake med `sudo ./scripts/recipient-mode.sh enrolled` og `sudo ./scripts/app-up.sh`.
+
+Med `holders` gjelder dette:
+
+- Creator-lommeboken får aldri noe fra sin egen kampanje. Vaulten, bonding-kurven og andre programadresser får heller ikke.
+- En holder kan melde seg av på siden med én signatur, og melde seg på igjen på samme måte.
+- En holder som ville fått mindre enn det koster å sende, hoppes over den runden.
+- «Maximum recipients per round» i kampanjen bestemmer hvor mange holdere som får. Er det flere holdere enn det, får de største.
+- Reglene om lommebokens alder og aktivitet, og «Minimum value per recipient», brukes ikke.
+- Ingen nye holdere kommer til på denne måten. Alle som får, holder tokenet fra før.
+- Noen kan kjøpe rett før en runde, få sin del og selge etterpå. Det kan ikke hindres når holdere belønnes etter saldo.
+
 ## Når en kampanje stenges
 
 Pengene går til creator. Slik virker det:

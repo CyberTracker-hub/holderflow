@@ -352,11 +352,18 @@ model DistributionRecipient {
   signature   String?
   confirmedAt DateTime?
   failure     String?
+  /// True for rounds that pay holders: the same wallet may be paid again in a later round.
+  repeatable  Boolean            @default(false)
   createdAt   DateTime           @default(now())
   updatedAt   DateTime           @updatedAt
 
-  // Critical invariant: a wallet receives at most one distribution per campaign.
-  @@unique([campaignId, wallet])
+  // Critical invariants, enforced by the database:
+  //   - any wallet is paid at most once per round (the unique index below);
+  //   - an enrolled recipient is paid at most once per campaign. That one is a partial unique
+  //     index on (campaignId, wallet) WHERE NOT repeatable, which Prisma cannot express; it
+  //     lives in migration 20261220000000_holder_distribution.
+  @@unique([roundId, wallet])
+  @@index([campaignId, wallet])
   @@index([roundId, status])
   @@index([wallet])
   @@index([campaignId, confirmedAt])

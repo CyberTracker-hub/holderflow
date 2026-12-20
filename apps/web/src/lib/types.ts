@@ -161,8 +161,10 @@ export interface NetworkGraph {
 
 export interface WalletLookupResult {
   address: string;
+  mode: "ENROLLED" | "HOLDERS";
   enrolled: boolean;
   enrollmentExpiresAt: string | null;
+  optedOut: boolean;
   campaigns: Array<{ campaignId: string; mint: string; symbol: string | null; eligible: boolean; reasons: Array<{ code: string; message: string }> }>;
   distributions: Array<{ mint: string; symbol: string | null; decimals: number; amount: string; distributedAt: string | null; signature: string | null; solscan: string | null; lastObservedBalance: string | null; balanceObservedAt: string | null }>;
   privacy: string;

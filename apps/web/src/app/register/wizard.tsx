@@ -11,7 +11,7 @@ import QRCode from "qrcode";
 import { useEffect, useState } from "react";
 import { create } from "zustand";
 import type { ApiError} from "@/lib/api";
-import { NETWORK, api, solscanAccount } from "@/lib/api";
+import { NETWORK, PAYS_HOLDERS, api, solscanAccount } from "@/lib/api";
 import { fmtBps, fmtSol, fmtToken } from "@/lib/format";
 import { useProof, useSession } from "@/lib/hooks";
 import type { TokenPreview } from "@/lib/types";
@@ -111,12 +111,18 @@ function SettingsForm({ value, onChange, problems }: { value: CampaignSettingsIn
   const eligibility = (key: keyof CampaignSettingsInput["eligibility"], input: string) => onChange({ ...value, eligibility: { ...value.eligibility, [key]: Number(input.replace(/\D/g, "") || 0) } });
   return (
     <div className="grid gap-5 sm:grid-cols-2">
-      {NUMERIC.map((field) => (
+      {NUMERIC.filter((field) => !(PAYS_HOLDERS && field.key === "minValuePerRecipientSol")).map((field) => (
         <Field key={field.key} label={field.label} hint={field.hint} error={problems.get(field.key)} htmlFor={field.key}>
           <Input id={field.key} inputMode="decimal" className="tabular" defaultValue={text(field)} onChange={(e) => update(field, e.target.value)} />
         </Field>
       ))}
-      <fieldset className="grid gap-5 rounded-md border border-line p-4 sm:col-span-2 sm:grid-cols-3">
+      {PAYS_HOLDERS && (
+        <div className="rounded-md border border-line p-4 text-sm sm:col-span-2">
+          <p className="font-medium">Who receives</p>
+          <p className="mt-1 text-muted">Every wallet that holds your token when a round is planned, in proportion to how much it holds. If more wallets hold it than the maximum per round, the largest holders are paid. Always left out: your own creator wallet, the vault, pools and other program addresses, wallets that opted out, and any holder whose share would be worth less than it costs to send.</p>
+        </div>
+      )}
+      <fieldset hidden={PAYS_HOLDERS} className="grid gap-5 rounded-md border border-line p-4 sm:col-span-2 sm:grid-cols-3">
         <legend className="px-1.5 text-sm font-medium">Eligibility rules for recipients</legend>
         <Field label="Minimum observed transactions" htmlFor="minTx" hint="Of the enrolled wallet's own history.">
           <Input id="minTx" inputMode="numeric" className="tabular" defaultValue={value.eligibility.minTransactionCount} onChange={(e) => eligibility("minTransactionCount", e.target.value)} />
@@ -326,10 +332,10 @@ export function RegisterWizard({ initialMint }: { initialMint: string }) {
             <Row label="Token">{p?.mint.symbol ? `$${p.mint.symbol}` : w.mint}</Row>
             <Row label="Round runs when vault holds at least">{w.settings.minRoundSol} SOL</Row>
             <Row label="Per round / per 24 hours, at most">{`${w.settings.maxRoundSol} SOL / ${w.settings.maxDailySol ? `${w.settings.maxDailySol} SOL` : "no daily limit"}`}</Row>
-            <Row label="Each recipient receives at least">{w.settings.minValuePerRecipientSol} SOL of tokens</Row>
+            {PAYS_HOLDERS ? <Row label="Who receives">Every holder of the token except you, in proportion to its balance, in every round</Row> : <Row label="Each recipient receives at least">{w.settings.minValuePerRecipientSol} SOL of tokens</Row>}
             <Row label="Price impact / slippage limits">{`${fmtBps(w.settings.maxPriceImpactBps)} / ${fmtBps(w.settings.slippageBps)}`}</Row>
             <Row label="HOLDERFLOW protocol fee">None. 100% of vault funds go to purchases and the costs below.</Row>
-            <Row label="Costs paid from the vault">Network fees, and about 0.002 SOL rent per new recipient token account</Row>
+            <Row label="Costs paid from the vault">{PAYS_HOLDERS ? "Network fees. Holders already have a token account, so rent is rarely needed" : "Network fees, and about 0.002 SOL rent per new recipient token account"}</Row>
             <Row label="Kept in the vault as operating reserve">0.02 SOL</Row>
           </dl>
           <div className="mt-5 grid gap-3">

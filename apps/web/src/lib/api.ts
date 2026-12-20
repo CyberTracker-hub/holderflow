@@ -1,5 +1,10 @@
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 export const NETWORK = process.env.NEXT_PUBLIC_SOLANA_NETWORK ?? "devnet";
+/**
+ * How this deployment chooses recipients (RECIPIENT_MODE on the server): true when every holder
+ * of a campaign's token is paid automatically, false when only enrolled wallets are.
+ */
+export const PAYS_HOLDERS = process.env.NEXT_PUBLIC_RECIPIENT_MODE === "holders";
 export const RPC_URL = process.env.NEXT_PUBLIC_SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
 
 export class ApiError extends Error {

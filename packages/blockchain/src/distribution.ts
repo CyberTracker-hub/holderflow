@@ -12,9 +12,19 @@ export interface DistributionParams {
   tokenProgram: PublicKey;
   decimals: number;
   amountPerRecipient: bigint;
+  /** Planned amount per recipient wallet; when present it replaces `amountPerRecipient`. */
+  amounts?: ReadonlyMap<string, bigint>;
   computeUnitPriceMicroLamports: bigint;
   maxPriorityFeeMicroLamports: bigint;
   maxComputeUnits: number;
+}
+
+/** What this recipient is paid: their own planned amount, or the round's uniform amount. */
+export function amountFor(params: Pick<DistributionParams, "amountPerRecipient" | "amounts">, wallet: string): bigint {
+  if (!params.amounts) return params.amountPerRecipient;
+  const amount = params.amounts.get(wallet);
+  if (amount === undefined || amount <= 0n) throw new Error(`No planned amount for recipient ${wallet}`);
+  return amount;
 }
 
 /** Idempotent token-account creation followed by a checked transfer, for each recipient. */
@@ -25,7 +35,7 @@ export function buildRecipientInstructions(params: DistributionParams, recipient
     const ata = getAssociatedTokenAddressSync(params.mint, owner, false, params.tokenProgram);
     return [
       createAssociatedTokenAccountIdempotentInstruction(params.vault, ata, owner, params.mint, params.tokenProgram),
-      createTransferCheckedInstruction(vaultAta, params.mint, ata, params.vault, params.amountPerRecipient, params.decimals, [], params.tokenProgram),
+      createTransferCheckedInstruction(vaultAta, params.mint, ata, params.vault, amountFor(params, wallet), params.decimals, [], params.tokenProgram),
     ];
   });
 }
@@ -43,6 +53,7 @@ export function buildDistributionTransaction(params: DistributionParams, recipie
       tokenProgram: params.tokenProgram,
       decimals: params.decimals,
       amountPerRecipient: params.amountPerRecipient,
+      amounts: params.amounts ? new Map(recipients.map((wallet) => [wallet, amountFor(params, wallet)])) : undefined,
       allowedRecipients: new Set(recipients),
       maxPriorityFeeMicroLamports: params.maxPriorityFeeMicroLamports,
       maxComputeUnits: params.maxComputeUnits,
@@ -157,6 +168,7 @@ export async function sendDistributionBatch(input: SendBatchInput): Promise<Batc
     decimals: params.decimals,
     amountPerRecipient: params.amountPerRecipient.toString(),
     recipients: [...recipients],
+    ...(params.amounts ? { amounts: recipients.map((wallet) => amountFor(params, wallet).toString()) } : {}),
   };
 
   let signature: string;

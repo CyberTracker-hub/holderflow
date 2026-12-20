@@ -6,6 +6,7 @@ import { useWallet } from "@solana/wallet-adapter-react";
 import { ChevronDown, LogOut, ShieldCheck, Wallet, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { PAYS_HOLDERS } from "@/lib/api";
 import { useSession } from "@/lib/hooks";
 
 /** Connect button, wallet picker (Wallet Standard discovery) and account dropdown. */
@@ -84,7 +85,7 @@ export function WalletButton() {
                 <Wallet className="size-4 text-muted" aria-hidden /> My distributions
               </Link>
               <Link role="menuitem" href="/enroll" onClick={() => setMenu(false)} className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm hover:bg-ink-2">
-                <ShieldCheck className="size-4 text-muted" aria-hidden /> Enrollment
+                <ShieldCheck className="size-4 text-muted" aria-hidden /> {PAYS_HOLDERS ? "Opt out or come back" : "Enrollment"}
               </Link>
               <button
                 role="menuitem"

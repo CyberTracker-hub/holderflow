@@ -22,6 +22,7 @@ interface Overview {
   health: { database: boolean; redis: boolean; rpc: boolean; heartbeats: Record<string, string | null> };
   queues: Record<string, { waiting: number; active: number; delayed: number; failed: number; completed: number }>;
   inactiveIntegrations: string[];
+  recipientMode?: "enrolled" | "holders";
 }
 interface Switches {
   globalPause: boolean;
@@ -150,6 +151,7 @@ function OverviewTab() {
           ["Unresolved transactions", data.transactions.ambiguous],
           ["Reconciliation discrepancies", data.discrepancies.length],
           ["Network", data.execution.network],
+          ["Campaigns pay", data.recipientMode === "holders" ? "all holders, by balance" : "enrolled wallets"],
         ].map(([label, value]) => (
           <div key={label} className="bg-ink px-5 py-4">
             <Figure label={String(label)} value={value} />

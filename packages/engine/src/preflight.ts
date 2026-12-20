@@ -134,6 +134,22 @@ export async function runPreflight(env: Env, runtime: Runtime, options: Prefligh
     add("Token", "SKIP", "no mint given; pass one to check your own token: pnpm preflight <mint>");
   }
 
+  // --- Who is paid -------------------------------------------------------------------
+  await attempt("Recipients", async () => {
+    if (env.RECIPIENT_MODE !== "holders") return ["PASS", "only wallets that enrolled on the site are paid, each at most once per campaign"];
+    if (!(await runtime.ctx.signer.supports?.("planned-amounts"))) {
+      return ["FAIL", "RECIPIENT_MODE is holders, but the signer runs an older version and would refuse every payout. On the signer server: git pull && ./scripts/signer-up.sh"];
+    }
+    // Listing a token's holders is a heavier RPC call than anything else here; some providers refuse it.
+    const campaign = options.mint ? null : await db.campaign.findFirst({ orderBy: { createdAt: "desc" }, include: { token: true } });
+    const mint = options.mint ?? campaign?.mint;
+    if (!mint) return ["PASS", "every holder is paid in proportion to its balance; the signer is up to date (no campaign yet to test the holder list with)"];
+    const program = options.mint ? tokenProgram : new PublicKey(campaign!.token.tokenProgram);
+    const holdings = await reader.getTokenHoldings(new PublicKey(mint), program);
+    const holders = new Set(holdings.filter((h) => h.amount > 0n).map((h) => h.owner)).size;
+    return ["PASS", `every holder is paid in proportion to its balance; the signer is up to date; ${mint.slice(0, 6)}… has ${holders} holding address(es) on chain right now`];
+  });
+
   // --- Jupiter -----------------------------------------------------------------------
   if (!env.JUPITER_API_KEY) {
     add("Jupiter", mainnet ? "WARN" : "SKIP", "JUPITER_API_KEY is not set: tokens that have left the bonding curve cannot be bought");

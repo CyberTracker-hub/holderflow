@@ -293,6 +293,24 @@ describe("recipient enrollment", () => {
     expect((await app.inject({ method: "GET", url: `/v1/wallets/${address}` })).json()).toMatchObject({ enrolled: false, distributions: [] });
   });
 
+  it("records a signed opt-out from a wallet that never enrolled, and lets it come back", async () => {
+    const wallet = Keypair.generate();
+    const address = wallet.publicKey.toBase58();
+    expect((await app.inject({ method: "GET", url: "/v1/health" })).json()).toMatchObject({ recipientMode: "enrolled" });
+    expect((await app.inject({ method: "GET", url: `/v1/wallets/${address}` })).json()).toMatchObject({ mode: "ENROLLED", optedOut: false });
+
+    const out = await app.inject({ method: "POST", url: "/v1/recipients/opt-out", payload: { proof: await proofFor(wallet, "OPT_OUT_RECIPIENT") } });
+    expect(out.json()).toEqual({ enrolled: false, revokedConsents: 0 });
+    const record = await database.db.walletConsent.findFirstOrThrow({ where: { walletAddress: address } });
+    expect(record).toMatchObject({ status: "REVOKED" });
+    expect(record.revokeMessage).toContain("Stop all future token distributions");
+    expect(record.revokeSignature).toBeTruthy();
+    expect((await app.inject({ method: "GET", url: `/v1/wallets/${address}` })).json()).toMatchObject({ enrolled: false, optedOut: true });
+
+    await app.inject({ method: "POST", url: "/v1/recipients/enroll", payload: { proof: await proofFor(wallet, "ENROLL_RECIPIENT") } });
+    expect((await app.inject({ method: "GET", url: `/v1/wallets/${address}` })).json()).toMatchObject({ enrolled: true, optedOut: false });
+  });
+
   it("cannot enroll someone else's wallet", async () => {
     const victim = Keypair.generate();
     const attacker = Keypair.generate();

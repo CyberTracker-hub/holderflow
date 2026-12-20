@@ -11,7 +11,7 @@ import { LiteSvmChainReader, MEMO_PROGRAM_ID, MemoryKeyStore, MemorySpendLog, PU
 import { decToBig, ledgerBalance } from "@holderflow/database";
 import { startTestDatabase, type TestDatabase } from "@holderflow/database/testing";
 import { DEFAULT_CAMPAIGN_SETTINGS, type CampaignSettingsInput } from "@holderflow/types";
-import { NATIVE_MINT, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { ACCOUNT_SIZE, NATIVE_MINT, TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, createInitializeAccount3Instruction, createSyncNativeInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -507,6 +507,249 @@ describe("recipient consent and transparency", () => {
     await ingestSignature(w.ctx, await fund(w, vault, SOL));
     expect(await run(w, campaignId)).toMatchObject({ outcome: "COMPLETED", recipients: 1 });
     expect((await wsolBalances(w, [wallets[1]!])).get(wallets[1]!)).toBe(0n);
+  });
+});
+
+describe("paying holders automatically, in proportion to what they hold", () => {
+  /** Gives `owner` a balance of the campaign token (wSOL in the VM), in its standard token account. */
+  async function hold(w: World, units: bigint, owner: PublicKey = Keypair.generate().publicKey): Promise<string> {
+    const payer = Keypair.generate();
+    w.reader.svm.airdrop(payer.publicKey, units + SOL);
+    const ata = getAssociatedTokenAddressSync(NATIVE_MINT, owner, true);
+    await sendTestTransaction(w.reader, payer, [
+      createAssociatedTokenAccountIdempotentInstruction(payer.publicKey, ata, owner, NATIVE_MINT),
+      SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: ata, lamports: units }),
+      createSyncNativeInstruction(ata),
+    ]);
+    return owner.toBase58();
+  }
+  /** A holder whose tokens sit in a token account that is not the standard one. */
+  async function holdElsewhere(w: World, units: bigint): Promise<string> {
+    const payer = Keypair.generate();
+    const owner = Keypair.generate().publicKey;
+    const account = Keypair.generate();
+    const rent = await w.reader.getMinimumBalanceForRentExemption(ACCOUNT_SIZE);
+    w.reader.svm.airdrop(payer.publicKey, units + SOL);
+    await sendTestTransaction(
+      w.reader,
+      payer,
+      [
+        SystemProgram.createAccount({ fromPubkey: payer.publicKey, newAccountPubkey: account.publicKey, lamports: Number(rent + units), space: ACCOUNT_SIZE, programId: TOKEN_PROGRAM_ID }),
+        createInitializeAccount3Instruction(account.publicKey, NATIVE_MINT, owner),
+      ],
+      [account],
+    );
+    return owner.toBase58();
+  }
+  function holderWorld(): World {
+    const w = world();
+    w.ctx.recipientMode = "HOLDERS";
+    return w;
+  }
+  const rowsOf = (campaignId: string, number: number) => database.db.distributionRecipient.findMany({ where: { campaignId, round: { number } } });
+
+  it("pays every holder its share without any sign-up, and leaves out the creator, the vault, program addresses and opt-outs", async () => {
+    const w = holderWorld();
+    const { campaignId, vault } = await register(w);
+    const small = await hold(w, 1_000_000n);
+    const medium = await hold(w, 3_000_000n);
+    const large = await hold(w, 6_000_000n);
+    const creator = await hold(w, 50_000_000n, w.creator.publicKey);
+    const [curve] = PublicKey.findProgramAddressSync([Buffer.from("fixture-curve")], SystemProgram.programId);
+    await hold(w, 500_000_000n, curve);
+    const refuser = await hold(w, 4_000_000n);
+    await optOutRecipient(w.ctx, { address: refuser, signedMessage: "opt out", signature: "test" });
+    const before = await wsolBalances(w, [small, medium, large, creator, curve.toBase58(), refuser]);
+    await ingestSignature(w.ctx, await fund(w, vault, SOL));
+
+    expect(await run(w, campaignId)).toMatchObject({ outcome: "COMPLETED", recipients: 3 });
+
+    const round = await database.db.distributionRound.findFirstOrThrow({ where: { campaignId }, include: { swap: true } });
+    expect(round).toMatchObject({ status: "COMPLETED", confirmedRecipients: 3, selectionAlgorithm: "hf-holders-v1", amountPerRecipient: null });
+    expect(round.eligibleSnapshot).toMatchObject({ mode: "HOLDERS", excluded: { CREATOR: 1, NOT_A_WALLET: 1, OPTED_OUT: 1 } });
+
+    const bought = decToBig(round.tokensPurchased)!;
+    const after = await wsolBalances(w, [small, medium, large, creator, curve.toBase58(), refuser]);
+    const gained = (wallet: string) => after.get(wallet)! - before.get(wallet)!;
+    // Exactly proportional to the balances held, rounded down.
+    expect(gained(small)).toBe((bought * 1n) / 10n);
+    expect(gained(medium)).toBe((bought * 3n) / 10n);
+    expect(gained(large)).toBe((bought * 6n) / 10n);
+    expect(gained(large)).toBeGreaterThan(gained(medium));
+    expect(gained(creator)).toBe(0n);
+    expect(gained(curve.toBase58())).toBe(0n);
+    expect(gained(refuser)).toBe(0n);
+    expect(decToBig(round.tokensDistributed)).toBe(gained(small) + gained(medium) + gained(large));
+    await expectBooksMatchChain(w, campaignId, vault);
+  });
+
+  it("pays the same holders again in the next round, and includes a wallet that started holding in between", async () => {
+    const w = holderWorld();
+    const { campaignId, vault } = await register(w);
+    const a = await hold(w, 2_000_000n);
+    const b = await hold(w, 2_000_000n);
+    await ingestSignature(w.ctx, await fund(w, vault, 2n * SOL));
+    expect(await run(w, campaignId)).toMatchObject({ outcome: "COMPLETED", recipients: 2 });
+    const afterFirst = await wsolBalances(w, [a, b]);
+
+    const newcomer = await hold(w, 5_000_000n);
+    w.clock.ms += 120_000;
+    expect(await run(w, campaignId)).toMatchObject({ outcome: "COMPLETED", recipients: 3 });
+
+    const afterSecond = await wsolBalances(w, [a, b, newcomer]);
+    expect(afterSecond.get(a)!).toBeGreaterThan(afterFirst.get(a)!);
+    expect(afterSecond.get(b)!).toBeGreaterThan(afterFirst.get(b)!);
+    expect(afterSecond.get(newcomer)!).toBeGreaterThan(5_000_000n);
+    expect((await rowsOf(campaignId, 1)).map((r) => r.wallet).sort()).toEqual([a, b].sort());
+    expect((await rowsOf(campaignId, 2)).map((r) => r.wallet).sort()).toEqual([a, b, newcomer].sort());
+    // Reach counts wallets, not transfers, and balances are sampled once per wallet.
+    expect((await computeCampaignAnalytics(w.ctx, campaignId)).walletsReached).toBe(3);
+    expect(await snapshotRecipientBalances(w.ctx, campaignId)).toBe(3);
+    await expectBooksMatchChain(w, campaignId, vault);
+  });
+
+  it("skips a holder whose share is worth less than the cost of sending it, and pays rent only when the share covers it", async () => {
+    const w = holderWorld();
+    const { campaignId, vault } = await register(w);
+    const whale = await hold(w, 900_000_000n);
+    const dust = await hold(w, 1n);
+    const elsewhereBig = await holdElsewhere(w, 100_000_000n);
+    const elsewhereTiny = await holdElsewhere(w, 100_000n);
+    await ingestSignature(w.ctx, await fund(w, vault, SOL));
+
+    expect(await run(w, campaignId)).toMatchObject({ outcome: "COMPLETED", recipients: 2 });
+    const rows = await rowsOf(campaignId, 1);
+    expect(rows.map((r) => r.wallet).sort()).toEqual([whale, elsewhereBig].sort());
+    const paid = await wsolBalances(w, [dust, elsewhereBig, elsewhereTiny]);
+    expect(paid.get(dust)).toBe(1n);
+    expect(paid.get(elsewhereTiny)).toBe(0n); // its standard token account was never created
+    expect(paid.get(elsewhereBig)).toBe(decToBig(rows.find((r) => r.wallet === elsewhereBig)!.amount));
+    await expectBooksMatchChain(w, campaignId, vault);
+  });
+
+  it("pays the largest holders first when there are more holders than the campaign pays per round, across several transactions", async () => {
+    const w = holderWorld();
+    const { campaignId, vault } = await register(w, { maxRecipientsPerRound: 25 });
+    const holders: string[] = [];
+    for (let i = 1; i <= 30; i++) holders.push(await hold(w, BigInt(i) * 1_000_000n));
+    await ingestSignature(w.ctx, await fund(w, vault, SOL));
+
+    expect(await run(w, campaignId)).toMatchObject({ outcome: "COMPLETED", recipients: 25 });
+    const rows = await rowsOf(campaignId, 1);
+    expect(rows.map((r) => r.wallet).sort()).toEqual(holders.slice(5).sort());
+    expect(await database.db.blockchainTransaction.count({ where: { kind: "DISTRIBUTION_BATCH", status: "CONFIRMED" } })).toBeGreaterThan(1);
+    const balances = await wsolBalances(w, holders);
+    for (const row of rows) expect(balances.get(row.wallet)! - BigInt(holders.indexOf(row.wallet) + 1) * 1_000_000n).toBe(decToBig(row.amount));
+    for (const skipped of holders.slice(0, 5)) expect(balances.get(skipped)).toBe(BigInt(holders.indexOf(skipped) + 1) * 1_000_000n);
+    await expectBooksMatchChain(w, campaignId, vault);
+  });
+
+  it("drops a holder that opts out between the snapshot and the payout; the rest share everything", async () => {
+    const w = holderWorld();
+    const { campaignId, vault } = await register(w);
+    const stays = await hold(w, 2_000_000n);
+    const leaves = await hold(w, 2_000_000n);
+    await ingestSignature(w.ctx, await fund(w, vault, SOL));
+    w.hooks.set("purchase:settled", async () => void (await optOutRecipient(w.ctx, { address: leaves, signedMessage: "opt out", signature: "test" })));
+
+    expect(await run(w, campaignId)).toMatchObject({ outcome: "COMPLETED", recipients: 1 });
+    const round = await database.db.distributionRound.findFirstOrThrow({ where: { campaignId }, include: { swap: true } });
+    const balances = await wsolBalances(w, [stays, leaves]);
+    expect(balances.get(leaves)).toBe(2_000_000n);
+    expect(balances.get(stays)).toBe(2_000_000n + decToBig(round.tokensPurchased)!);
+    await expectBooksMatchChain(w, campaignId, vault);
+  });
+
+  it("lets a wallet that opted out come back by enrolling again", async () => {
+    const w = holderWorld();
+    const { campaignId, vault } = await register(w);
+    const holder = await hold(w, 2_000_000n);
+    await optOutRecipient(w.ctx, { address: holder, signedMessage: "opt out", signature: "test" });
+    await ingestSignature(w.ctx, await fund(w, vault, 2n * SOL));
+    expect(await run(w, campaignId)).toMatchObject({ outcome: "DEFERRED", reason: "NO_ELIGIBLE_RECIPIENTS" });
+
+    w.clock.ms += 120_000;
+    await enrollRecipient(w.ctx, { address: holder, signedMessage: "test consent", signature: "test" });
+    expect(await run(w, campaignId)).toMatchObject({ outcome: "COMPLETED", recipients: 1 });
+    expect((await wsolBalances(w, [holder])).get(holder)!).toBeGreaterThan(2_000_000n);
+  });
+
+  it("never pays a holder twice for one round when the worker dies after a payout landed", async () => {
+    const w = holderWorld();
+    const { campaignId, vault } = await register(w);
+    const holders: string[] = [];
+    for (let i = 1; i <= 12; i++) holders.push(await hold(w, BigInt(i) * 1_000_000n));
+    await ingestSignature(w.ctx, await fund(w, vault, SOL));
+
+    w.crashAt.name = "distribution:broadcast";
+    await expect(run(w, campaignId)).rejects.toBeInstanceOf(SimulatedCrash);
+    expect(await stateOf(campaignId)).toBe("DISTRIBUTING");
+    expect(await run(w, campaignId, "recovery")).toMatchObject({ outcome: "COMPLETED", recipients: 12 });
+
+    const rows = await rowsOf(campaignId, 1);
+    const balances = await wsolBalances(w, holders);
+    for (const row of rows) expect(balances.get(row.wallet)! - BigInt(holders.indexOf(row.wallet) + 1) * 1_000_000n).toBe(decToBig(row.amount));
+    await expectBooksMatchChain(w, campaignId, vault);
+  });
+
+  it("spends nothing while the signing service is too old to pay holders", async () => {
+    const w = holderWorld();
+    const { campaignId, vault } = await register(w);
+    await hold(w, 2_000_000n);
+    await ingestSignature(w.ctx, await fund(w, vault, SOL));
+    const real = w.ctx.signer;
+    // A signer from before per-recipient amounts existed: it cannot say what it supports.
+    w.ctx.signer = { createVault: (label, refundAddress) => real.createVault(label, refundAddress), sign: (request) => real.sign(request) };
+
+    const sentBefore = w.reader.sent.length;
+    expect(await run(w, campaignId)).toMatchObject({ outcome: "DEFERRED", reason: "SIGNER_NEEDS_UPDATE" });
+    expect(w.reader.sent.length).toBe(sentBefore);
+    expect(await database.db.distributionRound.count({ where: { campaignId } })).toBe(0);
+    await expectBooksMatchChain(w, campaignId, vault);
+  });
+
+  it("tells a wallet plainly whether it is paid, and why not", async () => {
+    const w = holderWorld();
+    const { campaignId } = await register(w);
+    const holder = await hold(w, 2_000_000n);
+    const stranger = Keypair.generate().publicKey.toBase58();
+    await hold(w, 2_000_000n, w.creator.publicKey);
+
+    expect(await walletEligibility(w.ctx, holder)).toMatchObject({ mode: "HOLDERS", optedOut: false, campaigns: [{ campaignId, eligible: true, reasons: [] }] });
+    expect((await walletEligibility(w.ctx, stranger)).campaigns[0]).toMatchObject({ eligible: false, reasons: [{ code: "DOES_NOT_HOLD" }] });
+    expect((await walletEligibility(w.ctx, w.creator.publicKey.toBase58())).campaigns[0]).toMatchObject({ eligible: false, reasons: [{ code: "CREATOR" }] });
+
+    // A wallet that never enrolled can still refuse, and the refusal is kept with its signature.
+    expect(await optOutRecipient(w.ctx, { address: holder, signedMessage: "opt out", signature: "sig" })).toEqual({ revoked: 0 });
+    expect(await walletEligibility(w.ctx, holder)).toMatchObject({ optedOut: true, enrolled: false, campaigns: [{ eligible: false, reasons: [{ code: "OPTED_OUT" }] }] });
+    expect(await database.db.walletConsent.findFirstOrThrow({ where: { walletAddress: holder } })).toMatchObject({ status: "REVOKED", revokeMessage: "opt out", revokeSignature: "sig" });
+  });
+
+  it("the signer refuses a payout whose amounts differ from the plan", async () => {
+    const w = holderWorld();
+    const { campaignId, vault } = await register(w);
+    const a = await hold(w, 2_000_000n);
+    const b = await hold(w, 2_000_000n);
+    await ingestSignature(w.ctx, await fund(w, vault, SOL));
+    // Something between the engine and the signer changes one planned amount: the transaction
+    // the engine built no longer matches the plan the signer is shown, so nothing is signed.
+    const real = w.ctx.signer;
+    w.ctx.signer = {
+      createVault: (label, refundAddress) => real.createVault(label, refundAddress),
+      supports: async () => true,
+      sign: (request) => {
+        if (request.intent.kind !== "DISTRIBUTION" || !request.intent.amounts) return real.sign(request);
+        const amounts = request.intent.amounts.map((x, i) => (i === 0 ? (BigInt(x) + 1n).toString() : x));
+        return real.sign({ ...request, intent: { ...request.intent, amounts } });
+      },
+    };
+
+    expect(await run(w, campaignId)).toMatchObject({ outcome: "FAILED" });
+    const balances = await wsolBalances(w, [a, b]);
+    expect(balances.get(a)).toBe(2_000_000n);
+    expect(balances.get(b)).toBe(2_000_000n);
+    expect(w.audit.some((entry) => JSON.stringify(entry).includes("TRANSFER_AMOUNT"))).toBe(true);
+    await expectBooksMatchChain(w, campaignId, vault);
   });
 });
 
