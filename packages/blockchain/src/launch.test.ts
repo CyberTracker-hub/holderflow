@@ -1,4 +1,4 @@
-import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { describe, expect, it } from "vitest";
 import { checkSignedLaunch, prepareLaunch } from "./launch";
 import { pumpSdk } from "./pumpSdk";
@@ -6,12 +6,20 @@ import type { ChainReader } from "./reader";
 
 const BLOCKHASH = "11111111111111111111111111111111";
 
-async function signedLaunch(options: { extra?: boolean; unsigned?: boolean; otherPayer?: boolean } = {}) {
+const LIGHTHOUSE = new PublicKey("L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95");
+
+async function signedLaunch(options: { extra?: boolean; unsigned?: boolean; otherPayer?: boolean; walletGuards?: boolean } = {}) {
   const creator = Keypair.generate();
   const mint = Keypair.generate();
   const payer = options.otherPayer ? Keypair.generate() : creator;
   const create = await pumpSdk.PUMP_SDK.createV2Instruction({ mint: mint.publicKey, name: "Igloo Test", symbol: "IGLOO", uri: "https://example.com/metadata.json", creator: creator.publicKey, user: payer.publicKey, mayhemMode: false });
   const instructions = [ComputeBudgetProgram.setComputeUnitLimit({ units: 300_000 }), create];
+  // What Phantom does before signing: a priority fee and Lighthouse assertions around the dapp's instructions.
+  if (options.walletGuards) {
+    instructions.unshift(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 5_000 }));
+    instructions.push(new TransactionInstruction({ programId: LIGHTHOUSE, keys: [{ pubkey: payer.publicKey, isSigner: false, isWritable: false }], data: Buffer.from([5, 0, 1, 2, 3]) }));
+    instructions.push(new TransactionInstruction({ programId: LIGHTHOUSE, keys: [{ pubkey: mint.publicKey, isSigner: false, isWritable: false }], data: Buffer.from([2, 9]) }));
+  }
   if (options.extra) instructions.push(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: Keypair.generate().publicKey, lamports: 1_000_000 }));
   const transaction = new VersionedTransaction(new TransactionMessage({ payerKey: payer.publicKey, recentBlockhash: BLOCKHASH, instructions }).compileToV0Message());
   if (!options.unsigned) transaction.sign([payer, mint]);
@@ -23,6 +31,16 @@ describe("relaying a signed launch", () => {
     const { raw, creator, mint } = await signedLaunch();
     const checked = checkSignedLaunch(raw, creator, mint);
     expect(checked.signature).toMatch(/^[1-9A-HJ-NP-Za-km-z]{64,90}$/);
+  });
+
+  it("accepts the same creation after a wallet added a priority fee and Lighthouse assertions", async () => {
+    const { raw, creator, mint } = await signedLaunch({ walletGuards: true });
+    expect(checkSignedLaunch(raw, creator, mint).signature).toMatch(/^[1-9A-HJ-NP-Za-km-z]{64,90}$/);
+  });
+
+  it("still refuses a transfer hidden among wallet-added instructions", async () => {
+    const { raw, creator, mint } = await signedLaunch({ walletGuards: true, extra: true });
+    expect(() => checkSignedLaunch(raw, creator, mint)).toThrow(/something other than the coin creation/);
   });
 
   it("refuses a transaction that carries anything besides the creation", async () => {

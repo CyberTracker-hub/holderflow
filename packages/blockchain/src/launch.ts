@@ -4,6 +4,13 @@ import { PROGRAM_IDS, PUMP_PROGRAM } from "./constants";
 import { pumpSdk } from "./pumpSdk";
 import type { ChainReader } from "./reader";
 
+/**
+ * Lighthouse: an immutable program of assertion-only instructions. Wallets (Phantom among them)
+ * append its checks to a transaction before signing, so a signed launch may carry them. They
+ * cannot move funds; a failed assertion only aborts the transaction.
+ */
+const LIGHTHOUSE_PROGRAM = new PublicKey("L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95");
+
 /** Anchor discriminator of Pump's `create_v2` (pump.json IDL); accounts: [0] mint … [5] user. */
 const CREATE_V2_DISCRIMINATOR = [214, 144, 76, 236, 95, 139, 49, 180];
 const CREATE_COMPUTE_UNITS = 300_000;
@@ -118,7 +125,8 @@ export function checkSignedLaunch(raw: Uint8Array, creator: string, mint: string
   let creates = 0;
   for (const instruction of message.compiledInstructions) {
     const program = keys[instruction.programIdIndex];
-    if (program?.equals(ComputeBudgetProgram.programId)) continue;
+    // Compute-budget settings and wallet-added assertions do nothing but bound or guard the transaction.
+    if (program?.equals(ComputeBudgetProgram.programId) || program?.equals(LIGHTHOUSE_PROGRAM)) continue;
     const isCreate =
       program?.equals(PUMP_PROGRAM) === true &&
       CREATE_V2_DISCRIMINATOR.every((byte, index) => instruction.data[index] === byte) &&
