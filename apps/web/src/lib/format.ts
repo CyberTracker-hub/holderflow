@@ -35,16 +35,22 @@ export const fmtDate = (iso: string | null | undefined): string => (iso ? new Da
 
 /** What a campaign state is called where vaults buy, lock and burn. Unknown states fall back to the badge's own wording. */
 export const IGLOO_STATE: Record<string, string> = {
-  AWAITING_FUNDS: "Waiting for snow",
+  AWAITING_FUNDS: "Gathering snow",
   READY: "Ready to build",
   QUOTING: "Building",
   PURCHASING: "Building",
-  PURCHASE_CONFIRMED: "Block bought",
-  SELECTING_RECIPIENTS: "Fracture or seal",
-  DISTRIBUTING: "Freezing",
-  RECONCILING: "Checking the books",
-  COMPLETED: "Block built",
+  PURCHASE_CONFIRMED: "Building",
+  SELECTING_RECIPIENTS: "Sealing",
+  DISTRIBUTING: "Sealing",
+  RECONCILING: "Sealing",
+  COMPLETED: "Under construction",
+  PAUSED: "Paused",
+  FAILED: "Needs attention",
+  CLOSED: "Closed",
 };
+
+/** The same, for a card: a coin that has not bought anything yet is still on its foundation. */
+export const iglooState = (state: string, blocks: number): string => (blocks === 0 && (state === "AWAITING_FUNDS" || state === "READY") ? "Foundation" : (IGLOO_STATE[state] ?? state.charAt(0) + state.slice(1).toLowerCase().replace(/_/g, " ")));
 
 export const EVENT_LABEL: Record<string, string> = {
   "campaign.registered": "Campaign registered",

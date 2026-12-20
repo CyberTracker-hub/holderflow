@@ -70,6 +70,14 @@ export function Explore({ initialSearch }: { initialSearch: string }) {
 
   return (
     <div className="grid gap-6">
+      {BURNS ? (
+        <div className="max-w-sm">
+          <Field label="Find an igloo" htmlFor="q" hint="Name, symbol or exact mint">
+            <Input id="q" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="e.g. FROST" />
+          </Field>
+        </div>
+      ) : (
+        <>
       <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Campaign views">
         {VIEWS.map(([key, label]) => (
           <button key={key} role="tab" aria-selected={view === key} onClick={() => setView(key)} className={cn("rounded-md border px-3 py-1.5 text-sm", view === key ? "border-flow/50 bg-flow/10 text-text" : "border-line text-muted hover:text-text")}>
@@ -108,6 +116,9 @@ export function Explore({ initialSearch }: { initialSearch: string }) {
         <p className={`text-xs text-muted sm:col-span-2 ${BURNS ? "lg:col-span-3" : "lg:col-span-5"}`}>Liquidity and market-cap filters are not offered: this deployment does not index market data, and it will not estimate it.</p>
       </div>
 
+        </>
+      )}
+
       {query.isLoading ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-56" />)}</div>
       ) : query.error ? (
@@ -126,7 +137,7 @@ export function Explore({ initialSearch }: { initialSearch: string }) {
           {filtered || search ? "Loosen a filter or clear the search to see more." : "When a creator registers a token it shows up here."}
         </EmptyState>
       ) : layout === "cards" ? (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className={BURNS ? "grid gap-5 sm:grid-cols-2 lg:grid-cols-4" : "grid gap-4 sm:grid-cols-2 lg:grid-cols-3"}>
           {items.map((c) => (
             BURNS ? <IglooCard key={c.campaignId} c={c} /> : <CampaignCard key={c.campaignId} c={c} />
           ))}

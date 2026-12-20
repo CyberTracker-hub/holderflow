@@ -1,44 +1,50 @@
 /*
  * IGLOO design tokens (Tailwind v4 theme). Import after `@import "tailwindcss"`.
- * Polar night: a deep blue-black ground, ice for anything the product does (buy, lock, seal),
- * glacier blue for links, and one warm tone kept for a fracture. Token names are historical
- * ("flow" is the ice colour) so every component keeps working.
+ * A snowfield: warm white ground, near-black chunky headings, pale ice-blue surfaces and one
+ * mid blue for anything you can press. A fracture is the only warm tone. Token names are
+ * historical ("ink" is the page ground, "flow" the action colour) so every component keeps working.
  */
 @theme {
-  --color-ink: #060b14;
-  --color-ink-2: #0a1320;
-  --color-surface: #0f1b2c;
-  --color-line: #1f3147;
-  --color-line-soft: #152438;
-  --color-flow: #bfe6ff;
-  --color-flow-dim: #12324a;
-  --color-sky: #5cb6ff;
-  --color-sky-dim: #0f2c47;
-  --color-text: #eef5fb;
-  --color-muted: #8196ae;
-  --color-warn: #f5b942;
-  --color-bad: #ff5d6c;
+  --color-ink: #fdfaf4;
+  --color-ink-2: #f1f6f9;
+  --color-surface: #ffffff;
+  --color-line: #b5d9ee;
+  --color-line-soft: #dcebf4;
+  --color-flow: #3d93c6;
+  --color-flow-dim: #d3e9f6;
+  --color-sky: #1d6c9c;
+  --color-sky-dim: #e2f0f9;
+  --color-text: #131517;
+  --color-muted: #5a6672;
+  --color-warn: #b8730f;
+  --color-bad: #c9364a;
   /* A fracture is the one warm thing on the page. */
-  --color-fracture: #f2a65a;
-  --color-fracture-dim: #3d2a17;
+  --color-fracture: #dd8433;
+  --color-fracture-dim: #fbe4cd;
+  /* Illustration colours: the dome, a block's edge, the doorway. */
+  --color-dome: #dbeef9;
+  --color-ice-edge: #7fbfe3;
+  --color-door: #2f7396;
 
-  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Figtree Variable", var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Titan One", "Figtree Variable", ui-rounded, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, "SF Mono", Menlo, monospace;
 
   /* Type scale: 1.2 minor third from a 15px body. */
   --text-xs: 0.75rem;
   --text-sm: 0.8125rem;
-  --text-base: 0.9375rem;
+  --text-base: 1rem;
   --text-lg: 1.125rem;
   --text-xl: 1.35rem;
   --text-2xl: 1.62rem;
   --text-3xl: 1.95rem;
-  --text-4xl: 2.6rem;
-  --text-5xl: 3.5rem;
+  --text-4xl: 2.8rem;
+  --text-5xl: 4rem;
+  --text-6xl: 5.4rem;
 
-  --radius-sm: 3px;
-  --radius-md: 6px;
-  --radius-lg: 10px;
+  --radius-sm: 8px;
+  --radius-md: 14px;
+  --radius-lg: 24px;
 
   --animate-ticker: ticker 60s linear infinite;
   --animate-pulse-dot: pulse-dot 2.4s ease-in-out infinite;
@@ -63,7 +69,7 @@
 
 @layer base {
   html {
-    color-scheme: dark;
+    color-scheme: light;
     background: var(--color-ink);
   }
   body {
@@ -71,6 +77,7 @@
     color: var(--color-text);
     font-family: var(--font-sans);
     font-size: var(--text-base);
+    font-weight: 450;
     line-height: 1.55;
     -webkit-font-smoothing: antialiased;
     font-feature-settings: "ss01", "cv11";
@@ -78,9 +85,10 @@
   h1,
   h2,
   h3 {
-    letter-spacing: -0.02em;
-    line-height: 1.12;
-    font-weight: 600;
+    font-family: var(--font-display);
+    font-weight: 400;
+    letter-spacing: 0;
+    line-height: 1.05;
     text-wrap: balance;
   }
   p {
@@ -97,9 +105,13 @@
   }
   /* Figures line up in tables and counters. */
   .tabular {
-    font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
-    letter-spacing: -0.01em;
+  }
+  /* Big figures and names are set in the display face. */
+  .display {
+    font-family: var(--font-display);
+    font-weight: 400;
+    letter-spacing: 0;
   }
   @media (prefers-reduced-motion: reduce) {
     *,

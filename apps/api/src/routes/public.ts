@@ -30,7 +30,7 @@ async function latestAnalytics(deps: ApiDeps, campaignIds: string[]): Promise<Ma
   return new Map(rows.map((r) => [r.campaignId, r.data as unknown as CampaignAnalytics]));
 }
 
-type CampaignWithToken = Prisma.CampaignGetPayload<{ include: { token: true; vault: true } }>;
+type CampaignWithToken = Prisma.CampaignGetPayload<{ include: { token: true; vault: true } }> & { settings?: { minRoundLamports: bigint } | null };
 
 /** Tokens each campaign's vault has burned, as base-unit strings. Campaigns that burned nothing are absent. */
 async function burnTotals(deps: ApiDeps, campaignIds: string[]): Promise<Map<string, string>> {
@@ -47,6 +47,12 @@ function summarize(deps: ApiDeps, c: CampaignWithToken, a: CampaignAnalytics | u
     isMain: Boolean(deps.ctx.central?.mainMint) && (deps.ctx.central?.shareBps ?? 0) > 0 && c.mint === deps.ctx.central?.mainMint,
     /** Base units of this token the vault has burned. From the ledger, which is checked against the chain. */
     tokensBurned: burned?.get(c.id) ?? "0",
+    /** The token's supply as read from chain when the coin was registered, in base units; and its decimals. */
+    tokenSupply: c.token.supply.toFixed(0),
+    tokenDecimals: c.token.decimals,
+    /** SOL in the vault (finalized, last observed) and the least it must hold before it buys. */
+    stockpileLamports: (c.vault?.confirmedBalanceLamports ?? 0n).toString(),
+    minRoundLamports: c.settings ? c.settings.minRoundLamports.toString() : null,
     campaignId: c.id,
     mint: c.mint,
     name: c.token.name,
@@ -131,7 +137,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
 
   app.get("/v1/stats", async () =>
     cached(deps, "stats", 15, async () => {
-      const [reached, tokens, active, received, spent, rounds, campaigns, burns] = await Promise.all([
+      const [reached, tokens, active, received, spent, rounds, campaigns, burns, creatorFees] = await Promise.all([
         db.distributionRecipient.findMany({ where: { status: "CONFIRMED" }, distinct: ["wallet"], select: { wallet: true } }).then((r) => r.length),
         db.campaign.count({ where: { state: PUBLIC_STATES } }),
         db.campaign.count({ where: { state: { in: ["AWAITING_FUNDS", "READY", "QUOTING", "PURCHASING", "PURCHASE_CONFIRMED", "SELECTING_RECIPIENTS", "DISTRIBUTING", "RECONCILING", "COMPLETED"] } } }),
@@ -140,6 +146,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
         db.distributionRound.count({ where: { status: "COMPLETED" } }),
         db.campaign.findMany({ where: { state: PUBLIC_STATES }, select: { id: true } }),
         db.$queryRaw<Array<{ burns: number; campaigns: number }>>(Prisma.sql`SELECT COUNT(*)::int AS burns, COUNT(DISTINCT "campaignId")::int AS campaigns FROM "LedgerEntry" WHERE "type"::text = 'TOKEN_BURN'`),
+        db.feeDeposit.aggregate({ where: { source: "VERIFIED_CREATOR_FEE" }, _sum: { amountLamports: true } }),
       ]);
       const analytics = [...(await latestAnalytics(deps, campaigns.map((c) => c.id))).values()];
       const usdKnown = analytics.length > 0 && analytics.every((a) => a.distributionValueUsdMicros !== null || a.walletsReached === 0);
@@ -148,6 +155,8 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
         registeredTokens: tokens,
         activeCampaigns: active,
         totalSolReceivedLamports: (received._sum.amountLamports ?? 0n).toString(),
+        /** The part of the above that arrived as Pump.fun creator fees, as classified from the transactions themselves. */
+        creatorFeesLamports: (creatorFees._sum.amountLamports ?? 0n).toString(),
         totalSolSpentLamports: (-(decToBig(spent._sum.amount) ?? 0n)).toString(),
         completedRounds: rounds,
         // Counts only: amounts of different tokens cannot be added together.
@@ -172,7 +181,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
     }
     if (cursor) conditions.push({ OR: [{ createdAt: { lt: cursor.at } }, { createdAt: cursor.at, id: { lt: cursor.id } }] });
     const where: Prisma.CampaignWhereInput = { AND: conditions };
-    const rows = await db.campaign.findMany({ where, include: { token: true, vault: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: query.limit + 1 });
+    const rows = await db.campaign.findMany({ where, include: { token: true, vault: true, settings: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: query.limit + 1 });
     const page = rows.slice(0, query.limit);
     const [analytics, burned] = await Promise.all([latestAnalytics(deps, page.map((c) => c.id)), burnTotals(deps, page.map((c) => c.id))]);
     const items = page.map((c) => summarize(deps, c, analytics.get(c.id), burned));
@@ -194,11 +203,17 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
     const burnMode = deps.env.RECIPIENT_MODE === "burn";
     const signerRefusesTransfers = burnMode ? await cached(deps, "signer:refuses-transfers", 60, async () => (await deps.ctx.signer.refusesTransfers?.()) === true).catch(() => false) : false;
     const analytics = (await latestAnalytics(deps, [campaign.id])).get(campaign.id);
-    const [book, pump, burned, plan] = await Promise.all([
+    const [book, pump, burned, plan, shared] = await Promise.all([
       ledgerBalance(db, campaign.id),
       cached(deps, `pump:${mint}`, 30, () => deps.ctx.readPumpState(mint)).catch(() => null),
       burnTotals(deps, [campaign.id]),
       feePlanFor(deps.ctx, campaign),
+      // SOL this vault received in transactions that paid another campaign's vault too: fee payouts it shares with other coins.
+      db.$queryRaw<Array<{ total: string | null; coins: number }>>(
+        Prisma.sql`SELECT
+          (SELECT SUM(a."amountLamports") FROM "FeeDeposit" a WHERE a."campaignId" = ${campaign.id} AND EXISTS (SELECT 1 FROM "FeeDeposit" b WHERE b."signature" = a."signature" AND b."campaignId" <> a."campaignId"))::text AS total,
+          (SELECT COUNT(DISTINCT b."campaignId") FROM "FeeDeposit" a JOIN "FeeDeposit" b ON b."signature" = a."signature" AND b."campaignId" <> a."campaignId" WHERE a."campaignId" = ${campaign.id})::int AS coins`,
+      ),
     ]);
     const routing = pump && campaign.vault ? evaluateFeeRouting(pump, campaign.vault.address) : null;
     return {
@@ -207,6 +222,8 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
        * The split the "lock fees" button sets for this coin. What is actually set on-chain is in
        * `feeRouting.shareholders`; the two can differ for a coin that was locked another way.
        */
+      /** For the central vault: what arrived from other coins' fee payouts, and from how many coins. */
+      sharedPayouts: { lamports: shared[0]?.total ?? "0", coins: shared[0]?.coins ?? 0 },
       feePlan: { isMain: plan.isMain, ownShareBps: plan.ownShareBps, centralShareBps: plan.centralShareBps, centralVault: plan.central?.address ?? null, centralMint: plan.central?.mint ?? null, notReady: plan.notReady },
       decimals: campaign.token.decimals,
       tokenProgram: campaign.token.tokenProgram,

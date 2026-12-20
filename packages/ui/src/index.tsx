@@ -10,13 +10,14 @@ export { buttonStyles, cn };
 /* ─────────────── Logo: connected nodes forming a continuous circular flow ─────────────── */
 
 export function Logo({ size = 28, className }: { size?: number; className?: string }) {
-  // An igloo: a dome of three courses of blocks with a door. The joints are the mark.
+  // The igloo: a pale dome, white blocks with ice-blue joints and a dark doorway.
   return (
-    <svg width={size} height={size} viewBox="0 0 32 32" fill="none" role="img" aria-label="Igloo logo" className={className}>
-      <path d="M3 25a13 13 0 0 1 26 0Z" fill="var(--color-flow-dim)" stroke="var(--color-flow)" strokeWidth="1.6" strokeLinejoin="round" />
-      <path d="M4.6 19.5h22.8M8.6 14.5h14.8M16 12.2v2.3M11 14.5v5M21 14.5v5M7.5 19.5V25M24.5 19.5V25" stroke="var(--color-flow)" strokeWidth="1.2" strokeLinecap="round" />
-      <path d="M12.5 25v-2.5a3.5 3.5 0 0 1 7 0V25Z" fill="var(--color-ink)" stroke="var(--color-flow)" strokeWidth="1.4" strokeLinejoin="round" />
-      <path d="M1.5 25h29" stroke="var(--color-text)" strokeWidth="1.6" strokeLinecap="round" />
+    <svg width={size} height={size * 0.72} viewBox="0 0 50 36" fill="none" role="img" aria-label="Igloo logo" className={className}>
+      <path d="M3 32a22 24 0 0 1 44 0Z" fill="var(--color-dome)" stroke="var(--color-ice-edge)" strokeWidth="2" strokeLinejoin="round" />
+      <path d="M5 23h40M9.5 15h31M25 8.5V15M16 15v8M34 15v8M11 23v9M39 23v9M19 9.5l1.5 5.5M31 9.5 29.5 15" stroke="var(--color-ice-edge)" strokeWidth="1.6" strokeLinecap="round" />
+      <path d="M18.5 32v-6a6.5 6.5 0 0 1 13 0v6Z" fill="var(--color-flow-dim)" stroke="var(--color-ice-edge)" strokeWidth="2" strokeLinejoin="round" />
+      <path d="M21.5 32v-5.5a3.5 3.5 0 0 1 7 0V32Z" fill="var(--color-door)" />
+      <path d="M1.5 32.5h47" stroke="var(--color-ice-edge)" strokeWidth="2" strokeLinecap="round" />
     </svg>
   );
 }
@@ -40,7 +41,7 @@ export function Button({ className, variant, size, loading, disabled, children, 
 /* ─────────────── Surfaces ─────────────── */
 
 export function Panel({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("rounded-lg border border-line bg-surface", className)} {...props} />;
+  return <div className={cn("rounded-lg border-2 border-line bg-surface", className)} {...props} />;
 }
 
 export function SectionHeading({ title, description, action }: { title: string; description?: ReactNode; action?: ReactNode }) {
@@ -83,7 +84,7 @@ const sentence = (value: string) => value.charAt(0) + value.slice(1).toLowerCase
 
 export function StatusBadge({ status, className, label }: { status: string; className?: string; label?: string }) {
   return (
-    <span className={cn("inline-flex items-center gap-1.5 rounded-sm border px-2 py-0.5 text-xs font-medium", STATE_TONE[status] ?? "text-muted border-line", className)}>
+    <span className={cn("inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold", STATE_TONE[status] ?? "text-muted border-line", className)}>
       <span className="size-1.5 rounded-full bg-current" aria-hidden />
       {label ?? sentence(status)}
     </span>
@@ -169,7 +170,7 @@ export function Notice({ tone = "info", title, children }: { tone?: "info" | "wa
 export function Field({ label, hint, error, children, htmlFor }: { label: string; hint?: ReactNode; error?: string | null; children: ReactNode; htmlFor?: string }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <label htmlFor={htmlFor} className="text-sm font-medium">
+      <label htmlFor={htmlFor} className="font-bold">
         {label}
       </label>
       {children}
@@ -179,7 +180,7 @@ export function Field({ label, hint, error, children, htmlFor }: { label: string
 }
 
 export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
-  return <input className={cn("h-10 w-full rounded-md border border-line bg-ink-2 px-3 text-base placeholder:text-muted/60 focus:border-sky disabled:opacity-50", className)} {...props} />;
+  return <input className={cn("h-12 w-full rounded-[16px] border-2 border-[var(--color-ice-edge)] bg-[#f6fafd] px-4 text-base placeholder:text-muted/70 focus:border-flow disabled:opacity-50", className)} {...props} />;
 }
 
 /* ─────────────── Figures ─────────────── */
@@ -188,7 +189,7 @@ export function Figure({ label, value, sub, loading, title }: { label: string; v
   return (
     <div className="min-w-0" title={title}>
       <dt className="text-sm text-muted">{label}</dt>
-      <dd className="tabular mt-1 truncate text-xl font-medium md:text-2xl">{loading ? <Skeleton className="h-7 w-24" /> : value}</dd>
+      <dd className="display tabular mt-1 truncate text-xl md:text-2xl">{loading ? <Skeleton className="h-7 w-24" /> : value}</dd>
       {sub && <dd className="mt-0.5 text-xs text-muted">{sub}</dd>}
     </div>
   );

@@ -26,6 +26,12 @@ export interface CampaignSummary {
   isMain?: boolean;
   /** Base units of the token this campaign's vault has burned. */
   tokensBurned?: string;
+  /** Supply read from chain when the coin was registered, in base units. */
+  tokenSupply?: string;
+  tokenDecimals?: number;
+  /** SOL in the vault, and the least it must hold before it buys. */
+  stockpileLamports?: string;
+  minRoundLamports?: string | null;
 }
 
 /** The split the "lock fees" button sets for a coin. */
@@ -91,6 +97,7 @@ export interface CampaignDetail extends CampaignSummary {
   nextEligibleAt: string | null;
   vault: { address: string; custody: string; custodyExplanation: string; fundsPolicy?: { creatorRefunds: boolean; signerRefusesRefunds: boolean }; confirmedBalanceLamports: string; balanceObservedAt: string | null; bookBalanceLamports: string; bookTokenBalance: string; solscan: string } | null;
   feePlan?: FeePlan;
+  sharedPayouts?: { lamports: string; coins: number };
   feeRouting: { status: string; vaultShareBps: number; locked: boolean; targetShareBps: number | null; shareholders: Array<{ address: string; shareBps: number }> } | null;
   bondingCurve: { migrated: boolean; venue: string } | null;
   settings: Record<string, string | number | null> | null;
@@ -106,6 +113,7 @@ export interface Stats {
   totalSolSpentLamports: string;
   completedRounds: number;
   confirmedBurns?: number;
+  creatorFeesLamports?: string;
   campaignsThatBurned?: number;
   retainedRecipients: number;
   observedRecipients: number;

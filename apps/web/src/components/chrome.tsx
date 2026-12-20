@@ -18,10 +18,10 @@ import { WalletButton } from "./wallet-button";
 const LINKS: ReadonlyArray<readonly [string, string]> = BURNS
   ? [
       ["/", "Home"],
-      ["/launch", "Launch"],
-      ["/register", "Register"],
-      ["/explore", "Village"],
-      ["/docs", "How it works"],
+      ["/explore", "The Village"],
+      ["/launch", "Build an Igloo"],
+      ["/central", "Central Igloo"],
+      ["/blueprint", "The Blueprint"],
     ]
   : [
       ["/", "Home"],
@@ -134,7 +134,7 @@ function Notifications({ events }: { events: RealtimeEvent[] }) {
         {unread > 0 && <span className="absolute top-1 right-1 size-2 rounded-full bg-flow" aria-hidden />}
       </button>
       {open && (
-        <div className="absolute right-0 z-50 mt-2 w-80 rounded-lg border border-line bg-surface p-2 shadow-2xl shadow-black/60">
+        <div className="absolute right-0 z-50 mt-2 w-80 rounded-lg border border-line bg-surface p-2 shadow-2xl shadow-sky/20">
           {events.length === 0 ? (
             <p className="px-2 py-3 text-sm text-muted">Nothing new since you opened this page.</p>
           ) : (
@@ -180,10 +180,53 @@ export function Chrome() {
   );
   const status = useLiveEvents(onEvent);
 
+  if (BURNS) {
+    const active = (href: string) => (href === "/" ? pathname === "/" : pathname.startsWith(href));
+    return (
+      <header>
+        {NETWORK !== "mainnet-beta" && (
+          <div className="bg-warn px-4 py-1 text-center text-xs font-medium text-white">
+            {NETWORK === "localnet" ? "Local test network: transactions here exist only in a local test chain, and nothing has value." : `Solana ${NETWORK}: test network. Tokens and SOL here have no value.`}
+          </div>
+        )}
+        <nav className="container-page flex h-20 items-center gap-2 md:h-24 md:gap-4" aria-label="Main">
+          <Link href="/" className="flex min-w-0 items-center gap-2 md:gap-3">
+            <Logo size={76} className="h-auto w-11 shrink-0 md:w-[76px]" />
+            <span className="display text-3xl lowercase md:text-5xl">{brand.name}.</span>
+          </Link>
+          <ul className="mx-auto hidden items-center gap-1 rounded-full border-2 border-line-soft px-3 py-1.5 lg:flex">
+            {LINKS.slice(1).map(([href, label]) => (
+              <li key={href}>
+                <Link href={href} aria-current={active(href) ? "page" : undefined} className={cn("block rounded-full px-5 py-2.5 text-lg font-semibold hover:bg-sky-dim", active(href) && "bg-flow-dim text-sky")}>
+                  {label}
+                </Link>
+              </li>
+            ))}
+          </ul>
+          <div className="ml-auto flex shrink-0 items-center gap-1 md:gap-2 lg:ml-0">
+            <WalletButton />
+            <button className="grid size-11 place-items-center rounded-full hover:bg-sky-dim lg:hidden" onClick={() => setMobile((m) => !m)} aria-label={mobile ? "Close menu" : "Open menu"} aria-expanded={mobile}>
+              {mobile ? <X className="size-6" /> : <Menu className="size-6" />}
+            </button>
+          </div>
+        </nav>
+        {mobile && (
+          <div className="container-page grid gap-1 pb-4 lg:hidden">
+            {LINKS.map(([href, label]) => (
+              <Link key={href} href={href} onClick={() => setMobile(false)} className={cn("rounded-full px-5 py-3 text-lg font-semibold hover:bg-sky-dim", active(href) && "bg-flow-dim text-sky")}>
+                {label}
+              </Link>
+            ))}
+          </div>
+        )}
+      </header>
+    );
+  }
+
   return (
     <header className="sticky top-0 z-40">
       {NETWORK !== "mainnet-beta" && (
-        <div className="bg-warn px-4 py-1 text-center text-xs font-medium text-ink">
+        <div className="bg-warn px-4 py-1 text-center text-xs font-medium text-white">
           {NETWORK === "localnet" ? "Local test network: transactions here exist only in a local test chain, and nothing has value." : `Solana ${NETWORK}: test network. Tokens and SOL here have no value.`}
         </div>
       )}
@@ -241,15 +284,15 @@ export function Footer() {
     <footer className="mt-24 border-t border-line">
       <div className="container-page grid gap-8 py-10 text-sm text-muted md:grid-cols-[1.4fr_1fr_1fr_1fr]">
         <div>
-          <div className="flex items-center gap-2 font-semibold text-text">
-            <Logo size={22} /> {brand.name}
+          <div className="display flex items-center gap-2 text-2xl text-text lowercase">
+            <Logo size={40} /> {brand.name}.
           </div>
           <p className="mt-3 max-w-[42ch]">{brand.tagline} {BURNS ? "Buying and burning does not guarantee a price or any return." : "Distribution does not guarantee trading activity, holders or price."} Nothing here is financial advice.</p>
         </div>
         {(BURNS
           ? [
-              ["Build", [["/launch", "Launch a coin"], ["/register", "Register a coin"], ["/explore", "The village"]]],
-              ["Mechanism", [["/docs/igloo", "How an igloo is built"], ["/docs/fees", "Where the fees go"], ["/docs/security", "Security model"]]],
+              ["Build", [["/launch", "Build an Igloo"], ["/register", "Register a coin"], ["/explore", "The Village"], ["/central", "Central Igloo"]]],
+              ["Mechanism", [["/blueprint", "The Blueprint"], ["/docs/igloo", "How an igloo is built"], ["/docs/fees", "Where the fees go"], ["/docs/security", "Security model"]]],
               ["Reference", [["/docs", "All documentation"], ["/docs/risks", "Risk disclosures"], ["/docs/privacy", "Privacy"], ["/docs/api", "API"]]],
             ]
           : [

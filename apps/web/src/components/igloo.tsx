@@ -1,24 +1,22 @@
 "use client";
 
-import { Address, EmptyState, ErrorState, Panel, Skeleton, StatusBadge, shortAddress } from "@holderflow/ui";
+import { Address, EmptyState, ErrorState, Skeleton } from "@holderflow/ui";
 import { buttonStyles } from "@holderflow/ui/variants";
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
-import { CENTRAL_SHARE_BPS, MAIN_TOKEN_MINT, api, solscanAccount } from "@/lib/api";
-import { IGLOO_STATE, fmtBps, fmtCount, fmtSol, fmtToken, timeAgo } from "@/lib/format";
+import { CENTRAL_SHARE_BPS, MAIN_TOKEN_MINT, api } from "@/lib/api";
+import { fmtBps, fmtCount, fmtSol, iglooState, timeAgo } from "@/lib/format";
 import type { CampaignDetail, CampaignSummary, Page, Round, Stats } from "@/lib/types";
-import { TokenMark } from "./campaigns";
 
 /* ─────────────────────────── the igloo drawing ─────────────────────────── */
 
 /**
- * One purchase the vault made. `frozen` is the part of it that has been burned, `locked` the
- * part still held by the vault. A block exists only for a round that really bought tokens.
+ * One purchase the vault made. A block exists only for a round that really bought tokens.
+ * "frozen": burned in full. "half": half burned, half still locked. "locked": bought, burn not confirmed yet.
  */
 export interface Block {
   round: number;
   decision: "SEAL" | "FRACTURE";
-  /** "frozen": burned in full. "half": half burned, half still locked. "locked": bought, burn not confirmed yet. */
   state: "frozen" | "half" | "locked";
 }
 
@@ -35,97 +33,117 @@ export function blocksOf(rounds: Round[]): Block[] {
   });
 }
 
-const GROUND = 200;
+const GROUND = 214;
 const CX = 200;
-const RX = 170;
-const RY = 160;
-const COURSE = 30;
-const GAP = 3;
-const DOOR = 26;
+const RX = 176;
+const RY = 186;
+const COURSE = 40;
+const GAP = 5;
+const DOOR = 46;
 
-/** The places a block can go: five courses of a dome and a cap, laid bottom-up, left to right. */
+/** The places a block can go: four courses of a dome and a cap, laid bottom-up, left to right. */
 const SLOTS: Array<{ x: number; y: number; w: number; h: number }> = (() => {
   const slots: Array<{ x: number; y: number; w: number; h: number }> = [];
   const halfWidth = (height: number) => RX * Math.sqrt(1 - (height / RY) ** 2);
-  for (let course = 0; course < 5; course++) {
+  for (let course = 0; course < 4; course++) {
     const w = halfWidth(course * COURSE + COURSE / 2);
     const y = GROUND - (course + 1) * COURSE;
-    const spans: Array<[number, number]> = course === 0 ? [[CX - w, CX - DOOR], [CX + DOOR, CX + w]] : [[CX - w, CX + w]];
+    // The doorway takes the middle of the two lowest courses.
+    const spans: Array<[number, number]> = course < 2 ? [[CX - w, CX - DOOR - 4], [CX + DOOR + 4, CX + w]] : [[CX - w, CX + w]];
     for (const [from, to] of spans) {
-      const count = Math.max(1, Math.round((to - from) / 52));
+      const count = Math.max(1, Math.round((to - from) / 64));
       const width = (to - from) / count;
       for (let i = 0; i < count; i++) slots.push({ x: from + i * width + GAP / 2, y: y + GAP / 2, w: width - GAP, h: COURSE - GAP });
     }
   }
-  const cap = halfWidth(5 * COURSE);
-  slots.push({ x: CX - cap + GAP / 2, y: GROUND - 5 * COURSE - 12 + GAP / 2, w: cap * 2 - GAP, h: 12 - GAP });
+  const cap = halfWidth(4 * COURSE + 10);
+  const top = GROUND - 4 * COURSE - 22 + GAP / 2;
+  slots.push({ x: CX - cap + GAP / 2, y: top, w: cap - GAP, h: 22 - GAP }, { x: CX + GAP / 2, y: top, w: cap - GAP, h: 22 - GAP });
   return slots;
 })();
 
 export const IGLOO_SLOTS = SLOTS.length;
 
+const DOME = `M${CX - RX} ${GROUND}A${RX} ${RY} 0 0 1 ${CX + RX} ${GROUND}Z`;
+
 /**
- * An igloo drawn from a coin's own purchases: one block per purchase, in the order they were
- * made. Solid ice is burned; a cracked block is half burned and half still locked; an outlined
- * block is bought and waiting to be burned. Empty places are drawn as dashed outlines, so an
- * igloo with no blocks looks unbuilt rather than finished.
+ * The igloo. With `blocks` it is drawn from a coin's own purchases, one block per purchase in
+ * the order they were made: a white block is burned, a block with a warm half is half burned
+ * and half still locked, a tinted block is bought and waiting. Places with no purchase are left
+ * as bare dome behind a dashed outline, so an igloo with no blocks looks unbuilt.
+ * With `count` it shows that many plain blocks (how many purchases, nothing about their state).
+ * With `art` it is the finished mascot, an illustration that stands for no data at all.
  */
-export function IglooFigure({ blocks, className, label }: { blocks: Block[]; className?: string; label?: string }) {
-  const shown = blocks.slice(-SLOTS.length);
+export function IglooFigure({ blocks, count, art = false, face = false, className, label }: { blocks?: Block[]; count?: number; art?: boolean; face?: boolean; className?: string; label?: string }) {
+  const shown: Block[] = art
+    ? SLOTS.map((_, i) => ({ round: i + 1, decision: "SEAL", state: "frozen" }))
+    : blocks
+      ? blocks.slice(-SLOTS.length)
+      : Array.from({ length: Math.min(count ?? 0, SLOTS.length) }, (_, i) => ({ round: i + 1, decision: "SEAL" as const, state: "frozen" as const }));
   const frozen = shown.filter((b) => b.state === "frozen").length;
   const half = shown.filter((b) => b.state === "half").length;
   const description =
     label ??
-    (shown.length === 0
-      ? "An igloo with no blocks yet: nothing has been bought."
-      : `An igloo of ${shown.length} block${shown.length === 1 ? "" : "s"}: ${frozen} burned in full, ${half} half burned and half locked, ${shown.length - frozen - half} waiting to be burned.`);
+    (art
+      ? "An igloo."
+      : !blocks
+        ? `An igloo with ${shown.length} block${shown.length === 1 ? "" : "s"}.`
+        : shown.length === 0
+          ? "An igloo with no blocks yet: nothing has been bought."
+          : `An igloo of ${shown.length} block${shown.length === 1 ? "" : "s"}: ${frozen} burned in full, ${half} half burned and half locked, ${shown.length - frozen - half} waiting to be burned.`);
+  const complete = shown.length >= SLOTS.length;
+  const id = art ? "igloo-dome-art" : blocks ? "igloo-dome" : "igloo-dome-count";
   return (
-    <svg viewBox="0 0 400 224" role="img" aria-label={description} className={className}>
+    <svg viewBox="0 0 400 240" role="img" aria-label={description} className={className}>
       <defs>
-        <clipPath id="igloo-dome">
-          <path d={`M${CX - RX} ${GROUND}A${RX} ${RY} 0 0 1 ${CX + RX} ${GROUND}Z`} />
+        <clipPath id={id}>
+          <path d={DOME} />
         </clipPath>
       </defs>
-      <g clipPath="url(#igloo-dome)">
+      <ellipse cx={CX} cy={GROUND + 4} rx="198" ry="20" fill="var(--color-flow-dim)" />
+      <path d={DOME} fill="var(--color-dome)" />
+      <g clipPath={`url(#${id})`}>
         {SLOTS.map((slot, i) => {
           const block = shown[i];
-          if (!block) return <rect key={i} x={slot.x} y={slot.y} width={slot.w} height={slot.h} rx="3" fill="none" stroke="var(--color-line)" strokeWidth="1" strokeDasharray="3 4" />;
+          if (!block) return null;
           const mid = slot.x + slot.w / 2;
+          const crack = `M${mid} ${slot.y}l-5 ${slot.h * 0.3}l7 ${slot.h * 0.25}l-6 ${slot.h * 0.2}l4 ${slot.h * 0.25}`;
           return (
             <g key={i}>
-              <title>{`Block ${block.round}: ${block.state === "frozen" ? "burned" : block.state === "half" ? "fractured — half burned, half locked" : "locked, waiting to be burned"}`}</title>
-              <rect x={slot.x} y={slot.y} width={slot.w} height={slot.h} rx="3" fill={block.state === "locked" ? "var(--color-surface)" : "var(--color-flow)"} fillOpacity={block.state === "locked" ? 1 : 0.92} stroke="var(--color-flow)" strokeWidth="1" />
+              {blocks && <title>{`Block ${block.round}: ${block.state === "frozen" ? "burned" : block.state === "half" ? "fractured — half burned, half locked" : "locked, waiting to be burned"}`}</title>}
+              <rect x={slot.x} y={slot.y} width={slot.w} height={slot.h} rx="9" fill={block.state === "locked" ? "var(--color-flow-dim)" : "#fff"} stroke="var(--color-ice-edge)" strokeWidth="3" />
               {block.state === "half" && (
                 <>
-                  <rect x={mid} y={slot.y} width={slot.w / 2} height={slot.h} fill="var(--color-fracture-dim)" stroke="var(--color-fracture)" strokeWidth="1" />
-                  <path d={`M${mid} ${slot.y}l-4 ${slot.h * 0.3}l6 ${slot.h * 0.25}l-5 ${slot.h * 0.2}l3 ${slot.h * 0.25}`} fill="none" stroke="var(--color-fracture)" strokeWidth="1.6" strokeLinejoin="round" />
+                  <path d={`M${mid} ${slot.y + 1.5}H${slot.x + slot.w - 9}a7.5 7.5 0 0 1 7.5 7.5V${slot.y + slot.h - 9}a7.5 7.5 0 0 1 -7.5 7.5H${mid}Z`} fill="var(--color-fracture-dim)" />
+                  <path d={crack} fill="none" stroke="var(--color-fracture)" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
                 </>
               )}
-              {block.decision === "FRACTURE" && block.state === "frozen" && <path d={`M${mid} ${slot.y}l-4 ${slot.h * 0.3}l6 ${slot.h * 0.25}l-5 ${slot.h * 0.2}l3 ${slot.h * 0.25}`} fill="none" stroke="var(--color-ink)" strokeOpacity="0.35" strokeWidth="1.2" strokeLinejoin="round" />}
+              {blocks && block.decision === "FRACTURE" && block.state === "frozen" && <path d={crack} fill="none" stroke="var(--color-ice-edge)" strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round" />}
             </g>
           );
         })}
       </g>
-      <path d={`M${CX - RX} ${GROUND}A${RX} ${RY} 0 0 1 ${CX + RX} ${GROUND}`} fill="none" stroke="var(--color-line)" strokeWidth="1.5" />
-      <path d={`M${CX - DOOR + 2} ${GROUND}v-14a${DOOR - 2} ${DOOR - 2} 0 0 1 ${2 * DOOR - 4} 0v14Z`} fill="var(--color-ink)" stroke="var(--color-line)" strokeWidth="1.5" />
-      <path d={`M8 ${GROUND}H392`} stroke="var(--color-text)" strokeOpacity="0.5" strokeWidth="1.5" strokeLinecap="round" />
+      <path d={`M${CX - RX} ${GROUND}A${RX} ${RY} 0 0 1 ${CX + RX} ${GROUND}`} fill="none" stroke="var(--color-ice-edge)" strokeWidth="3" strokeLinecap="round" strokeDasharray={complete ? undefined : "12 9"} />
+      <path d={`M${CX - DOOR} ${GROUND + 2}V${GROUND - 38}a${DOOR} ${DOOR} 0 0 1 ${2 * DOOR} 0V${GROUND + 2}Z`} fill="var(--color-flow-dim)" stroke="var(--color-ice-edge)" strokeWidth="3" strokeLinejoin="round" />
+      <path d={`M${CX - 27} ${GROUND + 2}V${GROUND - 38}a27 27 0 0 1 54 0V${GROUND + 2}Z`} fill="var(--color-door)" />
+      {face && <path d={`M${CX - 16} ${GROUND - 26}a5.5 5.5 0 0 1 11 0M${CX + 5} ${GROUND - 26}a5.5 5.5 0 0 1 11 0`} fill="none" stroke="var(--color-dome)" strokeWidth="3" strokeLinecap="round" />}
     </svg>
   );
 }
 
 export function IglooLegend() {
   const items: Array<[string, string, string]> = [
-    ["bg-flow border-flow", "Frozen", "bought and burned"],
-    ["bg-fracture-dim border-fracture", "Locked half", "held by the vault after a fracture, burned at the next seal"],
-    ["bg-transparent border-line border-dashed", "Not built", "no purchase yet"],
+    ["bg-white border-[var(--color-ice-edge)]", "Frozen", "bought and burned"],
+    ["bg-fracture-dim border-fracture", "Locked half", "kept by the vault after a fracture, burned at the next seal"],
+    ["bg-[var(--color-dome)] border-[var(--color-ice-edge)] border-dashed", "Not built", "no purchase yet"],
   ];
   return (
-    <ul className="flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-muted">
+    <ul className="flex flex-wrap justify-center gap-x-5 gap-y-1.5 text-xs text-muted">
       {items.map(([swatch, name, meaning]) => (
         <li key={name} className="flex items-center gap-2">
-          <span className={`size-3 rounded-[3px] border ${swatch}`} aria-hidden />
+          <span className={`size-3.5 rounded-[4px] border-2 ${swatch}`} aria-hidden />
           <span>
-            <span className="text-text">{name}</span>: {meaning}
+            <span className="font-semibold text-text">{name}</span>: {meaning}
           </span>
         </li>
       ))}
@@ -136,29 +154,93 @@ export function IglooLegend() {
 /** Loads a coin's recent purchases and draws its igloo. */
 export function LiveIgloo({ mint, className }: { mint: string; className?: string }) {
   const { data, isLoading } = useQuery({ queryKey: ["token", mint, "igloo"], queryFn: () => api<Page<Round>>(`/v1/tokens/${mint}/rounds?limit=100`), refetchInterval: 60_000 });
-  if (isLoading) return <Skeleton className={className ?? "aspect-[400/224]"} />;
+  if (isLoading) return <Skeleton className={className ?? "aspect-[400/240]"} />;
   return <IglooFigure blocks={blocksOf(data?.items ?? [])} className={className} />;
 }
 
-/* ─────────────────────────── the mechanism, in words ─────────────────────────── */
+/* ─────────────────────────── decoration ─────────────────────────── */
 
-const CYCLE: Array<[string, string]> = [
-  ["Gather", "Every trade of the coin on Pump.fun pays a creator fee in SOL. The creator has locked those fees to the coin's vault, so that is where they land."],
-  ["Stockpile", "The SOL waits in the vault until there is enough for a purchase worth making after network fees."],
-  ["Build", "The vault buys the coin on the open market, inside slippage and price-impact limits. The tokens it gets are one block."],
-  ["Fracture or seal", "The price the vault just paid is compared with the price it paid last time. At or above it: seal. Below it: fracture."],
-  ["Freeze", "A seal burns everything the vault holds. A fracture burns half of the new block and keeps the other half locked until the next seal."],
-  ["Repeat", "The next fees start the next block. Nothing the vault buys is ever sold or handed out."],
+/** Snow hills behind a heading. Decoration only. */
+export function Hills({ className, flip = false }: { className?: string; flip?: boolean }) {
+  return (
+    <svg viewBox="0 0 260 70" className={className} style={flip ? { transform: "scaleX(-1)" } : undefined} aria-hidden>
+      <path d="M0 70C40 60 62 8 104 8c30 0 38 30 62 32 20 2 26-10 44-8 22 2 36 26 50 38Z" fill="var(--color-flow-dim)" />
+    </svg>
+  );
+}
+
+export function Eyebrow({ children, dot = false }: { children: React.ReactNode; dot?: boolean }) {
+  return (
+    <p className="inline-flex items-center gap-2.5 rounded-full bg-flow-dim px-5 py-1.5 text-sm font-bold tracking-[0.2em] uppercase">
+      {dot && <span className="size-2 rounded-full bg-flow" aria-hidden />}
+      {children}
+    </p>
+  );
+}
+
+/** The three short strokes that sit beside a drawing. Decoration only. */
+export function Sparkle({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 40 40" className={className} aria-hidden>
+      <path d="M8 6l4 10M22 4l-3 11M36 14l-11 5" stroke="var(--color-ice-edge)" strokeWidth="4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/* ─────────────────────────── the mechanism ─────────────────────────── */
+
+function CoinsIcon() {
+  return (
+    <svg viewBox="0 0 120 96" className="h-24" aria-hidden>
+      <g stroke="var(--color-door)" strokeWidth="3" fill="var(--color-flow-dim)">
+        <path d="M10 62v10c0 8 15 14 34 14s34-6 34-14V62" />
+        <ellipse cx="44" cy="62" rx="34" ry="14" fill="var(--color-dome)" />
+        <path d="M42 34v12c0 8 15 14 34 14s34-6 34-14V34" />
+        <ellipse cx="76" cy="34" rx="34" ry="14" fill="var(--color-dome)" />
+      </g>
+      <path d="M62 30h24M66 36h22" stroke="#fff" strokeWidth="4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function CubesIcon() {
+  const cube = (x: number, y: number) => (
+    <g transform={`translate(${x} ${y})`} stroke="var(--color-ice-edge)" strokeWidth="3" strokeLinejoin="round">
+      <path d="M0 12 24 0l24 12v26L24 50 0 38Z" fill="var(--color-dome)" />
+      <path d="M0 12 24 0l24 12-24 12Z" fill="#fff" />
+      <path d="M24 24v26" fill="none" />
+    </g>
+  );
+  return (
+    <svg viewBox="0 0 120 96" className="h-24" aria-hidden>
+      {cube(36, 2)}
+      {cube(8, 42)}
+      {cube(64, 42)}
+    </svg>
+  );
+}
+
+const STEPS: Array<{ title: string; text: string; icon: React.ReactNode }> = [
+  { title: "Gather", text: "Collect creator fees from trading activity.", icon: <CoinsIcon /> },
+  { title: "Stockpile", text: "Accumulate fees in the vault.", icon: <CubesIcon /> },
+  { title: "Build", text: "Use accumulated fees to buy and lock tokens, adding ice blocks to the Igloo.", icon: <IglooFigure count={8} className="h-24" label="An igloo being built." /> },
+  { title: "Freeze", text: "Permanently burn tokens, reducing the supply.", icon: <IglooFigure art className="h-24" /> },
 ];
 
-export function Cycle() {
+/** Gather → Stockpile → Build → Freeze, as four cards joined by arrows. */
+export function BlueprintSteps() {
   return (
-    <ol className="grid gap-px overflow-hidden rounded-lg border border-line bg-line sm:grid-cols-2 lg:grid-cols-3">
-      {CYCLE.map(([title, text], i) => (
-        <li key={title} className="bg-ink p-5">
-          <p className="tabular text-sm text-flow">{i + 1}</p>
-          <h3 className="mt-2 text-lg">{title}</h3>
-          <p className="mt-1.5 text-sm text-muted">{text}</p>
+    <ol className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 lg:gap-9">
+      {STEPS.map((step, i) => (
+        <li key={step.title} className="relative rounded-[28px] bg-ink-2 px-6 py-9 text-center">
+          <div className="flex justify-center">{step.icon}</div>
+          <h3 className="mt-4 text-3xl">{step.title}</h3>
+          <p className="mx-auto mt-2 max-w-[24ch] text-muted">{step.text}</p>
+          {i < STEPS.length - 1 && (
+            <svg viewBox="0 0 24 24" className="absolute top-1/2 -right-[30px] hidden size-6 -translate-y-1/2 lg:block" aria-hidden>
+              <path d="M3 12h17m-6-6 6 6-6 6" fill="none" stroke="var(--color-text)" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          )}
         </li>
       ))}
     </ol>
@@ -169,188 +251,221 @@ export function Cycle() {
 export function SealOrFracture() {
   return (
     <div className="grid gap-4 md:grid-cols-2">
-      <div className="rounded-lg border border-line p-5">
+      <div className="rounded-[28px] bg-ink-2 p-7">
         <div className="flex items-center gap-3">
-          <span className="h-7 w-12 rounded-[4px] border border-flow bg-flow" aria-hidden />
-          <h3 className="text-lg">Seal</h3>
+          <span className="h-8 w-14 rounded-[9px] border-[3px] border-[var(--color-ice-edge)] bg-white" aria-hidden />
+          <h3 className="text-2xl">Seal</h3>
         </div>
-        <p className="mt-3 text-sm text-muted">The vault paid the same or more per token than at its previous purchase, or this is its first purchase.</p>
-        <p className="mt-2 text-sm">Everything the vault holds is burned in one transaction: the new block and any half left locked by earlier fractures.</p>
+        <p className="mt-3 text-muted">The vault paid the same or more per token than at its previous purchase, or this is its first purchase.</p>
+        <p className="mt-2 font-medium">Everything the vault holds is burned in one transaction: the new block and any half left locked by earlier fractures.</p>
       </div>
-      <div className="rounded-lg border border-line p-5">
+      <div className="rounded-[28px] bg-ink-2 p-7">
         <div className="flex items-center gap-3">
-          <span className="flex h-7 w-12 overflow-hidden rounded-[4px] border border-fracture" aria-hidden>
-            <span className="w-1/2 bg-flow" />
+          <span className="flex h-8 w-14 overflow-hidden rounded-[9px] border-[3px] border-[var(--color-ice-edge)]" aria-hidden>
+            <span className="w-1/2 bg-white" />
             <span className="w-1/2 bg-fracture-dim" />
           </span>
-          <h3 className="text-lg">Fracture</h3>
+          <h3 className="text-2xl">Fracture</h3>
         </div>
-        <p className="mt-3 text-sm text-muted">The vault paid less per token than at its previous purchase: the price is under the line.</p>
-        <p className="mt-2 text-sm">Half of the new block is burned now. The other half stays locked in the vault and is burned at the next seal.</p>
+        <p className="mt-3 text-muted">The vault paid less per token than at its previous purchase: the price is under the line.</p>
+        <p className="mt-2 font-medium">Half of the new block is burned now. The other half stays locked in the vault and is burned at the next seal.</p>
       </div>
     </div>
   );
 }
 
-/** Where a coin's creator fees go once its creator locks them with the button. */
+/** The two tiles that say where a coin's creator fees go once its creator locks them. */
 export function FeeSplit() {
   const central = CENTRAL_SHARE_BPS;
   const own = 10_000 - central;
-  if (central <= 0) {
-    return <p className="rounded-lg border border-line p-5 text-sm text-muted">On this deployment every coin sends 100% of its creator fees to its own vault. There is no central vault.</p>;
-  }
   return (
-    <div className="grid gap-4 md:grid-cols-[1fr_auto_1fr] md:items-stretch">
-      <div className="rounded-lg border border-line p-5">
-        <p className="text-sm text-muted">A coin launched here</p>
-        <div className="mt-3 flex h-3 overflow-hidden rounded-full" aria-hidden>
-          <span className="bg-flow" style={{ width: `${own / 100}%` }} />
-          <span className="bg-sky" style={{ width: `${central / 100}%` }} />
+    <div className="rounded-[28px] bg-sky-dim p-6">
+      <h3 className="text-2xl">Creator Fee Split</h3>
+      <div className={`mt-4 grid gap-4 ${central > 0 ? "sm:grid-cols-2" : ""}`}>
+        <div className="rounded-[20px] bg-flow-dim px-6 py-5">
+          <p className="display text-4xl">{fmtBps(own)}</p>
+          <p className="mt-1">Builds your Igloo</p>
+          <p className="text-sm text-muted">(buyback, lock and burn)</p>
         </div>
-        <dl className="mt-4 grid gap-3 text-sm">
-          <div className="flex items-baseline justify-between gap-4">
-            <dt className="flex items-center gap-2">
-              <span className="size-2.5 rounded-full bg-flow" aria-hidden /> Its own igloo
-            </dt>
-            <dd className="tabular text-lg">{fmtBps(own)}</dd>
+        {central > 0 && (
+          <div className="rounded-[20px] border-2 border-white px-6 py-5">
+            <p className="display text-4xl">{fmtBps(central)}</p>
+            <p className="mt-1">Builds the central IGLOO</p>
+            <p className="text-sm text-muted">(buyback, lock and burn)</p>
           </div>
-          <div className="flex items-baseline justify-between gap-4">
-            <dt className="flex items-center gap-2">
-              <span className="size-2.5 rounded-full bg-sky" aria-hidden /> The central igloo
-            </dt>
-            <dd className="tabular text-lg">{fmtBps(central)}</dd>
-          </div>
-        </dl>
-        <p className="mt-4 text-xs text-muted">Set by one transaction the creator signs. Pump.fun then locks the split, so it cannot be changed afterwards, by the creator or by this site.</p>
+        )}
       </div>
-      <div className="hidden items-center text-muted md:flex" aria-hidden>
-        <svg width="40" height="12" viewBox="0 0 40 12" fill="none">
-          <path d="M0 6h36m-5-5 5 5-5 5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      </div>
-      <div className="rounded-lg border border-line p-5">
-        <p className="text-sm text-muted">The main token</p>
-        <div className="mt-3 h-3 rounded-full bg-sky" aria-hidden />
-        <dl className="mt-4 grid gap-3 text-sm">
-          <div className="flex items-baseline justify-between gap-4">
-            <dt className="flex items-center gap-2">
-              <span className="size-2.5 rounded-full bg-sky" aria-hidden /> The central igloo
-            </dt>
-            <dd className="tabular text-lg">100%</dd>
-          </div>
-        </dl>
-        <p className="mt-4 text-xs text-muted">
-          The central igloo is the main token's own vault. It gets all of the main token's creator fees and {fmtBps(central)} from every coin that locks here, and it does the same thing with them as every other vault: buy the main token, lock it, burn it.
-        </p>
-      </div>
+      <p className="mt-4 text-sm text-muted">You set this with one signature on your coin's page after launch. Pump.fun then locks the split for good.</p>
     </div>
   );
 }
 
-/* ─────────────────────────── live panels ─────────────────────────── */
+/* ─────────────────────────── live figures ─────────────────────────── */
 
-/** The main token's vault, with its real figures. Says plainly when it does not exist yet. */
-export function CentralIgloo() {
-  const mint = MAIN_TOKEN_MINT;
-  const { data: c, isLoading, error } = useQuery({ queryKey: ["token", mint], queryFn: () => api<CampaignDetail>(`/v1/tokens/${mint}`), enabled: Boolean(mint), refetchInterval: 30_000, retry: false });
-  if (!mint) {
-    return (
-      <Panel className="grid gap-6 p-6 md:grid-cols-[1fr_1.1fr] md:items-center">
-        <IglooFigure blocks={[]} className="w-full" label="The central igloo, not built yet." />
-        <div>
-          <h3 className="text-xl">The central igloo has not been built yet</h3>
-          <p className="mt-2 text-sm text-muted">It is the vault of the main token, and the main token has not been set on this site. Until it has, no coin can lock its fees here: a lock is permanent, so the place the {fmtBps(CENTRAL_SHARE_BPS)} goes has to exist first.</p>
+/** Burned as a share of the supply the coin had when it was registered, in basis points. Null when unknown. */
+export function frozenBps(c: Pick<CampaignSummary, "tokensBurned" | "tokenSupply">): string | null {
+  const supply = BigInt(c.tokenSupply ?? "0");
+  if (supply === 0n) return null;
+  return ((BigInt(c.tokensBurned ?? "0") * 10_000n) / supply).toString();
+}
+
+export function useCentral() {
+  return useQuery({ queryKey: ["token", MAIN_TOKEN_MINT], queryFn: () => api<CampaignDetail>(`/v1/tokens/${MAIN_TOKEN_MINT}`), enabled: Boolean(MAIN_TOKEN_MINT), refetchInterval: 30_000, retry: false });
+}
+
+/** The four figures under the home page's igloo. Every one is read from the API; none is typed in here. */
+export function HomeStats() {
+  const stats = useQuery({ queryKey: ["stats"], queryFn: () => api<Stats>("/v1/stats"), refetchInterval: 30_000 });
+  const central = useCentral();
+  const frozen = central.data ? frozenBps(central.data) : null;
+  const symbol = central.data?.symbol ? `$${central.data.symbol}` : "Main token";
+  const figures: Array<[string, string]> = [
+    [fmtSol(stats.data?.creatorFeesLamports, 2), "Creator fees collected"],
+    [fmtCount(stats.data?.completedRounds), "Ice blocks built"],
+    [fmtCount(stats.data?.registeredTokens), "Igloos in the village"],
+    [frozen === null ? "—" : fmtBps(frozen), `${symbol} supply frozen`],
+  ];
+  if (stats.error) return <ErrorState title="The figures are unavailable" detail={stats.error.message} onRetry={() => void stats.refetch()} />;
+  return (
+    <dl className="grid grid-cols-2 gap-y-8 md:grid-cols-4 md:divide-x-2 md:divide-line-soft">
+      {figures.map(([value, label]) => (
+        <div key={label} className="flex flex-col-reverse px-4 text-center">
+          <dt className="mt-2 text-xs font-semibold tracking-[0.16em] text-muted uppercase">{label}</dt>
+          <dd className="display tabular text-3xl md:text-4xl">{stats.isLoading ? <Skeleton className="mx-auto h-9 w-28" /> : value}</dd>
         </div>
-      </Panel>
-    );
+      ))}
+    </dl>
+  );
+}
+
+function Tile({ label, sub, value, strong = false }: { label: string; sub?: string; value: string; strong?: boolean }) {
+  return (
+    <div className={`rounded-[22px] px-6 py-5 ${strong ? "bg-flow-dim" : "border-2 border-line bg-surface"}`}>
+      <dt className="font-semibold text-muted">
+        {label}
+        {sub && <span className="block text-sm font-medium">{sub}</span>}
+      </dt>
+      <dd className="display tabular mt-2 text-2xl whitespace-nowrap xl:text-[1.7rem]">{value}</dd>
+    </div>
+  );
+}
+
+/** Compact token amount: 8,240,000 → 8.24M. Integer maths, rounded down; the full figure is on the coin's page. */
+function compact(units: string | null | undefined, decimals: number, symbol: string | null): string {
+  if (units === null || units === undefined) return "—";
+  const whole = BigInt(units) / 10n ** BigInt(decimals);
+  const steps: Array<[bigint, string]> = [[1_000_000_000n, "B"], [1_000_000n, "M"], [1_000n, "K"]];
+  const unit = symbol ? ` ${symbol}` : "";
+  for (const [size, suffix] of steps) {
+    if (whole >= size) {
+      const hundredths = (whole * 100n) / size;
+      return `${hundredths / 100n}.${(hundredths % 100n).toString().padStart(2, "0")}${suffix}${unit}`;
+    }
   }
-  if (isLoading) return <Skeleton className="h-64" />;
-  if (error || !c) {
+  return `${whole}${unit}`;
+}
+
+/** The Central Igloo page: the main token's vault with its real figures. Says plainly when it does not exist yet. */
+export function CentralIgloo() {
+  const { data: c, isLoading, error } = useCentral();
+  const stats = useQuery({ queryKey: ["stats"], queryFn: () => api<Stats>("/v1/stats"), refetchInterval: 30_000 });
+  if (!MAIN_TOKEN_MINT || (!isLoading && (error || !c))) {
     return (
-      <Panel className="p-6">
-        <h3 className="text-xl">The main token is not registered here yet</h3>
-        <p className="mt-2 text-sm text-muted">
-          The main token is set to <span className="tabular break-all">{mint}</span>, but it has no vault on this site yet. The central igloo appears here when it does.
+      <div className="mx-auto max-w-2xl text-center">
+        <IglooFigure blocks={[]} className="mx-auto w-full max-w-xl" label="The central igloo, not built yet." />
+        <h2 className="mt-6 text-3xl">Not built yet</h2>
+        <p className="mt-3 text-muted">
+          {MAIN_TOKEN_MINT
+            ? "The main token is set, but it has no vault on this site yet. The Central Igloo appears here when it does."
+            : `The Central Igloo is the main token's vault, and the main token has not been set on this site. Until it has, no coin can lock its fees here: a lock is permanent, so the place the ${fmtBps(CENTRAL_SHARE_BPS)} goes has to exist first.`}
         </p>
-      </Panel>
+      </div>
     );
   }
+  if (isLoading || !c) return <Skeleton className="mx-auto h-96 max-w-3xl" />;
+  const locked = c.vault?.bookTokenBalance ?? "0";
+  const burned = c.tokensBurned ?? "0";
+  const bought = (BigInt(locked) + BigInt(burned)).toString();
+  const frozen = frozenBps(c);
   const routing = c.feeRouting;
   const ownsFees = routing?.status === "ACTIVE" && routing.vaultShareBps === 10_000 && routing.locked;
   return (
-    <Panel className="grid gap-6 p-6 md:grid-cols-[1fr_1.1fr] md:items-center">
-      <div>
-        <LiveIgloo mint={mint} className="w-full" />
-      </div>
-      <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-3">
-          <TokenMark symbol={c.symbol} logoUri={c.logoUri} size={40} />
-          <h3 className="text-2xl">{c.name ?? "Main token"}</h3>
-          {c.symbol && <span className="tabular text-muted">${c.symbol}</span>}
-        </div>
-        {c.vault && <Address value={c.vault.address} href={c.vault.solscan} chars={6} className="mt-2 text-muted" />}
-        <dl className="mt-5 grid grid-cols-2 gap-x-6 gap-y-4 text-sm">
-          <Fact label="Stockpile" value={fmtSol(c.vault?.confirmedBalanceLamports)} sub={`observed ${timeAgo(c.vault?.balanceObservedAt)}`} />
-          <Fact label="Blocks built" value={fmtCount(c.roundCount)} />
-          <Fact label="Burned" value={`${fmtToken(c.tokensBurned ?? "0", c.decimals)}${c.symbol ? ` ${c.symbol}` : ""}`} />
-          <Fact label="Locked now" value={`${fmtToken(c.vault?.bookTokenBalance ?? "0", c.decimals)}${c.symbol ? ` ${c.symbol}` : ""}`} />
-        </dl>
-        <p className="mt-4 text-sm text-muted">
-          {ownsFees ? "All of this token's creator fees are locked to this vault on Pump.fun." : "This token's own creator fees are not locked to this vault yet."} Coins that lock here send it {fmtBps(CENTRAL_SHARE_BPS)} of theirs.
+    <>
+      <figure className="mx-auto max-w-2xl">
+        <LiveIgloo mint={c.mint} className="w-full" />
+        <figcaption className="mt-3">
+          <IglooLegend />
+        </figcaption>
+      </figure>
+      <dl className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-[1.7fr_1fr_1fr_1fr_1fr]">
+        <Tile strong label="Central Vault Balance" value={fmtSol(c.vault?.confirmedBalanceLamports, 2)} />
+        <Tile label="Ecosystem" sub="Contributions" value={`+${fmtSol(c.sharedPayouts?.lamports ?? "0", 2)}`} />
+        <Tile label="Buybacks" value={compact(bought, c.decimals, c.symbol)} />
+        <Tile label="Locked" sub="(Ice Blocks)" value={compact(locked, c.decimals, c.symbol)} />
+        <Tile label="Burned" sub="(Deep Freeze)" value={compact(burned, c.decimals, c.symbol)} />
+      </dl>
+      <dl className="mt-4 grid grid-cols-2 gap-y-6 rounded-[22px] border-2 border-line bg-surface px-6 py-5 md:grid-cols-4 md:divide-x-2 md:divide-line-soft">
+        {[
+          ["Total Igloos", fmtCount(stats.data?.registeredTokens)],
+          ["Ice Blocks Built", fmtCount(c.roundCount)],
+          ["% of Supply Frozen", frozen === null ? "—" : fmtBps(frozen)],
+          ["Igloos contributing", fmtCount(c.sharedPayouts?.coins ?? 0)],
+        ].map(([label, value]) => (
+          <div key={label} className="px-4 text-center">
+            <dt className="font-semibold text-muted">{label}</dt>
+            <dd className="display tabular mt-1 text-2xl md:text-3xl">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <div className="mx-auto mt-6 grid max-w-[90ch] gap-2 text-center text-sm text-muted">
+        <p>
+          {ownsFees ? "All of this token's creator fees are locked to this vault on Pump.fun." : "This token's own creator fees are not locked to this vault yet."} Ecosystem contributions are SOL that arrived in fee payouts shared with other coins. Buybacks are everything the vault has bought: what it burned plus what it still holds. Supply frozen is burned tokens against the supply the token had when it was registered.
         </p>
-        <Link href={`/coin/${mint}`} className={buttonStyles({ variant: "secondary", size: "sm", className: "mt-4" })}>
-          Open the central igloo
+        {c.vault && (
+          <p className="flex flex-wrap items-center justify-center gap-x-2">
+            Vault: <Address value={c.vault.address} href={c.vault.solscan} chars={6} />
+          </p>
+        )}
+        <Link href={`/coin/${c.mint}`} className={buttonStyles({ variant: "secondary", size: "sm", className: "mx-auto mt-2" })}>
+          Every block and transaction
         </Link>
       </div>
-    </Panel>
+    </>
   );
 }
 
-function Fact({ label, value, sub }: { label: string; value: string; sub?: string }) {
-  return (
-    <div>
-      <dt className="text-xs text-muted">{label}</dt>
-      <dd className="tabular mt-0.5 text-lg">{value}</dd>
-      {sub && <dd className="text-xs text-muted">{sub}</dd>}
-    </div>
-  );
+/** How close a vault's stockpile is to its next purchase, 0–100. Null when the minimum is unknown. */
+function nextBlockPercent(c: CampaignSummary): number | null {
+  const need = BigInt(c.minRoundLamports ?? "0");
+  if (need === 0n) return null;
+  const have = BigInt(c.stockpileLamports ?? "0");
+  return Number(have >= need ? 100n : (have * 100n) / need);
 }
 
 /** One coin in the village. */
 export function IglooCard({ c }: { c: CampaignSummary }) {
+  const percent = nextBlockPercent(c);
   return (
-    <Panel className="flex min-w-0 flex-col transition-colors hover:border-muted/50">
-      <Link href={`/coin/${c.mint}`} className="flex items-center gap-3 p-4 pb-3">
-        <TokenMark symbol={c.symbol} logoUri={c.logoUri} />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate font-medium">{c.name ?? "Unnamed token"}</span>
-          <span className="tabular block text-sm text-muted">{c.symbol ? `$${c.symbol}` : shortAddress(c.mint)}</span>
-        </span>
-        {c.isMain ? <span className="shrink-0 rounded-full border border-sky px-2 py-0.5 text-xs text-sky">Central</span> : <StatusBadge status={c.state} label={IGLOO_STATE[c.state]} className="shrink-0 whitespace-nowrap" />}
-      </Link>
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-line-soft px-4 py-3 text-sm">
-        {[
-          ["Snow gathered", fmtSol(c.solReceivedLamports, 3)],
-          ["Spent on blocks", fmtSol(c.solSpentLamports, 3)],
-          ["Blocks built", fmtCount(c.roundCount)],
-          ["Last block", timeAgo(c.lastRoundAt)],
-        ].map(([label, value]) => (
-          <div key={label}>
-            <dt className="text-xs text-muted">{label}</dt>
-            <dd className="tabular mt-0.5">{value}</dd>
-          </div>
-        ))}
-      </dl>
-      <div className="mt-auto border-t border-line-soft px-4 py-2.5">
-        <Address value={c.mint} href={solscanAccount(c.mint)} chars={6} className="text-muted" />
+    <Link href={`/coin/${c.mint}`} className="flex min-w-0 flex-col items-center rounded-[26px] border-2 border-line bg-surface px-6 py-6 text-center transition-colors hover:border-flow">
+      <IglooFigure count={c.roundCount} className="h-24" label={`${c.roundCount} block${c.roundCount === 1 ? "" : "s"} built.`} />
+      <p className="display mt-3 max-w-full truncate text-2xl">{c.symbol ? `$${c.symbol}` : (c.name ?? "Unnamed")}</p>
+      <div className="mt-3 flex w-full items-center gap-3" title="SOL in the vault against the minimum it needs for its next purchase">
+        <div className="h-3 flex-1 overflow-hidden rounded-full bg-line-soft" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? 0} aria-label="Stockpile towards the next block">
+          <div className="h-full rounded-full bg-[var(--color-ice-edge)]" style={{ width: `${percent ?? 0}%` }} />
+        </div>
+        <span className="tabular w-11 text-right font-semibold">{percent === null ? "—" : `${percent}%`}</span>
       </div>
-    </Panel>
+      <p className="mt-1 text-xs text-muted">
+        to the next block · {fmtCount(c.roundCount)} built{c.lastRoundAt ? ` · last ${timeAgo(c.lastRoundAt)}` : ""}
+      </p>
+      <span className="mt-4 rounded-full bg-sky-dim px-4 py-1.5 font-semibold text-sky">{c.isMain ? "Central Igloo" : iglooState(c.state, c.roundCount)}</span>
+    </Link>
   );
 }
 
-export function Village({ limit = 6 }: { limit?: number }) {
+export function Village({ limit = 8 }: { limit?: number }) {
   const { data, isLoading, error, refetch } = useQuery({ queryKey: ["tokens", "village", limit], queryFn: () => api<Page<CampaignSummary>>(`/v1/tokens?limit=${limit}&sort=spend`) });
-  if (isLoading) return <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{Array.from({ length: 3 }, (_, i) => <Skeleton key={i} className="h-52" />)}</div>;
+  if (isLoading) return <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">{Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-64 rounded-[26px]" />)}</div>;
   if (error) return <ErrorState detail={error.message} onRetry={() => void refetch()} />;
   if (!data?.items.length) {
     return (
@@ -358,7 +473,7 @@ export function Village({ limit = 6 }: { limit?: number }) {
         title="The village is empty"
         action={
           <Link href="/launch" className="text-sm text-sky hover:underline">
-            Launch the first coin
+            Build the first igloo
           </Link>
         }
       >
@@ -367,7 +482,7 @@ export function Village({ limit = 6 }: { limit?: number }) {
     );
   }
   return (
-    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+    <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
       {data.items.map((c) => (
         <IglooCard key={c.campaignId} c={c} />
       ))}
@@ -375,28 +490,32 @@ export function Village({ limit = 6 }: { limit?: number }) {
   );
 }
 
-export function VillageStats() {
-  const { data, isLoading, error, refetch } = useQuery({ queryKey: ["stats"], queryFn: () => api<Stats>("/v1/stats"), refetchInterval: 30_000 });
-  if (error) return <ErrorState title="The figures are unavailable" detail={error.message} onRetry={() => void refetch()} />;
-  const figures: Array<[string, string, string]> = [
-    ["Igloos", fmtCount(data?.registeredTokens), "coins registered"],
-    ["Snow gathered", fmtSol(data?.totalSolReceivedLamports, 3), "SOL received by vaults"],
-    ["Spent on blocks", fmtSol(data?.totalSolSpentLamports, 3), "purchases and network fees"],
-    ["Blocks built", fmtCount(data?.completedRounds), "completed purchases"],
-    ["Burns", fmtCount(data?.confirmedBurns ?? 0), "confirmed burn transactions"],
+/** The top of the Village page: the central igloo between its name and three real figures. */
+export function VillageHeader() {
+  const stats = useQuery({ queryKey: ["stats"], queryFn: () => api<Stats>("/v1/stats"), refetchInterval: 30_000 });
+  const central = useCentral();
+  const c = central.data;
+  const frozen = c ? frozenBps(c) : null;
+  const pills: Array<[string, string]> = [
+    [`${fmtCount(stats.data?.registeredTokens)} Igloos`, "in the Village"],
+    [fmtCount(stats.data?.completedRounds), "ice blocks built"],
+    [frozen === null ? "—" : fmtBps(frozen), c?.symbol ? `of $${c.symbol} supply frozen` : "of main token supply frozen"],
   ];
   return (
-    <div>
-      <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line bg-line md:grid-cols-5">
-        {figures.map(([label, value, sub]) => (
-          <div key={label} className="bg-ink px-5 py-4 max-md:last:col-span-2">
-            <dt className="text-xs text-muted">{label}</dt>
-            <dd className="tabular mt-1 text-xl">{isLoading ? <Skeleton className="h-6 w-20" /> : value}</dd>
-            <dd className="text-xs text-muted">{sub}</dd>
+    <div className="grid items-center gap-8 lg:grid-cols-[1fr_1.5fr_1fr]">
+      <Link href="/central" className="mx-auto rounded-[40px] border-2 border-line bg-sky-dim px-10 py-5 text-center transition-colors hover:border-flow">
+        <span className="block font-semibold">The Central Igloo</span>
+        <span className="display block text-3xl">{c?.symbol ? `$${c.symbol}` : "not built yet"}</span>
+      </Link>
+      {MAIN_TOKEN_MINT && c ? <LiveIgloo mint={MAIN_TOKEN_MINT} className="mx-auto w-full max-w-lg" /> : <IglooFigure blocks={[]} className="mx-auto w-full max-w-lg" label="The central igloo, not built yet." />}
+      <dl className="grid gap-3">
+        {pills.map(([value, label]) => (
+          <div key={label} className="flex flex-col-reverse rounded-full border-2 border-line bg-surface px-7 py-2.5">
+            <dt className="text-sm text-muted">{label}</dt>
+            <dd className="display tabular text-xl">{stats.isLoading ? <Skeleton className="h-6 w-24" /> : value}</dd>
           </div>
         ))}
       </dl>
-      <p className="mt-2 text-xs text-muted">Read from recorded on-chain transactions{data ? `, updated ${timeAgo(data.asOf)}` : ""}. Burned amounts are shown per coin; amounts of different tokens are never added together.</p>
     </div>
   );
 }

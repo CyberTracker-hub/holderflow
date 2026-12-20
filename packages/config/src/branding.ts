@@ -11,19 +11,19 @@ export const brand = {
   heroHeadline: process.env.NEXT_PUBLIC_BRAND_HERO || "Snow falls. Igloos are built.",
   heroSubheadline:
     process.env.NEXT_PUBLIC_BRAND_HERO_SUB ||
-    "Launch a Pump.fun coin whose creator fees are locked to a vault. The vault can only buy the coin back and burn it, and every step is a transaction anyone can open.",
+    "A launchpad powered by creator fees. Launch your token, build your Igloo, and become part of the Village.",
   supportUrl: process.env.NEXT_PUBLIC_BRAND_SUPPORT_URL || "",
   theme: {
-    background: "#060B14",
-    backgroundSecondary: "#0A1320",
-    card: "#0F1B2C",
-    border: "#1F3147",
-    primary: "#BFE6FF",
-    secondary: "#5CB6FF",
-    text: "#EEF5FB",
-    textSecondary: "#8196AE",
-    warning: "#F5B942",
-    error: "#FF5D6C",
+    background: "#FDFAF4",
+    backgroundSecondary: "#F1F6F9",
+    card: "#FFFFFF",
+    border: "#B5D9EE",
+    primary: "#3D93C6",
+    secondary: "#1D6C9C",
+    text: "#131517",
+    textSecondary: "#5A6672",
+    warning: "#B8730F",
+    error: "#C9364A",
   },
 } as const;
 

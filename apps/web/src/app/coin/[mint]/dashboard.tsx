@@ -31,8 +31,8 @@ interface Series {
 const STALE_AFTER_MS = 30 * 60_000;
 /** For pixel positions only. Exact values are always shown from the integer strings. */
 const sol = (lamports: string) => Number(BigInt(lamports) / 1_000n) / 1_000_000;
-const axis = { stroke: "#8196ae", fontSize: 11, tickLine: false, axisLine: { stroke: "#1f3147" } } as const;
-const tooltip = { contentStyle: { background: "#0f1b2c", border: "1px solid #1f3147", borderRadius: 6, fontSize: 12 }, labelStyle: { color: "#8196ae" }, cursor: { fill: "#152438" } } as const;
+const axis = { stroke: "#5a6672", fontSize: 11, tickLine: false, axisLine: { stroke: "#b5d9ee" } } as const;
+const tooltip = { contentStyle: { background: "#ffffff", border: "1px solid #b5d9ee", borderRadius: 6, fontSize: 12 }, labelStyle: { color: "#5a6672" }, cursor: { fill: "#dcebf4" } } as const;
 
 function ChartFrame({ title, source, empty, children }: { title: string; source: string; empty: boolean; children: React.ReactNode }) {
   return (
@@ -58,46 +58,46 @@ function Charts({ mint, burn = false }: { mint: string; burn?: boolean }) {
       {!burn && <ChartFrame title="Recipients reached, cumulative" source={source} empty={s.recipientGrowth.length === 0}>
         <ResponsiveContainer>
           <LineChart data={s.recipientGrowth.map((p) => ({ ...p, label: `#${p.round}` }))}>
-            <CartesianGrid stroke="#152438" vertical={false} />
+            <CartesianGrid stroke="#dcebf4" vertical={false} />
             <XAxis dataKey="label" {...axis} />
             <YAxis allowDecimals={false} width={36} {...axis} />
             <Tooltip {...tooltip} />
-            <Line type="stepAfter" dataKey="cumulative" name="Wallets reached" stroke="#bfe6ff" strokeWidth={2} dot={false} isAnimationActive={false} />
+            <Line type="stepAfter" dataKey="cumulative" name="Wallets reached" stroke="#3d93c6" strokeWidth={2} dot={false} isAnimationActive={false} />
           </LineChart>
         </ResponsiveContainer>
       </ChartFrame>}
       {!burn && <ChartFrame title="Retention of observed recipients" source={source} empty={s.retention.filter((p) => p.retentionBps !== null).length === 0}>
         <ResponsiveContainer>
           <LineChart data={s.retention.filter((p) => p.retentionBps !== null).map((p) => ({ label: label(p.at), pct: Number(p.retentionBps) / 100, observed: p.observed }))}>
-            <CartesianGrid stroke="#152438" vertical={false} />
+            <CartesianGrid stroke="#dcebf4" vertical={false} />
             <XAxis dataKey="label" {...axis} />
             <YAxis domain={[0, 100]} unit="%" width={40} {...axis} />
             <Tooltip {...tooltip} />
-            <Line type="monotone" dataKey="pct" name="Retention %" stroke="#5cb6ff" strokeWidth={2} dot={false} isAnimationActive={false} />
+            <Line type="monotone" dataKey="pct" name="Retention %" stroke="#7fbfe3" strokeWidth={2} dot={false} isAnimationActive={false} />
           </LineChart>
         </ResponsiveContainer>
       </ChartFrame>}
       <ChartFrame title={burn ? "Snow gathered (SOL received)" : "SOL received"} source={source} empty={s.inflow.length === 0}>
         <ResponsiveContainer>
           <BarChart data={s.inflow.map((p) => ({ label: label(p.at), sol: sol(p.lamports), exact: fmtSol(p.lamports, 9), source: p.source.toLowerCase().replace(/_/g, " ") }))}>
-            <CartesianGrid stroke="#152438" vertical={false} />
+            <CartesianGrid stroke="#dcebf4" vertical={false} />
             <XAxis dataKey="label" {...axis} />
             <YAxis width={44} {...axis} />
             <Tooltip {...tooltip} formatter={(_v, _n, item) => [(item.payload as { exact: string }).exact, (item.payload as { source: string }).source]} />
-            <Bar dataKey="sol" fill="#5cb6ff" radius={[2, 2, 0, 0]} isAnimationActive={false} />
+            <Bar dataKey="sol" fill="#7fbfe3" radius={[2, 2, 0, 0]} isAnimationActive={false} />
           </BarChart>
         </ResponsiveContainer>
       </ChartFrame>
       <ChartFrame title={burn ? "SOL spent per block" : "SOL spent per round"} source={source} empty={s.expenditure.length === 0}>
         <ResponsiveContainer>
           <BarChart data={s.expenditure.map((p) => ({ label: `#${p.round}`, Purchase: sol(p.purchaseLamports), "Account rent": sol(p.rentLamports), "Network fees": sol(p.feesLamports) }))}>
-            <CartesianGrid stroke="#152438" vertical={false} />
+            <CartesianGrid stroke="#dcebf4" vertical={false} />
             <XAxis dataKey="label" {...axis} />
             <YAxis width={44} {...axis} />
             <Tooltip {...tooltip} />
-            <Bar dataKey="Purchase" stackId="a" fill="#bfe6ff" isAnimationActive={false} />
+            <Bar dataKey="Purchase" stackId="a" fill="#3d93c6" isAnimationActive={false} />
             <Bar dataKey="Account rent" stackId="a" fill="#f5b942" isAnimationActive={false} />
-            <Bar dataKey="Network fees" stackId="a" fill="#8196ae" radius={[2, 2, 0, 0]} isAnimationActive={false} />
+            <Bar dataKey="Network fees" stackId="a" fill="#5a6672" radius={[2, 2, 0, 0]} isAnimationActive={false} />
           </BarChart>
         </ResponsiveContainer>
       </ChartFrame>

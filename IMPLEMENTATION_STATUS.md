@@ -118,6 +118,10 @@ The comparison is done on integers (`spent × line.tokens ≥ line.lamports × b
 - The 30% reaches the central vault when the coin's fee payout is triggered (the coin's own vault does it); it is booked by the indexer like any deposit. Tested with a stand-in transaction, not with Pump.fun's.
 - Legal review. A main token whose vault receives a share of every other coin's fees should be looked at by a lawyer before public promotion.
 
+**Site design (second pass, same day).** The site was restyled to the operator's mockups: warm white ground, chunky display headings (Titan One, body in Figtree, both bundled from npm, no font request to a third party), pale ice-blue surfaces, pill buttons, and an igloo drawn in that style. New pages `/blueprint` (Gather → Stockpile → Build → Freeze, then seal/fracture and the split) and `/central` (the main token's vault). The header is the logo, a pill of four links and the wallet button. Every number on these pages comes from the API: creator fees collected (deposits classified as creator fees), blocks built, igloos, share of the main token's supply burned (burned ÷ supply read at registration), what the central vault received in payouts shared with other coins, and each coin's stockpile against its purchase minimum. The mockups' sample figures are not in the code. The home-page igloo with a face is a mascot illustration and stands for no data; the igloos on the central, village and coin pages are drawn from real purchases and stay bare where nothing was bought.
+
+Checked in a headless browser against a local fixture API at 1536 px and 390 px wide. The 10 browser tests (which run the site in `enrolled` mode against a full local stack) were not rerun after the redesign; one expectation (the home heading) was updated by hand.
+
 **To switch a deployment to this model** see LANSERING.md, "IGLOO-modellen".
 
 ## Definition of done (from the brief)

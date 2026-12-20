@@ -1,121 +1,129 @@
 import { brand } from "@holderflow/config/branding";
-import { buttonStyles } from "@holderflow/ui/variants";
+import { buttonStyles, cn } from "@holderflow/ui/variants";
 import Link from "next/link";
-import { CENTRAL_SHARE_BPS, MAIN_TOKEN_MINT } from "@/lib/api";
+import { CENTRAL_SHARE_BPS } from "@/lib/api";
 import { fmtBps } from "@/lib/format";
-import { LiveActivity, SectionHeading } from "./home";
-import { CentralIgloo, Cycle, FeeSplit, IglooFigure, IglooLegend, LiveIgloo, SealOrFracture, Village, VillageStats } from "./igloo";
+import { LiveActivity } from "./home";
+import { BlueprintSteps, Eyebrow, FeeSplit, Hills, HomeStats, IglooFigure, SealOrFracture, Sparkle, Village } from "./igloo";
 
-/** Snow over the hero. Decoration only: it is not fed by anything and stops for reduced motion. */
-function Snowfall() {
-  const flakes = [
-    [6, 0, 2], [14, 5, 3], [23, 9, 2], [31, 2, 2], [38, 11, 3], [47, 6, 2], [55, 1, 3], [63, 8, 2], [71, 4, 2], [79, 12, 3], [87, 7, 2], [94, 3, 2],
-  ] as const;
+/** A page title in the big display face, centred, with an optional line under it. */
+export function PageTitle({ title, sub, eyebrow, hills = false }: { title: string; sub?: string; eyebrow?: React.ReactNode; hills?: boolean }) {
   return (
-    <div className="pointer-events-none absolute inset-0 overflow-hidden motion-reduce:hidden" aria-hidden>
-      {flakes.map(([left, delay, size]) => (
-        <span key={left} className="absolute -top-2 animate-snow rounded-full bg-flow/50" style={{ left: `${left}%`, width: size, height: size, animationDelay: `-${delay}s`, animationDuration: `${12 + (left % 5) * 2}s` }} />
-      ))}
+    <header className="relative text-center">
+      {hills && <Hills className="absolute bottom-0 left-0 hidden w-64 md:block" />}
+      {hills && <Hills flip className="absolute right-0 bottom-0 hidden w-64 md:block" />}
+      {eyebrow && <div className="mb-5">{eyebrow}</div>}
+      <h1 className="relative text-5xl md:text-6xl">{title}</h1>
+      {sub && <p className="relative mx-auto mt-4 max-w-[52ch] text-xl text-muted">{sub}</p>}
+    </header>
+  );
+}
+
+export function Heading({ title, sub }: { title: string; sub?: string }) {
+  return (
+    <div className="mb-6">
+      <h2 className="text-4xl">{title}</h2>
+      {sub && <p className="mt-2 max-w-[70ch] text-lg text-muted">{sub}</p>}
+    </div>
+  );
+}
+
+/** The few things this does not do, said plainly. Shown on the home page and on The Blueprint. */
+export function Limits() {
+  return (
+    <div className="grid gap-6 rounded-[28px] bg-ink-2 p-7 md:grid-cols-3 md:p-9">
+      <h2 className="text-3xl">What this does not do</h2>
+      <ul className="grid gap-2.5 text-muted md:col-span-2 md:grid-cols-2">
+        <li>Buying and burning does not guarantee a price, a floor or any return.</li>
+        <li>A burn removes tokens from the supply. It does not add value to the ones that remain.</li>
+        <li>"Locked" means held by the coin's vault, whose key is kept by this site's signing service. It is not a lock enforced by a program on-chain.</li>
+        <li>Fees only arrive while people trade the coin. No trades, no snow.</li>
+        <li>Network fees are paid from the vault and reduce what it can buy.</li>
+        <li>Blockchain transactions, fee locks and burns cannot be undone.</li>
+      </ul>
     </div>
   );
 }
 
 export function IglooHome() {
-  const own = 10_000 - CENTRAL_SHARE_BPS;
+  const [first, ...rest] = brand.heroHeadline.split(". ");
   return (
     <>
-      <section className="relative overflow-hidden border-b border-line">
-        <Snowfall />
-        <div className="container-page relative grid items-center gap-10 py-16 md:grid-cols-[1.05fr_1fr] md:py-24">
-          <div>
-            <h1 className="text-4xl md:text-5xl">{brand.heroHeadline}</h1>
-            <p className="mt-5 max-w-[48ch] text-lg text-muted">{brand.heroSubheadline}</p>
-            <div className="mt-8 flex flex-wrap gap-3">
-              <Link href="/launch" className={buttonStyles({ size: "lg" })}>
-                Launch a coin
-              </Link>
-              <Link href="/register" className={buttonStyles({ variant: "secondary", size: "lg" })}>
-                Register an existing coin
-              </Link>
-            </div>
-            <Link href="/explore" className="mt-5 inline-block text-sm text-sky underline-offset-4 hover:underline">
-              Walk through the village
-            </Link>
+      <section className="relative overflow-hidden">
+        <div className="container-page relative pt-10 text-center md:pt-12">
+          <Eyebrow dot>The self-building launchpad</Eyebrow>
+          <h1 className="mt-6 text-5xl leading-[0.98] md:text-[6.4rem]">
+            {rest.length ? (
+              <>
+                {first}.<br />
+                {rest.join(". ")}
+              </>
+            ) : (
+              brand.heroHeadline
+            )}
+          </h1>
+          <p className="mx-auto mt-6 max-w-[40ch] text-xl text-muted md:text-2xl">{brand.heroSubheadline}</p>
+          <Link href="/launch" className={cn(buttonStyles({ size: "lg" }), "display mt-8 h-[4.5rem] px-10 text-2xl md:px-14 md:text-3xl")}>
+            Build an Igloo
+            <svg viewBox="0 0 24 24" className="size-7" aria-hidden>
+              <path d="M4 12h15m-6-6 6 6-6 6" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </Link>
+        </div>
+        <div className="relative mt-6">
+          <Hills className="absolute bottom-6 left-0 w-[38%] max-w-[560px]" />
+          <Hills flip className="absolute right-0 bottom-6 w-[38%] max-w-[560px]" />
+          <div className="relative mx-auto w-[min(34rem,86vw)]">
+            <IglooFigure art face className="w-full" label="The igloo mascot." />
+            <Sparkle className="absolute top-0 -right-4 size-14" />
           </div>
-          <figure className="min-w-0">
-            {MAIN_TOKEN_MINT ? <LiveIgloo mint={MAIN_TOKEN_MINT} className="w-full" /> : <IglooFigure blocks={[]} className="w-full" label="An unbuilt igloo: the central igloo has no blocks yet." />}
-            <figcaption className="mt-3">
-              <p className="text-sm text-muted">{MAIN_TOKEN_MINT ? "The central igloo, drawn from its vault's own purchases. One block per purchase." : "The central igloo. It has no blocks yet: the drawing fills in from real purchases, one block each."}</p>
-              <div className="mt-2">
-                <IglooLegend />
-              </div>
-            </figcaption>
-          </figure>
+        </div>
+        <div className="container-page pt-6 pb-4">
+          <HomeStats />
+          <p className="mt-5 text-center text-xs text-muted">Live figures, read from recorded on-chain transactions.</p>
         </div>
       </section>
 
       <div className="container-page">
-        <section className="pt-10" aria-label="Village figures">
-          <VillageStats />
+        <section className="pt-24">
+          <Heading title="How IGLOO works" sub="Creator fees turn trading activity into a self-building ecosystem." />
+          <BlueprintSteps />
+          <Link href="/blueprint" className={buttonStyles({ variant: "secondary", className: "mt-6" })}>
+            Read The Blueprint
+          </Link>
         </section>
 
-        <section className="pt-20">
-          <SectionHeading title="How an igloo is built" description="Six steps that repeat for as long as the coin is traded. Each one leaves a transaction anyone can open." />
-          <Cycle />
+        <section className="grid gap-8 pt-24 lg:grid-cols-2 lg:items-start">
+          <div>
+            <Heading title="Fracture or seal" sub="After every purchase the price the vault paid is compared with the price it paid last time. The rule is fixed and the same for every coin." />
+            <SealOrFracture />
+          </div>
+          <div>
+            <Heading title="Where the fees go" sub={CENTRAL_SHARE_BPS > 0 ? `${fmtBps(10_000 - CENTRAL_SHARE_BPS)} builds the coin's own igloo. ${fmtBps(CENTRAL_SHARE_BPS)} builds the central one.` : "All of a coin's creator fees build its own igloo."} />
+            <FeeSplit />
+          </div>
         </section>
 
-        <section className="pt-20">
-          <SectionHeading title="Fracture or seal" description="The line is the price the vault paid at its previous purchase. The rule is fixed in the code and the same for every coin." />
-          <SealOrFracture />
+        <section className="pt-24">
+          <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+            <div>
+              <h2 className="text-4xl">Active Builders</h2>
+              <p className="mt-2 text-lg text-muted">Launched tokens currently building their igloos.</p>
+            </div>
+            <Link href="/explore" className={buttonStyles({ variant: "secondary" })}>
+              View All Igloos
+            </Link>
+          </div>
+          <Village limit={4} />
         </section>
 
-        <section className="pt-20">
-          <SectionHeading
-            title="Where the creator fees go"
-            description={CENTRAL_SHARE_BPS > 0 ? `${fmtBps(own)} builds the coin's own igloo. ${fmtBps(CENTRAL_SHARE_BPS)} builds the central one.` : "All of a coin's creator fees build its own igloo."}
-          />
-          <FeeSplit />
-        </section>
-
-        {CENTRAL_SHARE_BPS > 0 && (
-          <section className="pt-20">
-            <SectionHeading title="The central igloo" description="The main token's vault. Every coin in the village adds snow to it." />
-            <CentralIgloo />
-          </section>
-        )}
-
-        <section className="pt-20">
-            <SectionHeading
-              title="The village"
-              description="Every coin registered here, ordered by how much its vault has spent."
-              action={
-                <Link href="/explore" className="text-sm text-sky hover:underline">
-                  See every igloo
-                </Link>
-              }
-            />
-            <Village limit={6} />
-        </section>
-
-        <section className="max-w-3xl pt-20">
-          <SectionHeading title="Live activity" description="Confirmed transactions only. The list updates without a refresh." />
+        <section className="max-w-3xl pt-24">
+          <Heading title="Live activity" sub="Confirmed transactions only. The list updates without a refresh." />
           <LiveActivity />
         </section>
 
-        <section className="pt-20">
-          <div className="grid gap-6 rounded-lg border border-line p-6 md:grid-cols-3 md:p-8">
-            <div className="md:col-span-1">
-              <h2 className="text-xl">What this does not do</h2>
-            </div>
-            <ul className="grid gap-2 text-sm text-muted md:col-span-2 md:grid-cols-2">
-              <li>Buying and burning does not guarantee a price, a floor or any return.</li>
-              <li>A burn removes tokens from the supply. It does not put value into the ones that remain.</li>
-              <li>"Locked" means held by the coin's vault, whose key is kept by this site's signing service. It is not a lock enforced by a program on-chain.</li>
-              <li>Fees only arrive while people trade the coin. No trades, no snow.</li>
-              <li>Network fees are paid from the vault and reduce what it can buy.</li>
-              <li>Blockchain transactions, fee locks and burns cannot be undone.</li>
-            </ul>
-          </div>
+        <section className="pt-24">
+          <Limits />
         </section>
       </div>
     </>

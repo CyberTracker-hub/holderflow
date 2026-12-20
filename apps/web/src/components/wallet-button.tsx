@@ -68,13 +68,13 @@ export function WalletButton() {
     <>
       {address ? (
         <div className="relative" ref={menuRef}>
-          <Button variant="secondary" size="sm" onClick={() => setMenu((open) => !open)} aria-haspopup="menu" aria-expanded={menu}>
+          <Button variant="secondary" size={BURNS ? "md" : "sm"} className={BURNS ? "h-10 px-3 text-sm md:h-12 md:px-6 md:text-lg" : undefined} onClick={() => setMenu((open) => !open)} aria-haspopup="menu" aria-expanded={menu}>
             <span className={`size-2 rounded-full ${signedIn ? "bg-flow" : "bg-muted"}`} aria-hidden />
             <span className="tabular">{shortAddress(address)}</span>
             <ChevronDown className="size-3.5" aria-hidden />
           </Button>
           {menu && (
-            <div role="menu" className="absolute right-0 z-50 mt-2 w-64 rounded-lg border border-line bg-surface p-1.5 shadow-2xl shadow-black/60">
+            <div role="menu" className="absolute right-0 z-50 mt-2 w-64 rounded-lg border border-line bg-surface p-1.5 shadow-2xl shadow-sky/20">
               <p className="px-2.5 pt-1.5 pb-2 text-xs text-muted">{signedIn ? "Signed in. You can manage your campaigns." : "Connected. Sign in to manage campaigns."}</p>
               {!signedIn && (
                 <button role="menuitem" disabled={busy} onClick={() => run(session.signIn)} className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-ink-2">
@@ -109,7 +109,7 @@ export function WalletButton() {
           )}
         </div>
       ) : (
-        <Button size="sm" onClick={() => setPicker(true)} loading={connecting}>
+        <Button size={BURNS ? "md" : "sm"} className={BURNS ? "h-10 px-4 text-sm font-bold md:h-14 md:px-8 md:text-lg" : undefined} onClick={() => setPicker(true)} loading={connecting}>
           <Wallet className="size-4" aria-hidden /> Connect wallet
         </Button>
       )}

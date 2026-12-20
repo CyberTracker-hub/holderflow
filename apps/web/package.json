@@ -12,6 +12,8 @@
     "e2e": "playwright test"
   },
   "dependencies": {
+    "@fontsource-variable/figtree": "^5.3.1",
+    "@fontsource/titan-one": "^5.3.1",
     "@holderflow/config": "workspace:*",
     "@holderflow/core": "workspace:*",
     "@holderflow/types": "workspace:*",
@@ -21,23 +23,23 @@
     "@solana/web3.js": "^1.98.4",
     "@tanstack/react-query": "^5.90.0",
     "bs58": "^6.0.0",
+    "framer-motion": "^12.23.0",
     "geist": "^1.5.1",
     "lucide-react": "^0.577.0",
     "next": "^16.0.0",
+    "qrcode": "^1.5.4",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "zod": "^4.1.12",
-    "framer-motion": "^12.23.0",
     "recharts": "^3.2.0",
-    "zustand": "^5.0.8",
-    "qrcode": "^1.5.4"
+    "zod": "^4.1.12",
+    "zustand": "^5.0.8"
   },
   "devDependencies": {
+    "@playwright/test": "^1.56.0",
     "@tailwindcss/postcss": "^4.1.0",
+    "@types/qrcode": "^1.5.5",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
-    "tailwindcss": "^4.1.0",
-    "@types/qrcode": "^1.5.5",
-    "@playwright/test": "^1.56.0"
+    "tailwindcss": "^4.1.0"
   }
 }

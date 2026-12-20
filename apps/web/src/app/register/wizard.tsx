@@ -47,7 +47,7 @@ function Stepper({ step }: { step: number }) {
     <ol className="mb-8 grid gap-2 text-sm sm:grid-cols-3 lg:grid-cols-6">
       {STEPS.map((label, i) => (
         <li key={label} aria-current={i === step ? "step" : undefined} className={cn("flex items-center gap-2 rounded-md border px-3 py-2", i === step ? "border-flow/50 bg-flow/5 text-text" : i < step ? "border-line text-text" : "border-line-soft text-muted")}>
-          <span className={cn("tabular grid size-5 shrink-0 place-items-center rounded-full border text-xs", i < step ? "border-flow bg-flow text-ink" : i === step ? "border-flow text-flow" : "border-line")}>{i < step ? <Check className="size-3" /> : i + 1}</span>
+          <span className={cn("tabular grid size-5 shrink-0 place-items-center rounded-full border text-xs", i < step ? "border-flow bg-flow text-white" : i === step ? "border-flow text-flow" : "border-line")}>{i < step ? <Check className="size-3" /> : i + 1}</span>
           <span className="truncate">{label}</span>
         </li>
       ))}
@@ -386,7 +386,7 @@ export function RegisterWizard({ initialMint }: { initialMint: string }) {
               By confirming you sign one message. It authorizes this site to create a campaign for this token under your wallet, and nothing else: it cannot move funds from your wallet and grants no token approvals.
             </Notice>
             <label className="flex items-start gap-2.5 text-sm">
-              <input type="checkbox" className="mt-1 size-4 accent-[#bfe6ff]" checked={w.accepted} onChange={(e) => w.set({ accepted: e.target.checked })} />
+              <input type="checkbox" className="mt-1 size-4 accent-[#3d93c6]" checked={w.accepted} onChange={(e) => w.set({ accepted: e.target.checked })} />
               <span>I have read and accept the risk disclosure, and I understand the vault is custodial.</span>
             </label>
           </div>

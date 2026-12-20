@@ -28,7 +28,7 @@ type Phase = { name: "form" } | { name: "review"; prepared: Prepared; mint: Keyp
 
 const MAX_IMAGE = 2 * 1024 * 1024;
 
-export function Launch() {
+export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
   const router = useRouter();
   const wallet = useWallet();
   const session = useSession();
@@ -129,8 +129,8 @@ export function Launch() {
   const enough = required !== null && held !== null ? held >= required : held === 0n ? false : null;
 
   return (
-    <div className="grid gap-8 lg:grid-cols-[1.3fr_1fr]">
-      <Panel className="p-6">
+    <div className={stacked ? "grid gap-6" : "grid gap-8 lg:grid-cols-[1.3fr_1fr]"}>
+      <Panel className={stacked ? "border-0 p-0" : "p-6"}>
         {phase.name === "done" ? (
           <div className="grid gap-4">
             <Notice tone="good" title="Token created">
@@ -197,7 +197,7 @@ export function Launch() {
               void prepare();
             }}
           >
-            <div className="grid gap-5 sm:grid-cols-2">
+            <div className={stacked ? "grid gap-5" : "grid gap-5 sm:grid-cols-2"}>
               <Field label="Token name" htmlFor="name" hint="Up to 32 characters.">
                 <Input id="name" required maxLength={32} value={form.name} onChange={set("name")} />
               </Field>
@@ -206,7 +206,7 @@ export function Launch() {
               </Field>
             </div>
             <Field label="Description" htmlFor="description">
-              <textarea id="description" maxLength={1000} rows={3} value={form.description} onChange={set("description")} className="w-full rounded-md border border-line bg-ink-2 px-3 py-2 text-base focus:border-sky" />
+              <textarea id="description" maxLength={1000} rows={3} value={form.description} onChange={set("description")} className="w-full rounded-[16px] border-2 border-[var(--color-ice-edge)] bg-[#f6fafd] px-4 py-3 text-base focus:border-flow" />
             </Field>
             {hasStorage ? (
               <Field label="Token image" htmlFor="image" hint="PNG, JPEG, GIF or WebP, up to 2 MB. The file type is checked from its contents.">
@@ -229,14 +229,14 @@ export function Launch() {
               </Field>
             </div>
             <label className="flex items-start gap-2.5 text-sm">
-              <input type="checkbox" className="mt-1 size-4 accent-[#bfe6ff]" checked={registerAfter} onChange={(e) => setRegisterAfter(e.target.checked)} />
+              <input type="checkbox" className="mt-1 size-4 accent-[#3d93c6]" checked={registerAfter} onChange={(e) => setRegisterAfter(e.target.checked)} />
               <span>
                 After launch, continue to campaign registration.
                 <span className="block text-muted">Launching alone starts no campaign and routes no fees.</span>
               </span>
             </label>
-            <Button type="submit" loading={busy} disabled={!address}>
-              {address ? (signedIn ? "Prepare launch" : "Sign in and prepare launch") : "Connect a wallet to continue"}
+            <Button type="submit" size={stacked ? "lg" : "md"} className={stacked ? "display h-[4.5rem] text-2xl md:text-3xl" : undefined} loading={busy} disabled={!address}>
+              {address ? (signedIn ? (stacked ? "Launch Igloo" : "Prepare launch") : "Sign in and prepare launch") : "Connect a wallet to continue"}
             </Button>
           </form>
         )}

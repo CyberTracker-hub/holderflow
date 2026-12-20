@@ -12,7 +12,7 @@ const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 
 test("home shows real statistics, the labeled illustration and confirmed activity", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Turn trading fees into distribution.");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Snow falls. Igloos are built.");
   await expect(page.getByText("Illustration of the mechanism. Not live data.")).toBeVisible();
   const stats = page.getByLabel("Network statistics");
   await expect(stats.getByText("Unique wallets reached")).toBeVisible();
