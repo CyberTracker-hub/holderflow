@@ -5,6 +5,8 @@
  */
 export const brand = {
   name: process.env.NEXT_PUBLIC_BRAND_NAME || "IGLOO",
+  /** The project's account on X. Shown in the header and footer. Set NEXT_PUBLIC_BRAND_X_URL to "-" to hide it. */
+  xUrl: (process.env.NEXT_PUBLIC_BRAND_X_URL || "https://x.com/igloodotfun").replace(/^-$/, ""),
   ticker: process.env.NEXT_PUBLIC_BRAND_TICKER || "IGLOO",
   tagline: process.env.NEXT_PUBLIC_BRAND_TAGLINE || "Snow falls. Igloos are built.",
   secondaryTagline: process.env.NEXT_PUBLIC_BRAND_SECONDARY_TAGLINE || "Creator fees that buy the coin back and burn it.",

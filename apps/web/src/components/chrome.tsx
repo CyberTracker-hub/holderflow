@@ -34,6 +34,9 @@ const LINKS: ReadonlyArray<readonly [string, string]> = BURNS
       ["/docs", "Documentation"],
     ];
 
+/** The handle from the brand's X address, without the @. Empty when no address is set. */
+const X_HANDLE = brand.xUrl ? (brand.xUrl.replace(/\/+$/, "").split("/").pop() ?? "") : "";
+
 const TICKER_TYPES = new Set(["campaign.registered", "distribution.confirmed", "burn.confirmed", "deposit.confirmed", "swap.confirmed", "round.completed"]);
 
 /** Strip above the navigation. Shows confirmed on-chain events only; empty when there are none. */
@@ -204,6 +207,11 @@ export function Chrome() {
             ))}
           </ul>
           <div className="ml-auto flex shrink-0 items-center gap-1 md:gap-2 xl:ml-0">
+            {X_HANDLE && (
+              <a href={brand.xUrl} target="_blank" rel="noreferrer noopener" className="hidden h-12 items-center rounded-full border-2 border-line px-5 text-base font-bold text-text hover:border-flow md:inline-flex 2xl:h-14 2xl:px-6 2xl:text-lg" aria-label={`${brand.name} on X: @${X_HANDLE}`}>
+                @{X_HANDLE}
+              </a>
+            )}
             <WalletButton />
             <button className="grid size-11 place-items-center rounded-full hover:bg-sky-dim xl:hidden" onClick={() => setMobile((m) => !m)} aria-label={mobile ? "Close menu" : "Open menu"} aria-expanded={mobile}>
               {mobile ? <X className="size-6" /> : <Menu className="size-6" />}
@@ -217,6 +225,11 @@ export function Chrome() {
                 {label}
               </Link>
             ))}
+            {X_HANDLE && (
+              <a href={brand.xUrl} target="_blank" rel="noreferrer noopener" className="rounded-full px-5 py-3 text-lg font-semibold hover:bg-sky-dim">
+                @{X_HANDLE} on X
+              </a>
+            )}
           </div>
         )}
       </header>
@@ -288,6 +301,13 @@ export function Footer() {
             <Logo size={40} /> {brand.name}.
           </div>
           <p className="mt-3 max-w-[42ch]">{brand.tagline} {BURNS ? "Buying and burning does not guarantee a price or any return." : "Distribution does not guarantee trading activity, holders or price."} Nothing here is financial advice.</p>
+          {X_HANDLE && (
+            <p className="mt-3">
+              <a href={brand.xUrl} target="_blank" rel="noreferrer noopener" className="font-semibold text-sky underline underline-offset-4">
+                Follow @{X_HANDLE} on X
+              </a>
+            </p>
+          )}
         </div>
         {(BURNS
           ? [
