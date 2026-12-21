@@ -51,7 +51,7 @@ export function IglooHome() {
     <>
       <section className="relative overflow-hidden">
         <div className="container-page relative pt-10 text-center md:pt-12">
-          <Eyebrow dot>The self-building launchpad</Eyebrow>
+          <Eyebrow dot>The launchpad that builds itself</Eyebrow>
           <h1 className="mt-6 text-5xl leading-[0.98] md:text-[6.4rem]">
             {rest.length ? (
               <>

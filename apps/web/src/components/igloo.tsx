@@ -171,7 +171,7 @@ export function Hills({ className, flip = false }: { className?: string; flip?: 
 
 export function Eyebrow({ children, dot = false }: { children: React.ReactNode; dot?: boolean }) {
   return (
-    <p className="inline-flex items-center gap-2.5 rounded-full bg-flow-dim px-5 py-1.5 text-sm font-bold tracking-[0.2em] uppercase">
+    <p className="inline-flex items-center gap-2.5 rounded-full bg-flow-dim px-4 py-1.5 text-center text-xs font-bold tracking-[0.08em] uppercase sm:px-5 sm:text-sm sm:tracking-[0.2em]">
       {dot && <span className="size-2 rounded-full bg-flow" aria-hidden />}
       {children}
     </p>
