@@ -66,7 +66,9 @@ export class JupiterAdapter extends BaseSwapAdapter {
 
   /** Jupiter is used for anything that is not on an open Pump bonding curve (PumpSwap pools included). */
   supports(pump: PumpState): boolean {
-    return pump.venue !== "PUMP_BONDING_CURVE";
+    // A migrated coin paired with something other than SOL earns its fees in that pair token, so a
+    // SOL purchase is the wrong mechanism for it. It has no route here until the paired path exists.
+    return pump.venue !== "PUMP_BONDING_CURVE" && (pump.quoteIsSol || pump.venue === "NOT_PUMP");
   }
 
   async quote(request: SwapRequest): Promise<SwapQuote> {

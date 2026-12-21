@@ -37,7 +37,7 @@ const signer = new SigningCore({
   now: () => clock.ms,
 });
 const sleep = async () => reader.advanceBlocks(200);
-const pump: PumpState = { ...PUMP_STATE_NOT_PUMP, venue: "PUMP_BONDING_CURVE", bondingCurve: "LocalFixtureCurve", quoteIsSol: true, creator: creator.publicKey.toBase58() };
+const pump: PumpState = { ...PUMP_STATE_NOT_PUMP, venue: "PUMP_BONDING_CURVE", bondingCurve: "LocalFixtureCurve", quoteIsSol: true, quoteMint: null, creator: creator.publicKey.toBase58() };
 const ctx: EngineContext = {
   db,
   reader,

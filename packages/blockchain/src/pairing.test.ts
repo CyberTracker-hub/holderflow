@@ -1,0 +1,158 @@
+import { MINT_SIZE, MintLayout, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { Keypair, PublicKey } from "@solana/web3.js";
+import { validateFeeCollectionInstructions } from "@holderflow/security";
+import { describe, expect, it } from "vitest";
+import { PUMP_AMM_PROGRAM, PUMP_PROGRAM } from "./constants";
+import { PumpCreatorFeeSource } from "./feeCollection";
+import { readPumpState } from "./pump";
+import { pumpSdk, pumpSwapSdk } from "./pumpSdk";
+import { describeQuoteMint, supportedQuotesFrom } from "./quote";
+import type { AccountData, ChainReader } from "./reader";
+import { JupiterAdapter } from "./swap/jupiter";
+import { PumpCurveAdapter } from "./swap/pumpCurve";
+import { BUY_EXACT_QUOTE_IN_V3, buildQuoteCurveBuy } from "./swap/quoteCurve";
+import { offlineConnection, type TrimmedAccount } from "./testing/offlineConnection";
+import recorded from "./testing/pairedCoin.mainnet.json";
+
+/**
+ * These tests replay real mainnet state recorded on 2026-12-21: a coin paired with the PUMP
+ * token that has a locked fee-sharing config, and a holder of PUMP. The numbers asserted here
+ * are the ones a mainnet simulation of the same transactions produced that day.
+ */
+const accounts = recorded.accounts as Record<string, TrimmedAccount | null>;
+const COIN = new PublicKey("AAFaD9nLZqpDQjyWQSSZzDpBmDDQFbK7JF7V2Vtgpump");
+const PUMP_TOKEN = new PublicKey("pumpCmXqMfrsAkQ5r49WcJnRayYRqmXz6ae8H7H9Dfn");
+const HOLDER = new PublicKey("2k5hrzuykwyTbUe8L7UriYAQhr5hijNLgBvEB4B9pP5y");
+const DISTRIBUTE_V2 = [255, 203, 19, 79, 244, 68, 8, 159];
+const DISTRIBUTE_SOL = [165, 114, 103, 0, 121, 206, 247, 81];
+
+const data = (address: string): AccountData | null => {
+  const a = accounts[address];
+  if (!a) return null;
+  const bytes = Buffer.alloc(a.len);
+  Buffer.from(a.head, "base64").copy(bytes);
+  return { owner: new PublicKey(a.owner), lamports: BigInt(a.lamports), data: bytes, executable: false };
+};
+/** Only the two lookups `readPumpState` makes; an account outside the recording counts as missing. */
+const reader = { getAccount: async (k: PublicKey) => data(k.toBase58()), getMultipleAccounts: async (ks: PublicKey[]) => ks.map((k) => data(k.toBase58())) } as unknown as ChainReader;
+
+describe("pair lists", () => {
+  const usdc = Keypair.generate().publicKey;
+  const stock = Keypair.generate().publicKey;
+  const lists = {
+    whitelistedQuoteMints: [PublicKey.default, usdc],
+    initialVirtualQuoteReserves: 5_000n,
+    quoteControlMints: [
+      { mint: stock, initialVirtualQuoteReserves: 7_333_222n },
+      { mint: usdc, initialVirtualQuoteReserves: 1n },
+      { mint: stock, initialVirtualQuoteReserves: 9n },
+    ],
+  };
+
+  it("lists every pair once, Pump's own list first, and never SOL", () => {
+    expect(supportedQuotesFrom(lists)).toEqual([
+      { mint: usdc.toBase58(), source: "global", initialVirtualQuoteReserves: 5_000n },
+      { mint: stock.toBase58(), source: "quoteControl", initialVirtualQuoteReserves: 7_333_222n },
+    ]);
+  });
+});
+
+describe("what a pair token's issuer can do", () => {
+  it("reads the real PUMP token: Token-2022, 6 decimals, with a transfer hook", () => {
+    const facts = describeQuoteMint(PUMP_TOKEN.toBase58(), data(PUMP_TOKEN.toBase58()));
+    expect(facts).toMatchObject({ tokenProgram: TOKEN_2022_PROGRAM_ID.toBase58(), decimals: 6, mintable: false });
+    expect(facts!.risks).toEqual(["TRANSFER_HOOK"]);
+  });
+
+  it("reports a freeze authority on a classic token and nothing on a plain one", () => {
+    const mint = (freeze: PublicKey | null): AccountData => {
+      const bytes = Buffer.alloc(MINT_SIZE);
+      MintLayout.encode({ mintAuthorityOption: 1, mintAuthority: Keypair.generate().publicKey, supply: 1n, decimals: 8, isInitialized: true, freezeAuthorityOption: freeze ? 1 : 0, freezeAuthority: freeze ?? PublicKey.default }, bytes);
+      return { owner: TOKEN_PROGRAM_ID, lamports: 1n, data: bytes, executable: false };
+    };
+    const address = Keypair.generate().publicKey.toBase58();
+    expect(describeQuoteMint(address, mint(Keypair.generate().publicKey))).toMatchObject({ decimals: 8, mintable: true, risks: ["FREEZE_AUTHORITY"] });
+    expect(describeQuoteMint(address, mint(null))!.risks).toEqual([]);
+    expect(describeQuoteMint(address, null)).toBeNull();
+    expect(describeQuoteMint(address, { owner: PUMP_PROGRAM, lamports: 1n, data: Buffer.alloc(82), executable: false })).toBeNull();
+  });
+});
+
+describe("purchase routes for a paired coin", () => {
+  const curveState = { venue: "PUMP_BONDING_CURVE", bondingCurve: "x", migrated: false, quoteIsSol: false, quoteMint: PUMP_TOKEN.toBase58(), creator: null, pool: null, feeSharing: null, virtualTokenReserves: 1n, virtualQuoteReserves: 1n } as const;
+
+  it("the SOL routes do not claim it, on the curve or after it has migrated", () => {
+    const curve = PumpCurveAdapter.prototype.supports;
+    const jupiter = JupiterAdapter.prototype.supports;
+    expect(curve.call(null, curveState)).toBe(false);
+    expect(jupiter.call(null, curveState)).toBe(false);
+    expect(jupiter.call(null, { ...curveState, venue: "PUMP_SWAP", migrated: true })).toBe(false);
+    // SOL-paired coins are claimed exactly as before.
+    expect(curve.call(null, { ...curveState, quoteIsSol: true, quoteMint: null })).toBe(true);
+    expect(jupiter.call(null, { ...curveState, venue: "PUMP_SWAP", migrated: true, quoteIsSol: true, quoteMint: null })).toBe(true);
+  });
+});
+
+describe("a coin paired with the PUMP token (recorded mainnet state)", () => {
+  it("is read with its pair token and its locked fee sharing", async () => {
+    const state = await readPumpState(reader, COIN.toBase58());
+    expect(state).toMatchObject({ venue: "PUMP_BONDING_CURVE", quoteIsSol: false, quoteMint: PUMP_TOKEN.toBase58(), migrated: false, pool: null });
+    expect(state.feeSharing).toMatchObject({ adminRevoked: true, shareholders: [{ address: HOLDER.toBase58(), shareBps: 10_000 }] });
+  });
+
+  it("is bought with exactly the pair tokens asked for, at the quote mainnet simulated", async () => {
+    const buy = await buildQuoteCurveBuy(offlineConnection(accounts), { mint: COIN, vault: HOLDER, tokenProgram: TOKEN_2022_PROGRAM_ID, spend: 10_000_000n, slippageBps: 100n });
+    expect(buy.quoteMint.equals(PUMP_TOKEN)).toBe(true);
+    expect(buy.quoteTokenProgram.equals(TOKEN_2022_PROGRAM_ID)).toBe(true);
+    // 10 PUMP → 16,242.453410 coins: the mainnet simulation credited exactly this amount.
+    expect(buy.expectedOut).toBe(16_242_453_410n);
+    expect(buy.minOut).toBe(16_080_028_876n);
+    // The buyer's token account, the buyback recipient's pair-token account, then the purchase.
+    expect(buy.instructions).toHaveLength(3);
+    const purchase = buy.instructions[2]!;
+    expect(purchase.programId.equals(PUMP_PROGRAM)).toBe(true);
+    expect(purchase.data.subarray(0, 8).equals(BUY_EXACT_QUOTE_IN_V3)).toBe(true);
+    expect(purchase.data.readBigUInt64LE(8)).toBe(10_000_000n);
+    expect(purchase.keys).toHaveLength(17);
+    // Nobody but the buyer signs anything.
+    for (const ix of buy.instructions) expect(ix.keys.filter((k) => k.isSigner).every((k) => k.pubkey.equals(HOLDER))).toBe(true);
+  });
+
+  it("refuses a zero purchase", async () => {
+    await expect(buildQuoteCurveBuy(offlineConnection(accounts), { mint: COIN, vault: HOLDER, tokenProgram: TOKEN_2022_PROGRAM_ID, spend: 0n, slippageBps: 100n })).rejects.toThrow(/Nothing to spend/);
+  });
+
+  it("has its fees collected in the pair token when pairing is on, and the collection passes today's rules", async () => {
+    const connection = offlineConnection(accounts);
+    const instructions = await new PumpCreatorFeeSource(connection, { pairing: true }).instructions(COIN, HOLDER);
+    expect(instructions).toHaveLength(1);
+    const [distribute] = instructions;
+    expect([...distribute!.data.subarray(0, 8)]).toEqual(DISTRIBUTE_V2);
+    expect(distribute!.keys).toHaveLength(14);
+    // The pair mint and the shareholder's own pair-token account are named: that is where the fees go.
+    expect(distribute!.keys.some((k) => k.pubkey.equals(PUMP_TOKEN))).toBe(true);
+    expect(distribute!.keys.some((k) => k.pubkey.toBase58() === "DATGdCmg34NiafVR9CxpXFQ8z3bTJF65zoMCrCjY3NqH")).toBe(true);
+    const violations = validateFeeCollectionInstructions(instructions, {
+      vault: HOLDER,
+      mint: COIN,
+      sharingConfig: pumpSdk.feeSharingConfigPda(COIN),
+      pool: pumpSwapSdk.canonicalPumpPoolPda(COIN),
+      pumpProgram: PUMP_PROGRAM,
+      pumpAmmProgram: PUMP_AMM_PROGRAM,
+      maxPriorityFeeMicroLamports: 100_000n,
+      maxComputeUnits: 400_000,
+    });
+    expect(violations).toEqual([]);
+  });
+
+  it("without the pair token Pump's SDK builds the SOL payout, which is why pairing must pass it", async () => {
+    const instructions = await new PumpCreatorFeeSource(offlineConnection(accounts)).instructions(COIN, HOLDER);
+    expect(instructions).toHaveLength(1);
+    expect([...instructions[0]!.data.subarray(0, 8)]).toEqual(DISTRIBUTE_SOL);
+    expect(instructions[0]!.keys.some((k) => k.pubkey.equals(PUMP_TOKEN))).toBe(false);
+  });
+
+  it("does not pretend to know the waiting fees of a paired coin", async () => {
+    await expect(new PumpCreatorFeeSource(offlineConnection(accounts), { pairing: true }).pending(COIN, HOLDER)).rejects.toThrow(/cannot be read yet/);
+  });
+});

@@ -96,7 +96,7 @@ export const PUMP_STATE_NOT_PUMP: PumpState = {
   venue: "NOT_PUMP",
   bondingCurve: null,
   migrated: false,
-  quoteIsSol: false,
+  quoteIsSol: false, quoteMint: null,
   creator: null,
   pool: null,
   feeSharing: null,

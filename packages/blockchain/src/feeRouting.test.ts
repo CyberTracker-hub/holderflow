@@ -14,7 +14,7 @@ const creator = Keypair.generate();
 const mint = Keypair.generate().publicKey;
 const vault = Keypair.generate().publicKey;
 const input = { mint: mint.toBase58(), creator: creator.publicKey.toBase58(), vault: vault.toBase58() };
-const onCurve: PumpState = { venue: "PUMP_BONDING_CURVE", bondingCurve: "curve", migrated: false, quoteIsSol: true, creator: creator.publicKey.toBase58(), pool: null, feeSharing: null, virtualTokenReserves: 1n, virtualQuoteReserves: 1n };
+const onCurve: PumpState = { venue: "PUMP_BONDING_CURVE", bondingCurve: "curve", migrated: false, quoteIsSol: true, quoteMint: null, creator: creator.publicKey.toBase58(), pool: null, feeSharing: null, virtualTokenReserves: 1n, virtualQuoteReserves: 1n };
 const sharing = (overrides: Partial<NonNullable<PumpState["feeSharing"]>>): PumpState => ({
   ...onCurve,
   creator: pumpSdk.feeSharingConfigPda(mint).toBase58(),

@@ -6,6 +6,7 @@ import type { AccountData, ChainReader } from "./reader";
 
 const { PUMP_SDK, bondingCurvePda, feeSharingConfigPda } = pumpSdk;
 const { PUMP_AMM_SDK, canonicalPumpPoolPda } = pumpSwapSdk;
+const { canonicalPumpPoolPdaWithQuote } = pumpSdk;
 
 export type Venue = "PUMP_BONDING_CURVE" | "PUMP_SWAP" | "NOT_PUMP";
 
@@ -22,8 +23,15 @@ export interface PumpState {
   bondingCurve: string | null;
   /** True once the bonding curve completed and liquidity moved to PumpSwap. */
   migrated: boolean;
-  /** Whether the coin trades against SOL. Other quote assets are not supported by campaigns. */
+  /** Whether the coin trades against SOL. */
   quoteIsSol: boolean;
+  /**
+   * The mint the coin is paired with when that is not SOL (USDC, a tokenised stock, another
+   * coin…), read from the bonding curve. Null for a SOL-paired coin. Fees, purchases and the
+   * coin's pool are all in this asset, and Pump's SDK must be told about it explicitly: left
+   * out, it builds the SOL variant of every instruction without complaint.
+   */
+  quoteMint: string | null;
   /** The account Pump pays creator fees to: a wallet, or the sharing-config PDA when fee sharing is on. */
   creator: string | null;
   pool: string | null;
@@ -45,6 +53,7 @@ const NOT_PUMP: PumpState = {
   bondingCurve: null,
   migrated: false,
   quoteIsSol: false,
+  quoteMint: null,
   creator: null,
   pool: null,
   feeSharing: null,
@@ -57,14 +66,17 @@ export async function readPumpState(reader: ChainReader, mintAddress: string): P
   const mint = new PublicKey(mintAddress);
   const curveKey = bondingCurvePda(mint);
   const sharingKey = feeSharingConfigPda(mint);
-  const poolKey = canonicalPumpPoolPda(mint);
-  const [curveAccount, sharingAccount, poolAccount] = await reader.getMultipleAccounts([curveKey, sharingKey, poolKey]);
+  const solPoolKey = canonicalPumpPoolPda(mint);
+  const [curveAccount, sharingAccount, solPoolAccount] = await reader.getMultipleAccounts([curveKey, sharingKey, solPoolKey]);
 
   if (!curveAccount || !curveAccount.owner.equals(PUMP_PROGRAM)) return NOT_PUMP;
   const curve = PUMP_SDK.decodeBondingCurve(asAccountInfo(curveAccount));
 
   const quoteMint = curve.quoteMint ?? PublicKey.default;
   const quoteIsSol = quoteMint.equals(PublicKey.default) || quoteMint.equals(NATIVE_MINT);
+  // A paired coin's pool is a different address: it is derived from the pair mint as well.
+  const poolKey = quoteIsSol ? solPoolKey : canonicalPumpPoolPdaWithQuote(mint, quoteMint);
+  const poolAccount = quoteIsSol ? solPoolAccount : curve.complete ? await reader.getAccount(poolKey) : null;
 
   let creator = curve.creator.toBase58();
   let pool: string | null = null;
@@ -91,6 +103,7 @@ export async function readPumpState(reader: ChainReader, mintAddress: string): P
     bondingCurve: curveKey.toBase58(),
     migrated: curve.complete,
     quoteIsSol,
+    quoteMint: quoteIsSol ? null : quoteMint.toBase58(),
     creator,
     pool,
     feeSharing,

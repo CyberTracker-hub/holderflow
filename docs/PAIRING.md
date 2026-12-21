@@ -35,9 +35,49 @@ the SOL variant, so **the pair mint must always be read from the bonding curve a
 shareholders and the payer pays their rent (about 0.0015–0.0021 SOL each for a Token-2022 account). The signer's
 cap on what a collection may cost the vault (0.001 SOL) is too low for that first run.
 
+**A vault can buy with the pair token.** Built with the SDK's `buy_exact_quote_in_v3` and simulated on
+mainnet with a real holder of PUMP as the buyer: 10 PUMP bought 16,242.453410 of the PUMP-paired coin, the
+buyer's PUMP balance fell by exactly 10, and the amount equalled the quote computed beforehand. SOL cost: the
+network fee and the rent of the buyer's new token account (772,350 lamports in total). The purchase also
+creates, if missing, a pair-token account for Pump.fun's buyback recipient, paid by the buyer.
+
+## What is built on this branch
+
+All of it is inert while `PAIRING_ENABLED=false`.
+
+| Piece | Where | Checked by |
+|---|---|---|
+| A coin's pair token and its own (pair-specific) pool address | `blockchain/pump.ts` | test on recorded mainnet state |
+| Pump.fun's pair lists, read from chain | `blockchain/quote.ts` | unit test |
+| What a pair token's issuer can do (freeze, pause, take back, hook, transfer fee) | `blockchain/quote.ts` | test on the real PUMP mint and built mints |
+| Purchase of a paired coin with its pair token | `blockchain/swap/quoteCurve.ts` | test reproduces the mainnet-simulated quote to the unit |
+| Fee collection passes the pair token to the SDK | `blockchain/feeCollection.ts` | test on recorded mainnet state; today's policy accepts it |
+| The SOL purchase routes refuse paired coins | `swap/pumpCurve.ts`, `swap/jupiter.ts` | unit test |
+| Registration: refused with the switch off; with it on, refused until a purchase route exists | `engine/registration.ts` | engine test |
+
+`blockchain/src/testing/pairedCoin.mainnet.json` holds the real accounts the tests replay.
+
+## What is not built
+
+The mechanism does not run for a paired coin yet. In the order it should be built:
+
+1. **Waiting fees of a paired coin.** Pump's "minimum distributable fee" view only knows SOL. The amount has to be
+   read from the creator vault's pair-token account and the curve's unswept fee.
+2. **Books in two assets.** The ledger, the round budget, the limits in campaign settings and the signer's caps
+   are all in lamports. A paired coin's purchase is budgeted in the pair token, with SOL only for fees and rent.
+3. **The signer.** A `SWAP` that spends the pair token (cap in pair-token units, plus a small SOL cap), the
+   buyback recipient's token account as an allowed account creation, and a higher cost cap for the first fee
+   collection (it creates the shareholders' pair-token accounts).
+4. **Rounds.** Wire `buildQuoteCurveBuy` in as a purchase route, settle from the landed transaction's token
+   balances, and compare Seal and Fracture prices in the pair token.
+5. **The central 30%.** It arrives in the pair token. It has to be converted to $igloo before it can be burned:
+   a new, narrowly bounded signer intent, and a route that exists for every pair (thin pairs may have none).
+6. **After the curve.** A paired coin's pool is paired with the same token. Collection and purchases there are
+   not looked at yet.
+7. **Launch form and site.** The pair selector, the issuer-power warning per pair, amounts shown in the right asset.
+
 ## Not confirmed yet
 
-- A purchase by a vault with the pair token (`buy_v3`, exact quote in), simulated on mainnet.
 - What a paired coin's pool looks like after it leaves the curve, and collecting its fees there.
 - Converting the 30% that reaches the central vault (it arrives in the pair token) into $igloo.
 - Anything with real money.

@@ -137,7 +137,7 @@ describe("mint validation (real SPL programs in a local VM)", () => {
 
 describe("creator verification and fee routing", () => {
   const wallet = "CreatorWallet";
-  const curve: PumpState = { ...PUMP_STATE_NOT_PUMP, venue: "PUMP_BONDING_CURVE", bondingCurve: "Curve", quoteIsSol: true, creator: wallet };
+  const curve: PumpState = { ...PUMP_STATE_NOT_PUMP, venue: "PUMP_BONDING_CURVE", bondingCurve: "Curve", quoteIsSol: true, quoteMint: null, creator: wallet };
   const sharing = { address: "SharingPda", version: 2, admin: wallet, adminRevoked: false, shareholders: [{ address: "Vault", shareBps: 4_000 }, { address: wallet, shareBps: 6_000 }] };
 
   it("accepts the on-chain Pump creator and rejects everyone else", () => {

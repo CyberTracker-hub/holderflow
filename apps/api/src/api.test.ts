@@ -49,7 +49,7 @@ async function boot() {
     audit: () => {},
   });
   // FIXTURE: Pump state naming `creator` as creator of record for the test token.
-  const pump: PumpState = { ...PUMP_STATE_NOT_PUMP, venue: "PUMP_BONDING_CURVE", bondingCurve: "FixtureCurve", quoteIsSol: true, creator: creator.publicKey.toBase58() };
+  const pump: PumpState = { ...PUMP_STATE_NOT_PUMP, venue: "PUMP_BONDING_CURVE", bondingCurve: "FixtureCurve", quoteIsSol: true, quoteMint: null, creator: creator.publicKey.toBase58() };
   const env = loadEnv({
     NODE_ENV: "test",
     // Closing and refunds are off by default; this suite covers them, so they are switched on here.

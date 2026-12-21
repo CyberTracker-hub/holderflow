@@ -113,6 +113,13 @@ const EnvSchema = z.object({
    */
   CREATOR_REFUNDS_ENABLED: bool,
   /**
+   * Coins paired with something other than SOL (USDC, a tokenised stock, another coin…).
+   * Off by default, and while it is off nothing behaves differently: such coins are refused
+   * at registration and every instruction is built for SOL as before. Work in progress; see
+   * docs/PAIRING.md for what is built and confirmed.
+   */
+  PAIRING_ENABLED: bool,
+  /**
    * The mint of the platform's main token. Its campaign vault is the central vault: the main
    * token routes 100% of its creator fees there, and every other coin routes
    * CENTRAL_FEE_SHARE_BPS of its creator fees there. Unset: the central vault does not exist.

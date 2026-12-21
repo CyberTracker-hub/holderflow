@@ -39,18 +39,43 @@ export interface CreatorFeeSource {
 export class PumpCreatorFeeSource implements CreatorFeeSource {
   private readonly sdk: InstanceType<typeof pumpSdk.OnlinePumpSdk>;
 
-  constructor(connection: Connection) {
+  /**
+   * @param options.pairing When true, a coin paired with something other than SOL is collected
+   *   in its pair token. Off by default: nothing is read or built differently than before.
+   */
+  constructor(
+    private readonly connection: Connection,
+    private readonly options: { pairing?: boolean } = {},
+  ) {
     this.sdk = new pumpSdk.OnlinePumpSdk(connection);
   }
 
+  /**
+   * The mint a coin is paired with when that is not SOL, read from its bonding curve. Pump's SDK
+   * has to be told: without it, it builds the SOL instructions for any coin, and those would
+   * collect nothing for a paired one.
+   */
+  private async pairMint(mint: PublicKey): Promise<PublicKey | null> {
+    if (!this.options.pairing) return null;
+    const curve = await this.connection.getAccountInfo(pumpSdk.bondingCurvePda(mint));
+    if (!curve || !curve.owner.equals(PUMP_PROGRAM)) return null;
+    const quoteMint = pumpSdk.PUMP_SDK.decodeBondingCurve(curve).quoteMint;
+    return quoteMint && !pumpSdk.isLegacyQuoteMint(quoteMint) ? quoteMint : null;
+  }
+
   async pending(mint: PublicKey, vault: PublicKey): Promise<PendingCreatorFees> {
+    if (await this.pairMint(mint)) {
+      // Pump's view of what can be paid out only knows SOL. Reading a paired coin's waiting fees is not built yet.
+      throw new Error("Pending fees of a coin paired with something other than SOL cannot be read yet");
+    }
     // The view is simulated with the vault as fee payer: it exists and holds SOL.
     const result = await this.sdk.getMinimumDistributableFee(mint, vault);
     return { distributableLamports: BigInt(result.distributableFees.toString()), canDistribute: result.canDistribute };
   }
 
   async instructions(mint: PublicKey, payer: PublicKey): Promise<TransactionInstruction[]> {
-    return (await this.sdk.buildDistributeCreatorFeesInstructions(mint, { payer })).instructions;
+    const quoteMint = await this.pairMint(mint);
+    return (await this.sdk.buildDistributeCreatorFeesInstructions(mint, quoteMint ? { payer, quoteMint } : { payer })).instructions;
   }
 }
 

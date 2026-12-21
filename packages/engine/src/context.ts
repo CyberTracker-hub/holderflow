@@ -53,6 +53,8 @@ export interface EngineContext {
    * what enters a vault stays in the coin.
    */
   refundsEnabled?: boolean;
+  /** Whether coins paired with something other than SOL are handled at all. Off unless set. */
+  pairingEnabled?: boolean;
   /**
    * The central vault arrangement (see MAIN_TOKEN_MINT and CENTRAL_FEE_SHARE_BPS). Absent or
    * shareBps 0: every coin routes 100% of its creator fees to its own vault.

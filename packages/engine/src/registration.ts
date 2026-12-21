@@ -36,13 +36,15 @@ export async function previewToken(ctx: EngineContext, mintAddress: string): Pro
   const mint = await inspectMint(ctx.reader, mintAddress);
   const blocking = mint.issues.filter((i) => i.severity === "BLOCKING").map((i) => i.message);
   const warnings = mint.issues.filter((i) => i.severity === "WARNING").map((i) => i.message);
-  let pump: PumpState = { venue: "NOT_PUMP", bondingCurve: null, migrated: false, quoteIsSol: false, creator: null, pool: null, feeSharing: null, virtualTokenReserves: null, virtualQuoteReserves: null };
+  let pump: PumpState = { venue: "NOT_PUMP", bondingCurve: null, migrated: false, quoteIsSol: false, quoteMint: null, creator: null, pool: null, feeSharing: null, virtualTokenReserves: null, virtualQuoteReserves: null };
   if (mint.tokenProgram) pump = await ctx.readPumpState(mintAddress);
 
   let routeSupported = false;
   if (mint.tokenProgram) {
     if (pump.venue === "NOT_PUMP") blocking.push("Only tokens launched on Pump.fun are supported at the moment.");
-    else if (!pump.quoteIsSol) blocking.push("Only SOL-paired Pump.fun coins are supported.");
+    else if (!pump.quoteIsSol && !ctx.pairingEnabled) blocking.push("Only SOL-paired Pump.fun coins are supported.");
+    // With pairing on, a paired coin is registrable only once a purchase route for its pair exists.
+    // Until then it is refused here like any coin without a route, so nothing can be half set up.
     else if (!ctx.adapters.some((a) => a.supports(pump))) blocking.push("No verified purchase route is configured for this token on this deployment.");
     else routeSupported = true;
   }

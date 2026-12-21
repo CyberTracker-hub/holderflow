@@ -14,3 +14,5 @@ export * from "./launch";
 export * from "./feeCollection";
 export * from "./feeRouting";
 export * from "./burn";
+export * from "./quote";
+export * from "./swap/quoteCurve";

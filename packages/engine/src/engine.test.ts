@@ -26,6 +26,7 @@ import {
   optOutRecipient,
   pollVault,
   refundToCreator,
+  previewToken,
   registerCampaign,
   runCampaignRound,
   silentLogger,
@@ -86,7 +87,7 @@ function world(): World {
   const sleep = async () => reader.advanceBlocks(200);
   const adapter = new WrapFixtureAdapter({ reader, signer, sleep }, () => clock.ms);
   // FIXTURE: Pump state for the test token, with `creator` as the creator of record.
-  const pump: PumpState = { ...PUMP_STATE_NOT_PUMP, venue: "PUMP_BONDING_CURVE", bondingCurve: "FixtureCurve", quoteIsSol: true, creator: creator.publicKey.toBase58() };
+  const pump: PumpState = { ...PUMP_STATE_NOT_PUMP, venue: "PUMP_BONDING_CURVE", bondingCurve: "FixtureCurve", quoteIsSol: true, quoteMint: null, creator: creator.publicKey.toBase58() };
   const ctx: EngineContext = {
     db: database.db,
     reader,
@@ -156,6 +157,26 @@ beforeEach(async () => {
 });
 
 describe("registration", () => {
+  it("refuses a coin paired with something other than SOL: outright with pairing off, and for lack of a purchase route with it on", async () => {
+    const w = world();
+    const paired: PumpState = { ...PUMP_STATE_NOT_PUMP, venue: "PUMP_BONDING_CURVE", bondingCurve: "FixtureCurve", quoteIsSol: false, quoteMint: Keypair.generate().publicKey.toBase58(), creator: w.creator.publicKey.toBase58() };
+    w.ctx.readPumpState = async () => paired;
+
+    const off = await previewToken(w.ctx, MINT);
+    expect(off.blocking).toContain("Only SOL-paired Pump.fun coins are supported.");
+    expect(off.routeSupported).toBe(false);
+    await expect(registerCampaign(w.ctx, { mint: MINT, creatorWallet: w.creator.publicKey.toBase58(), settings: settings(), riskDisclosureVersion: "test" })).rejects.toThrow();
+
+    // Switched on, with the adapters production has for such a coin (none yet): still refused.
+    w.ctx.pairingEnabled = true;
+    w.ctx.adapters = [];
+    const on = await previewToken(w.ctx, MINT);
+    expect(on.blocking).toContain("No verified purchase route is configured for this token on this deployment.");
+    expect(on.routeSupported).toBe(false);
+    await expect(registerCampaign(w.ctx, { mint: MINT, creatorWallet: w.creator.publicKey.toBase58(), settings: settings(), riskDisclosureVersion: "test" })).rejects.toThrow();
+    expect(await database.db.campaign.count({ where: { mint: MINT } })).toBe(0);
+  });
+
   it("creates a campaign with a dedicated vault for the verified creator", async () => {
     const w = world();
     const { campaignId, vaultAddress, evidence } = await register(w);
