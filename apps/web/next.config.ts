@@ -16,7 +16,8 @@ const csp = [
   "default-src 'self'",
   `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ""}`,
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: https:",
+  // blob: is needed for the picture preview on the launch form, which shows the file the creator just chose.
+  "img-src 'self' data: blob: https:",
   "font-src 'self'",
   `connect-src 'self' ${api} ${rpc} ${wss(rpc)}${dev ? " ws://localhost:*" : ""}`,
   "frame-ancestors 'none'",
