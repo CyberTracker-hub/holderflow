@@ -303,6 +303,12 @@ export interface FeeCollectionPolicy {
   mint: PublicKey;
   /** Pump's fee-sharing config account of `mint`: the "creator" its fees accrue to. */
   sharingConfig: PublicKey;
+  /**
+   * The coin's canonical PumpSwap pool (an address derived from `mint`). Once a coin has left
+   * the bonding curve, Pump's pool-side fee sweep names the pool and neither the mint nor the
+   * sharing config, so the pool is what ties that instruction to this coin.
+   */
+  pool: PublicKey;
   pumpProgram: PublicKey;
   pumpAmmProgram: PublicKey;
   maxPriorityFeeMicroLamports: bigint;
@@ -332,7 +338,8 @@ const FEE_COLLECTION_INSTRUCTIONS = {
  * A fee-collection transaction may contain only:
  *   - compute budget instructions within caps,
  *   - the Pump and Pump AMM instructions listed above, each referring to this campaign's
- *     mint or to its fee-sharing config.
+ *     mint or to its fee-sharing config; a Pump AMM instruction may instead refer to the
+ *     coin's own pool.
  * The vault only pays the network fee (and, at most, a small rent top-up the sweep asks of its
  * payer). The signer additionally bounds what the transaction may cost the vault by simulation.
  */
@@ -344,7 +351,8 @@ export function validateFeeCollectionInstructions(instructions: readonly Transac
       violations.push(...checkComputeBudget(ix, index, policy.maxPriorityFeeMicroLamports, policy.maxComputeUnits));
       return;
     }
-    const allowed = ix.programId.equals(policy.pumpProgram) ? FEE_COLLECTION_INSTRUCTIONS.pump : ix.programId.equals(policy.pumpAmmProgram) ? FEE_COLLECTION_INSTRUCTIONS.pumpAmm : null;
+    const onAmm = ix.programId.equals(policy.pumpAmmProgram);
+    const allowed = ix.programId.equals(policy.pumpProgram) ? FEE_COLLECTION_INSTRUCTIONS.pump : onAmm ? FEE_COLLECTION_INSTRUCTIONS.pumpAmm : null;
     if (!allowed) {
       violations.push({ index, rule: "PROGRAM_NOT_ALLOWED", detail: ix.programId.toBase58() });
       return;
@@ -353,7 +361,7 @@ export function validateFeeCollectionInstructions(instructions: readonly Transac
       violations.push({ index, rule: "PUMP_INSTRUCTION", detail: "only creator-fee sweep, consolidation and distribution are allowed" });
       return;
     }
-    if (!ix.keys.some((meta) => meta.pubkey.equals(policy.mint) || meta.pubkey.equals(policy.sharingConfig))) {
+    if (!ix.keys.some((meta) => meta.pubkey.equals(policy.mint) || meta.pubkey.equals(policy.sharingConfig) || (onAmm && meta.pubkey.equals(policy.pool)))) {
       violations.push({ index, rule: "OTHER_COIN", detail: "instruction does not refer to this campaign's coin" });
       return;
     }

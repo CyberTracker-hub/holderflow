@@ -26,6 +26,7 @@ import {
   packBatches,
   readTokenBalances,
   runSwap,
+  BUDGET_FIT_MAX_LAMPORTS,
   sendDistributionBatch,
   sendRefundTransaction,
   solRefundFeeLamports,
@@ -412,6 +413,32 @@ describe("purchase pipeline (TEST FIXTURE venue: wrap SOL 1:1)", () => {
     expect((await run(h, adapter, [], SOL / 4n)).status).toBe("REJECTED");
     expect(h.reader.sent).toHaveLength(0);
     expect(h.audit).toHaveLength(0);
+  });
+
+  it("makes the purchase smaller when it simulates slightly over the budget, and never spends more than the budget", async () => {
+    const h = await harness();
+    const events: string[] = [];
+    // A budget that covers the purchase and its fee but not the one-time account rent the venue asks for.
+    const budget = SOL / 2n + 100_000n;
+    const outcome = await run(h, new WrapFixtureAdapter({ reader: h.reader, signer: h.signer, sleep: noSleep }), events, budget);
+    if (outcome.status !== "CONFIRMED") throw new Error(`unexpected ${outcome.status}: ${"reason" in outcome ? outcome.reason : ""}`);
+    // One quote was recorded and one transaction signed: the first, too large, attempt left no trace.
+    expect(events).toEqual(["quoted", "signed-before-send:true"]);
+    expect(h.reader.sent).toHaveLength(1);
+    expect(outcome.quote.quote.inputLamports).toBeLessThan(SOL / 2n);
+    expect(outcome.settlement.tokensReceived).toBe(outcome.quote.quote.inputLamports);
+    const spent = 10n * SOL - (await h.reader.getBalance(h.vault));
+    expect(spent).toBeLessThanOrEqual(budget);
+    // Nearly all of the budget is still used: only the overshoot and a small margin were taken off.
+    expect(budget - spent).toBeLessThan(200_000n);
+  });
+
+  it("does not shrink a purchase that is far over the budget", async () => {
+    const h = await harness();
+    const outcome = await run(h, new WrapFixtureAdapter({ reader: h.reader, signer: h.signer, sleep: noSleep }), [], SOL / 2n - BUDGET_FIT_MAX_LAMPORTS);
+    expect(outcome).toMatchObject({ status: "REJECTED" });
+    expect("reason" in outcome ? outcome.reason : "").toMatch(/exceeds the round budget/);
+    expect(h.reader.sent).toHaveLength(0);
   });
 
   it("rejects when simulation shows fewer tokens than the quote promised", async () => {

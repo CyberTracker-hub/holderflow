@@ -257,3 +257,25 @@ The preflight's Jupiter sample (0.01 SOL to USDC) now reports a route that goes 
 warning rather than a failure: the purchase rules refuse such a route (no token account for any mint but wSOL
 and the campaign's), which is the rule working. Not seen with real money: a coin that has left the bonding
 curve. If Jupiter offers such a coin only multi-token routes, its purchases wait until a direct route is offered.
+
+## First coin off the bonding curve (2026-12-21)
+
+$igloo completed its bonding curve at about 20:23 UTC and moved to PumpSwap. Two things stopped for it, and
+nothing was lost: the vault kept its SOL and the uncollected fees stayed with Pump.fun under the locked split.
+
+1. **Fee collection was refused by our own rules.** For a graduated coin Pump's SDK builds a pool-side
+   `sweep_creator_fee` that names the pool and the creator-vault authority, but neither the mint nor the
+   sharing config. The fee-collection policy required one of those two, so it answered `OTHER_COIN` and no
+   transaction was built. The policy now also accepts a Pump AMM instruction that names the coin's canonical
+   pool (an address derived from the mint). Checked against mainnet: the instructions the SDK builds for
+   $igloo are refused by the old policy and accepted by the new one, and the same transaction simulates
+   successfully (the vault would receive 1.32 SOL). **The signer applies the same policy, so both servers
+   need the update.**
+2. **The first purchase through Jupiter was 629,774 lamports over the round budget** (`simulated spend
+   410301625 exceeds the round budget 409671851`). The route itself passed the purchase rules. What the extra
+   cost is has not been established; a one-time account that PumpSwap creates for a first-time buyer is the
+   likely cause. A purchase that simulates up to 0.005 SOL over the budget is now prepared once more, smaller
+   by the overshoot plus a small margin. The budget is not raised, nothing is signed before the second
+   preparation, and a purchase further over the budget is refused as before.
+
+Not yet seen with real money after these changes: a fee collection and a purchase for a graduated coin.

@@ -296,10 +296,11 @@ describe("signing restrictions: collecting Pump.fun creator fees", () => {
   const vault = Keypair.generate().publicKey;
   const mint = Keypair.generate().publicKey;
   const sharingConfig = Keypair.generate().publicKey;
+  const pool = Keypair.generate().publicKey;
   const pumpProgram = Keypair.generate().publicKey;
   const pumpAmmProgram = Keypair.generate().publicKey;
   const mallory = Keypair.generate().publicKey;
-  const policy: FeeCollectionPolicy = { vault, mint, sharingConfig, pumpProgram, pumpAmmProgram, maxPriorityFeeMicroLamports: 100_000n, maxComputeUnits: 400_000 };
+  const policy: FeeCollectionPolicy = { vault, mint, sharingConfig, pool, pumpProgram, pumpAmmProgram, maxPriorityFeeMicroLamports: 100_000n, maxComputeUnits: 400_000 };
   const SWEEP = [32, 246, 191, 52, 8, 201, 73, 186];
   const DISTRIBUTE = [165, 114, 103, 0, 121, 206, 247, 81];
   const CONSOLIDATE = [139, 52, 134, 85, 228, 229, 108, 241];
@@ -318,6 +319,25 @@ describe("signing restrictions: collecting Pump.fun creator fees", () => {
         ix(pumpProgram, DISTRIBUTE, [mint, sharingConfig, vault]),
       ]),
     ).toEqual([]);
+  });
+
+  it("accepts the collection of a coin that has left the bonding curve, where the pool sweep names only the pool", () => {
+    // The shape Pump's SDK built for a graduated coin on mainnet (2026-12-21): a pool-side sweep
+    // paid by the vault that lists the pool but neither the mint nor the sharing config.
+    const creatorVaultAuthority = Keypair.generate().publicKey;
+    expect(
+      rules([
+        ComputeBudgetProgram.setComputeUnitLimit({ units: 100_000 }),
+        ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
+        ix(pumpAmmProgram, SWEEP, [vault, pool, creatorVaultAuthority], vault),
+        ix(pumpAmmProgram, CONSOLIDATE, [sharingConfig, creatorVaultAuthority]),
+        ix(pumpProgram, DISTRIBUTE, [mint, sharingConfig, vault]),
+      ]),
+    ).toEqual([]);
+    // Another coin's pool is still another coin.
+    expect(rules([ix(pumpAmmProgram, SWEEP, [vault, Keypair.generate().publicKey, creatorVaultAuthority], vault)])).toContain("OTHER_COIN");
+    // The pool does not vouch for an instruction of the curve program.
+    expect(rules([ix(pumpProgram, DISTRIBUTE, [pool, vault])])).toContain("OTHER_COIN");
   });
 
   it("rejects any other Pump instruction, such as a purchase with the vault's SOL", () => {

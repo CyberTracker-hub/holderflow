@@ -11,7 +11,7 @@ import { Keypair, PublicKey, TransactionMessage, VersionedTransaction } from "@s
 import bs58 from "bs58";
 import nacl from "tweetnacl";
 import { PUMP_AMM_PROGRAM, PUMP_PROGRAM, SIGNATURE_FEE_LAMPORTS } from "./constants";
-import { pumpSdk } from "./pumpSdk";
+import { pumpSdk, pumpSwapSdk } from "./pumpSdk";
 import type { ChainReader } from "./reader";
 
 export type SigningIntent =
@@ -293,6 +293,7 @@ export class SigningCore implements VaultSigner {
           vault,
           mint,
           sharingConfig: pumpSdk.feeSharingConfigPda(mint),
+          pool: pumpSwapSdk.canonicalPumpPoolPda(mint),
           pumpProgram: PUMP_PROGRAM,
           pumpAmmProgram: PUMP_AMM_PROGRAM,
           maxPriorityFeeMicroLamports: limits.maxPriorityFeeMicroLamports,

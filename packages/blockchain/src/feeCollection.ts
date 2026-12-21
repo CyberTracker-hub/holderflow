@@ -1,7 +1,7 @@
 import { assertNoViolations, validateFeeCollectionInstructions } from "@holderflow/security";
 import { ComputeBudgetProgram, TransactionMessage, VersionedTransaction, type Connection, type PublicKey, type TransactionInstruction } from "@solana/web3.js";
 import { PUMP_AMM_PROGRAM, PUMP_PROGRAM } from "./constants";
-import { pumpSdk } from "./pumpSdk";
+import { pumpSdk, pumpSwapSdk } from "./pumpSdk";
 import type { ChainReader } from "./reader";
 import { attachVaultSignature, type SigningIntent, type VaultSigner } from "./signer";
 import { waitForConfirmation, type ConfirmationOutcome } from "./swap/adapter";
@@ -76,6 +76,7 @@ export function buildFeeCollectionTransaction(params: FeeCollectionParams, colle
       vault: params.vault,
       mint: params.mint,
       sharingConfig: pumpSdk.feeSharingConfigPda(params.mint),
+      pool: pumpSwapSdk.canonicalPumpPoolPda(params.mint),
       pumpProgram: PUMP_PROGRAM,
       pumpAmmProgram: PUMP_AMM_PROGRAM,
       maxPriorityFeeMicroLamports: params.maxPriorityFeeMicroLamports,

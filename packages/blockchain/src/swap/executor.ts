@@ -38,42 +38,75 @@ const reject = (reason: string, quote: SwapQuote | null = null, quoteRejections:
 });
 
 /**
- * Purchase pipeline, steps 4–13 of the execution protections (status, balance and lock
- * checks are the caller's job, since they involve the database):
- * fresh quote → output and price-impact validation → instruction validation →
- * simulation → budget check → isolated signing → broadcast → confirmation → settlement
- * from the landed transaction.
+ * How far over the round budget a simulated purchase may be and still be retried once with a
+ * smaller purchase. A venue can ask the buyer for a one-time cost the plan could not know (an
+ * account the venue creates for a first-time buyer, for example). The budget itself is never
+ * raised: the purchase is made smaller until everything fits inside it, or it is not made.
  */
-export async function runSwap(input: RunSwapInput): Promise<SwapOutcome> {
-  const { adapter, request, policy } = input;
+export const BUDGET_FIT_MAX_LAMPORTS = 5_000_000n;
+/** Headroom on the retry, for compute-unit differences between two simulations. */
+export const BUDGET_FIT_MARGIN_LAMPORTS = 10_000n;
+
+type Prepared =
+  | { kind: "READY"; request: SwapRequest; quote: SwapQuote; built: Awaited<ReturnType<SwapAdapter["buildTransaction"]>> }
+  | { kind: "OVER_BUDGET"; quote: SwapQuote; reason: string; overBy: bigint }
+  | { kind: "REJECTED"; outcome: SwapOutcome };
+
+/** Quote → validation → simulation → budget check, for one purchase size. Nothing is signed here. */
+async function prepareSwap(input: RunSwapInput, request: SwapRequest): Promise<Prepared> {
+  const { adapter, policy } = input;
 
   let quote: SwapQuote;
   try {
     quote = await adapter.quote(request);
   } catch (error) {
-    return reject(`quote failed: ${(error as Error).message}`);
+    return { kind: "REJECTED", outcome: reject(`quote failed: ${(error as Error).message}`) };
   }
 
   const route = adapter.validateRoute(quote, request, policy, input.now());
-  if (!route.ok) return reject("quote or route rejected by policy", quote, route.quoteRejections, route.violations);
+  if (!route.ok) return { kind: "REJECTED", outcome: reject("quote or route rejected by policy", quote, route.quoteRejections, route.violations) };
 
-  let built;
-  let effect;
   try {
     // First pass at the maximum unit limit to measure consumption, second pass with a tight limit.
     const probe = await adapter.buildTransaction(quote, request, request.maxComputeUnits);
     const measured = await adapter.simulate(probe, quote, request);
     const limit = Math.min(request.maxComputeUnits, Math.ceil(measured.unitsConsumed * 1.2) + 5_000);
-    built = await adapter.buildTransaction(quote, request, limit);
-    effect = await adapter.simulate(built, quote, request);
-    const fee = estimateFeeLamports(limit, request.maxPriorityFeeMicroLamports);
-    if (effect.lamportsOut + fee > input.maxLamportsOut) {
-      return reject(`simulated spend ${effect.lamportsOut + fee} exceeds the round budget ${input.maxLamportsOut}`, quote);
+    const built = await adapter.buildTransaction(quote, request, limit);
+    const effect = await adapter.simulate(built, quote, request);
+    const spend = effect.lamportsOut + estimateFeeLamports(limit, request.maxPriorityFeeMicroLamports);
+    if (spend > input.maxLamportsOut) {
+      return { kind: "OVER_BUDGET", quote, reason: `simulated spend ${spend} exceeds the round budget ${input.maxLamportsOut}`, overBy: spend - input.maxLamportsOut };
     }
+    return { kind: "READY", request, quote, built };
   } catch (error) {
-    if (error instanceof SwapSimulationError) return reject(error.message, quote);
-    return reject(`transaction construction failed: ${(error as Error).message}`, quote);
+    if (error instanceof SwapSimulationError) return { kind: "REJECTED", outcome: reject(error.message, quote) };
+    return { kind: "REJECTED", outcome: reject(`transaction construction failed: ${(error as Error).message}`, quote) };
   }
+}
+
+/**
+ * Purchase pipeline, steps 4–13 of the execution protections (status, balance and lock
+ * checks are the caller's job, since they involve the database):
+ * fresh quote → output and price-impact validation → instruction validation →
+ * simulation → budget check → isolated signing → broadcast → confirmation → settlement
+ * from the landed transaction.
+ *
+ * A purchase that simulates slightly over the budget is prepared once more, smaller by the
+ * overshoot. Nothing has been signed at that point, so this is a new purchase, not a retry
+ * of a sent one.
+ */
+export async function runSwap(input: RunSwapInput): Promise<SwapOutcome> {
+  const { adapter, policy } = input;
+
+  let prepared = await prepareSwap(input, input.request);
+  if (prepared.kind === "OVER_BUDGET") {
+    const shave = prepared.overBy + BUDGET_FIT_MARGIN_LAMPORTS;
+    if (prepared.overBy > BUDGET_FIT_MAX_LAMPORTS || shave >= input.request.inputLamports) return reject(prepared.reason, prepared.quote);
+    prepared = await prepareSwap(input, { ...input.request, inputLamports: input.request.inputLamports - shave });
+  }
+  if (prepared.kind === "OVER_BUDGET") return reject(prepared.reason, prepared.quote);
+  if (prepared.kind === "REJECTED") return prepared.outcome;
+  const { request, quote, built } = prepared;
 
   // The quote may have aged during simulation; re-check staleness right before signing.
   const recheck = adapter.validateRoute(quote, request, policy, input.now());
