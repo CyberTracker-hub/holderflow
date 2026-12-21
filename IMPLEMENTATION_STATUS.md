@@ -105,7 +105,7 @@ The comparison is done on integers (`spent × line.tokens ≥ line.lamports × b
 
 **Verified.**
 
-- 248 automated tests. New: burn policy (3), signer burn and burn-only over HTTP (2), ledger burn rows and constraint (1), engine seal / fracture / crash after broadcast / expired burn / tampered amount / old signer / unburnable token (7), one payout booked to two vaults (1), 70/30 builder and relay check (2), API central-vault flow (1).
+- 250 automated tests. New: burn policy (3), signer burn and burn-only over HTTP (2), ledger burn rows and constraint (1), engine seal / fracture / crash after broadcast / expired burn / tampered amount / old signer / unburnable token (7), one payout booked to two vaults (1), 70/30 builder and relay check (2), API central-vault flow (1).
 - Read-only mainnet simulation (nothing signed or sent): the site's own 70/30 routing transaction, built for a coin created minutes earlier by someone else and simulated with `sigVerify: false`, ran `SweepCreatorFee`, `CreateFeeSharingConfig`, `UpdateFeeSharesV2` without error (179,138 compute units, 999 bytes). The resulting config account held two shareholders, 7,000 and 3,000 basis points, with the admin revoked.
 - The site was built in burn mode and looked at in a headless browser against a local fixture API (home, coin, village, docs, mobile width).
 
@@ -123,6 +123,20 @@ The comparison is done on integers (`spent × line.tokens ≥ line.lamports × b
 Checked in a headless browser against a local fixture API at 1536 px and 390 px wide. The 10 browser tests (which run the site in `enrolled` mode against a full local stack) were not rerun after the redesign; one expectation (the home heading) was updated by hand.
 
 **To switch a deployment to this model** see LANSERING.md, "IGLOO-modellen".
+
+## First real-money results on mainnet (2026-12-21)
+
+Checked directly on chain (finalized), not only in the application's own records:
+
+- **Buy and burn on a Token-2022 Pump coin.** BALL round 4: 0.0507 SOL bought 1,762,099.511943 BALL, sealed, and one `burnChecked` of exactly that amount followed seven slots later, signed only by the vault. The mint's supply fell by exactly that amount. Vault balance on chain equals the ledger.
+- **Main token.** `7MRT2uAA9KmsmXLrnmWTTXfnn6GuG5EfL2zGfxeEUdjV` ("igloo"), vault `6VxNjSLpw2Yq4BMEz2zJDSJjhBMPu5SABw757vi33fdH`. Its first block: 0.1013 SOL bought 3,224,448.755873 tokens, sealed and burned; supply fell by exactly that amount.
+- **Fee lock with a real signature (100% variant).** The main token's sharing config on Pump.fun holds one shareholder, the vault, at 10,000 basis points, with the admin revoked.
+
+Still not seen with real money: a fracture, a creator-fee collection (fees waiting were under the 0.005 SOL threshold when last checked), the 70/30 lock, coins off the bonding curve.
+
+**Found in use and fixed.** A vault pays the network fee for collecting its own fees, so a vault that had never held SOL could not collect. The lock transaction now also sends a fixed 0.01 SOL from the creator to the vault when the vault holds less than 0.005 SOL. The relay accepts at most one such transfer, of exactly that amount, from the creator to that vault, and nothing else that moves SOL. Tested locally (builder, relay check, API); the transaction is 1,014 bytes (100%) or 1,048 bytes (70/30). Not yet signed for real.
+
+**Block counts.** "Blocks built" now counts only purchases made in buy-lock-burn mode (`blocksBuilt`), not every round a campaign ever started.
 
 ## Definition of done (from the brief)
 

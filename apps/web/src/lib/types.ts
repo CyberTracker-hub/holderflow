@@ -24,6 +24,8 @@ export interface CampaignSummary {
   liquidityUsd: number | null;
   /** True for the platform's main token, whose vault is the central vault. */
   isMain?: boolean;
+  /** Purchases this vault made in buy-lock-burn mode. */
+  blocksBuilt?: number;
   /** Base units of the token this campaign's vault has burned. */
   tokensBurned?: string;
   /** Supply read from chain when the coin was registered, in base units. */
@@ -113,6 +115,7 @@ export interface Stats {
   totalSolSpentLamports: string;
   completedRounds: number;
   confirmedBurns?: number;
+  blocksBuilt?: number;
   creatorFeesLamports?: string;
   campaignsThatBurned?: number;
   retainedRecipients: number;

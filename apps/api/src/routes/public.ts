@@ -41,8 +41,20 @@ async function burnTotals(deps: ApiDeps, campaignIds: string[]): Promise<Map<str
   return new Map(rows.map((r) => [r.campaignId, r.total]));
 }
 
-function summarize(deps: ApiDeps, c: CampaignWithToken, a: CampaignAnalytics | undefined, burned?: Map<string, string>) {
+/** The round types in which a vault bought and then decided what to burn. One such round is one block. */
+const BLOCK_ALGORITHMS = ["igloo-seal-v1", "igloo-fracture-v1"];
+
+/** Blocks each campaign's vault has built: purchases made in buy-lock-burn mode. Older distribution rounds are not blocks. */
+async function blockCounts(deps: ApiDeps, campaignIds: string[]): Promise<Map<string, number>> {
+  if (campaignIds.length === 0) return new Map();
+  const rows = await deps.ctx.db.distributionRound.groupBy({ by: ["campaignId"], where: { campaignId: { in: campaignIds }, selectionAlgorithm: { in: BLOCK_ALGORITHMS } }, _count: true });
+  return new Map(rows.map((r) => [r.campaignId, r._count]));
+}
+
+function summarize(deps: ApiDeps, c: CampaignWithToken, a: CampaignAnalytics | undefined, burned?: Map<string, string>, blocks?: Map<string, number>) {
   return {
+    /** Purchases this vault made in buy-lock-burn mode. `roundCount` also counts failed rounds and rounds from other modes. */
+    blocksBuilt: blocks?.get(c.id) ?? 0,
     /** True for the platform's main token, whose vault is the central vault. */
     isMain: Boolean(deps.ctx.central?.mainMint) && (deps.ctx.central?.shareBps ?? 0) > 0 && c.mint === deps.ctx.central?.mainMint,
     /** Base units of this token the vault has burned. From the ledger, which is checked against the chain. */
@@ -137,7 +149,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
 
   app.get("/v1/stats", async () =>
     cached(deps, "stats", 15, async () => {
-      const [reached, tokens, active, received, spent, rounds, campaigns, burns, creatorFees] = await Promise.all([
+      const [reached, tokens, active, received, spent, rounds, campaigns, burns, creatorFees, blocksBuilt] = await Promise.all([
         db.distributionRecipient.findMany({ where: { status: "CONFIRMED" }, distinct: ["wallet"], select: { wallet: true } }).then((r) => r.length),
         db.campaign.count({ where: { state: PUBLIC_STATES } }),
         db.campaign.count({ where: { state: { in: ["AWAITING_FUNDS", "READY", "QUOTING", "PURCHASING", "PURCHASE_CONFIRMED", "SELECTING_RECIPIENTS", "DISTRIBUTING", "RECONCILING", "COMPLETED"] } } }),
@@ -147,6 +159,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
         db.campaign.findMany({ where: { state: PUBLIC_STATES }, select: { id: true } }),
         db.$queryRaw<Array<{ burns: number; campaigns: number }>>(Prisma.sql`SELECT COUNT(*)::int AS burns, COUNT(DISTINCT "campaignId")::int AS campaigns FROM "LedgerEntry" WHERE "type"::text = 'TOKEN_BURN'`),
         db.feeDeposit.aggregate({ where: { source: "VERIFIED_CREATOR_FEE" }, _sum: { amountLamports: true } }),
+        db.distributionRound.count({ where: { selectionAlgorithm: { in: BLOCK_ALGORITHMS } } }),
       ]);
       const analytics = [...(await latestAnalytics(deps, campaigns.map((c) => c.id))).values()];
       const usdKnown = analytics.length > 0 && analytics.every((a) => a.distributionValueUsdMicros !== null || a.walletsReached === 0);
@@ -159,6 +172,8 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
         creatorFeesLamports: (creatorFees._sum.amountLamports ?? 0n).toString(),
         totalSolSpentLamports: (-(decToBig(spent._sum.amount) ?? 0n)).toString(),
         completedRounds: rounds,
+        /** Purchases made in buy-lock-burn mode, across all coins. */
+        blocksBuilt,
         // Counts only: amounts of different tokens cannot be added together.
         confirmedBurns: burns[0]?.burns ?? 0,
         campaignsThatBurned: burns[0]?.campaigns ?? 0,
@@ -183,8 +198,9 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
     const where: Prisma.CampaignWhereInput = { AND: conditions };
     const rows = await db.campaign.findMany({ where, include: { token: true, vault: true, settings: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: query.limit + 1 });
     const page = rows.slice(0, query.limit);
-    const [analytics, burned] = await Promise.all([latestAnalytics(deps, page.map((c) => c.id)), burnTotals(deps, page.map((c) => c.id))]);
-    const items = page.map((c) => summarize(deps, c, analytics.get(c.id), burned));
+    const ids = page.map((c) => c.id);
+    const [analytics, burned, blocks] = await Promise.all([latestAnalytics(deps, ids), burnTotals(deps, ids), blockCounts(deps, ids)]);
+    const items = page.map((c) => summarize(deps, c, analytics.get(c.id), burned, blocks));
     if (query.sort !== "recent") {
       const key = { retention: (i: (typeof items)[number]) => Number(i.retentionBps ?? -1), reach: (i: (typeof items)[number]) => i.walletsReached, spend: (i: (typeof items)[number]) => Number(BigInt(i.solSpentLamports) / 1_000n) }[query.sort];
       items.sort((a, b) => key(b) - key(a));
@@ -203,7 +219,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
     const burnMode = deps.env.RECIPIENT_MODE === "burn";
     const signerRefusesTransfers = burnMode ? await cached(deps, "signer:refuses-transfers", 60, async () => (await deps.ctx.signer.refusesTransfers?.()) === true).catch(() => false) : false;
     const analytics = (await latestAnalytics(deps, [campaign.id])).get(campaign.id);
-    const [book, pump, burned, plan, shared] = await Promise.all([
+    const [book, pump, burned, plan, shared, blocks] = await Promise.all([
       ledgerBalance(db, campaign.id),
       cached(deps, `pump:${mint}`, 30, () => deps.ctx.readPumpState(mint)).catch(() => null),
       burnTotals(deps, [campaign.id]),
@@ -214,10 +230,11 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
           (SELECT SUM(a."amountLamports") FROM "FeeDeposit" a WHERE a."campaignId" = ${campaign.id} AND EXISTS (SELECT 1 FROM "FeeDeposit" b WHERE b."signature" = a."signature" AND b."campaignId" <> a."campaignId"))::text AS total,
           (SELECT COUNT(DISTINCT b."campaignId") FROM "FeeDeposit" a JOIN "FeeDeposit" b ON b."signature" = a."signature" AND b."campaignId" <> a."campaignId" WHERE a."campaignId" = ${campaign.id})::int AS coins`,
       ),
+      blockCounts(deps, [campaign.id]),
     ]);
     const routing = pump && campaign.vault ? evaluateFeeRouting(pump, campaign.vault.address) : null;
     return {
-      ...summarize(deps, campaign, analytics, burned),
+      ...summarize(deps, campaign, analytics, burned, blocks),
       /**
        * The split the "lock fees" button sets for this coin. What is actually set on-chain is in
        * `feeRouting.shareholders`; the two can differ for a coin that was locked another way.

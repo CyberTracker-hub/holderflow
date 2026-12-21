@@ -1,5 +1,5 @@
 import { NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { ComputeBudgetProgram, PublicKey, TransactionMessage, VersionedTransaction, type TransactionInstruction } from "@solana/web3.js";
+import { ComputeBudgetProgram, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction, type TransactionInstruction } from "@solana/web3.js";
 import bs58 from "bs58";
 import { PUMP_FEES_PROGRAM, PUMP_PROGRAM } from "./constants";
 import type { PumpState } from "./pump";
@@ -50,7 +50,17 @@ export interface PrepareFeeRoutingInput {
    * Absent: the campaign vault receives 100%.
    */
   central?: { address: string; shareBps: number } | null;
+  /** When true, the transaction also sends VAULT_STARTER_LAMPORTS from the creator to the campaign vault. */
+  starter?: boolean;
 }
+
+/**
+ * A vault pays the network fee for collecting its own creator fees, so a vault that has never
+ * held SOL cannot collect anything. When a vault holds less than VAULT_STARTER_BELOW, the lock
+ * transaction therefore also moves VAULT_STARTER_LAMPORTS from the creator to the vault.
+ */
+export const VAULT_STARTER_LAMPORTS = 10_000_000n;
+export const VAULT_STARTER_BELOW = 5_000_000n;
 
 /** The split a routing sets, in the order it is written on-chain: the campaign vault first. */
 export function feeSplit(input: Pick<PrepareFeeRoutingInput, "vault" | "central">): Array<{ address: string; shareBps: number }> {
@@ -72,6 +82,8 @@ export interface PreparedFeeRouting {
   estimatedCostLamports: string | null;
   simulationError: string | null;
   balanceLamports: string | null;
+  /** Lamports this transaction also sends from the creator to the vault so it can pay its first network fees; "0" when none. */
+  starterLamports: string;
 }
 
 const startsWith = (data: Uint8Array, prefix: readonly number[]) => prefix.every((byte, i) => data[i] === byte);
@@ -102,6 +114,7 @@ export async function buildFeeRoutingInstructions(pump: PumpState, input: Prepar
   // Creator fees still sitting on the curve must be paid to the current creator first; Pump refuses otherwise. Harmless when there are none.
   const sweep = (current: PublicKey) => PUMP_SDK.sweepCreatorFeeInstruction({ payer: creator, mint, creator: current, quoteMint: NATIVE_MINT });
   const budget = ComputeBudgetProgram.setComputeUnitLimit({ units: ROUTING_COMPUTE_UNITS });
+  const starter = input.starter ? [SystemProgram.transfer({ fromPubkey: creator, toPubkey: new PublicKey(input.vault), lamports: VAULT_STARTER_LAMPORTS })] : [];
 
   const sharing = pump.feeSharing;
   if (sharing) {
@@ -109,17 +122,19 @@ export async function buildFeeRoutingInstructions(pump: PumpState, input: Prepar
     if (same) throw new FeeRoutingError("ALREADY_ROUTED", "The creator fees of this coin are already routed this way.");
     if (sharing.adminRevoked || sharing.version !== 2) throw new FeeRoutingError("LOCKED_ELSEWHERE", "The fee split of this coin has already been set and Pump.fun has locked it. It cannot be changed.");
     if (sharing.admin !== input.creator) throw new FeeRoutingError("NOT_THE_CREATOR", "Only the wallet that controls this coin's fee sharing can set the split.");
-    return [budget, await sweep(new PublicKey(sharing.address)), await update(sharing.shareholders.map((s) => new PublicKey(s.address)))];
+    return [budget, await sweep(new PublicKey(sharing.address)), await update(sharing.shareholders.map((s) => new PublicKey(s.address))), ...starter];
   }
   if (pump.creator !== input.creator) throw new FeeRoutingError("NOT_THE_CREATOR", "Only the coin's creator wallet can route its creator fees.");
   // A new sharing config starts with the creator as its only shareholder.
-  return [budget, await sweep(creator), await PUMP_SDK.createFeeSharingConfig({ creator, mint, pool: null }), await update([creator])];
+  return [budget, await sweep(creator), await PUMP_SDK.createFeeSharingConfig({ creator, mint, pool: null }), await update([creator]), ...starter];
 }
 
 /** Builds the unsigned routing transaction and simulates it, so a wallet is never asked to sign something that cannot succeed. */
 export async function prepareFeeRouting(reader: ChainReader, pump: PumpState, input: PrepareFeeRoutingInput): Promise<PreparedFeeRouting> {
   const creator = new PublicKey(input.creator);
-  const instructions = await buildFeeRoutingInstructions(pump, input);
+  // An explicit choice is kept; otherwise the vault gets its starter exactly when it is too empty to pay a fee.
+  const starter = input.starter ?? (await reader.getBalance(new PublicKey(input.vault))) < VAULT_STARTER_BELOW;
+  const instructions = await buildFeeRoutingInstructions(pump, { ...input, starter });
   const latest = await reader.getLatestBlockhash();
   const transaction = new VersionedTransaction(new TransactionMessage({ payerKey: creator, recentBlockhash: latest.blockhash, instructions }).compileToV0Message());
   // What this module builds must pass the same check the relay applies to what comes back signed.
@@ -140,14 +155,15 @@ export async function prepareFeeRouting(reader: ChainReader, pump: PumpState, in
   } catch (error) {
     simulationError = (error as Error).message;
   }
-  return { transaction: Buffer.from(transaction.serialize()).toString("base64"), lastValidBlockHeight: latest.lastValidBlockHeight, estimatedCostLamports, simulationError, balanceLamports };
+  return { transaction: Buffer.from(transaction.serialize()).toString("base64"), lastValidBlockHeight: latest.lastValidBlockHeight, estimatedCostLamports, simulationError, balanceLamports, starterLamports: starter ? VAULT_STARTER_LAMPORTS.toString() : "0" };
 }
 
 /**
  * Throws unless the transaction does exactly one thing: set the fee split of `mint` to
  * exactly `split`, paid and signed by `creator` alone. Besides that one instruction it may
  * contain compute-budget settings, a wallet's Lighthouse assertions, Pump's permissionless
- * fee sweep for this coin and the creation of this coin's sharing config.
+ * fee sweep for this coin, the creation of this coin's sharing config, and at most one transfer
+ * of exactly VAULT_STARTER_LAMPORTS from the creator to the campaign vault.
  */
 function assertFeeRoutingInstructions(transaction: VersionedTransaction, creator: string, mint: string, split: ReadonlyArray<{ address: string; shareBps: number }>): void {
   const message = transaction.message;
@@ -155,7 +171,12 @@ function assertFeeRoutingInstructions(transaction: VersionedTransaction, creator
   const keys = message.staticAccountKeys;
   if (message.header.numRequiredSignatures !== 1 || keys[0]?.toBase58() !== creator) throw new Error("The transaction must be signed by exactly the signed-in wallet.");
   const expected = splitData(split);
+  const vault = split[0]!.address;
+  const starterData = Buffer.alloc(12);
+  starterData.writeUInt32LE(2, 0); // SystemProgram: Transfer
+  starterData.writeBigUInt64LE(VAULT_STARTER_LAMPORTS, 4);
   let updates = 0;
+  let starters = 0;
   for (const instruction of message.compiledInstructions) {
     const program = keys[instruction.programIdIndex];
     if (program?.equals(ComputeBudgetProgram.programId) || program?.equals(LIGHTHOUSE_PROGRAM)) continue;
@@ -165,6 +186,12 @@ function assertFeeRoutingInstructions(transaction: VersionedTransaction, creator
     if (program?.equals(PUMP_FEES_PROGRAM) && startsWith(instruction.data, UPDATE_FEE_SHARES_V2) && forThisCoin) {
       if (!Buffer.from(instruction.data).equals(expected)) throw new Error("The transaction sets a fee split other than the one this campaign must have.");
       updates += 1;
+      continue;
+    }
+    if (program?.equals(SystemProgram.programId)) {
+      const [from, to] = instruction.accountKeyIndexes.map((index) => keys[index]?.toBase58());
+      const exact = instruction.accountKeyIndexes.length === 2 && from === creator && to === vault && Buffer.from(instruction.data).equals(starterData);
+      if (!exact || ++starters > 1) throw new Error("The only transfer a fee-routing transaction may carry is the fixed starter amount from the creator to this campaign's vault, once.");
       continue;
     }
     throw new Error("The transaction contains something other than routing this coin's creator fees to its vault.");

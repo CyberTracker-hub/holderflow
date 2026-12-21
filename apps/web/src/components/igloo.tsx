@@ -321,7 +321,7 @@ export function HomeStats() {
   const symbol = central.data?.symbol ? `$${central.data.symbol}` : "Main token";
   const figures: Array<[string, string]> = [
     [fmtSol(stats.data?.creatorFeesLamports, 2), "Creator fees collected"],
-    [fmtCount(stats.data?.completedRounds), "Ice blocks built"],
+    [fmtCount(stats.data?.blocksBuilt ?? 0), "Ice blocks built"],
     [fmtCount(stats.data?.registeredTokens), "Igloos in the village"],
     [frozen === null ? "—" : fmtBps(frozen), `${symbol} supply frozen`],
   ];
@@ -407,7 +407,7 @@ export function CentralIgloo() {
       <dl className="mt-4 grid grid-cols-2 gap-y-6 rounded-[22px] border-2 border-line bg-surface px-6 py-5 md:grid-cols-4 md:divide-x-2 md:divide-line-soft">
         {[
           ["Total Igloos", fmtCount(stats.data?.registeredTokens)],
-          ["Ice Blocks Built", fmtCount(c.roundCount)],
+          ["Ice Blocks Built", fmtCount(c.blocksBuilt ?? 0)],
           ["% of Supply Frozen", frozen === null ? "—" : fmtBps(frozen)],
           ["Igloos contributing", fmtCount(c.sharedPayouts?.coins ?? 0)],
         ].map(([label, value]) => (
@@ -445,9 +445,10 @@ function nextBlockPercent(c: CampaignSummary): number | null {
 /** One coin in the village. */
 export function IglooCard({ c }: { c: CampaignSummary }) {
   const percent = nextBlockPercent(c);
+  const blocks = c.blocksBuilt ?? 0;
   return (
     <Link href={`/coin/${c.mint}`} className="flex min-w-0 flex-col items-center rounded-[26px] border-2 border-line bg-surface px-6 py-6 text-center transition-colors hover:border-flow">
-      <IglooFigure count={c.roundCount} className="h-24" label={`${c.roundCount} block${c.roundCount === 1 ? "" : "s"} built.`} />
+      <IglooFigure count={blocks} className="h-24" label={`${blocks} block${blocks === 1 ? "" : "s"} built.`} />
       <p className="display mt-3 max-w-full truncate text-2xl">{c.symbol ? `$${c.symbol}` : (c.name ?? "Unnamed")}</p>
       <div className="mt-3 flex w-full items-center gap-3" title="SOL in the vault against the minimum it needs for its next purchase">
         <div className="h-3 flex-1 overflow-hidden rounded-full bg-line-soft" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? 0} aria-label="Stockpile towards the next block">
@@ -456,9 +457,9 @@ export function IglooCard({ c }: { c: CampaignSummary }) {
         <span className="tabular w-11 text-right font-semibold">{percent === null ? "—" : `${percent}%`}</span>
       </div>
       <p className="mt-1 text-xs text-muted">
-        to the next block · {fmtCount(c.roundCount)} built{c.lastRoundAt ? ` · last ${timeAgo(c.lastRoundAt)}` : ""}
+        to the next block · {fmtCount(blocks)} built{c.lastRoundAt ? ` · last ${timeAgo(c.lastRoundAt)}` : ""}
       </p>
-      <span className="mt-4 rounded-full bg-sky-dim px-4 py-1.5 font-semibold text-sky">{c.isMain ? "Central Igloo" : iglooState(c.state, c.roundCount)}</span>
+      <span className="mt-4 rounded-full bg-sky-dim px-4 py-1.5 font-semibold text-sky">{c.isMain ? "Central Igloo" : iglooState(c.state, blocks)}</span>
     </Link>
   );
 }
@@ -498,7 +499,7 @@ export function VillageHeader() {
   const frozen = c ? frozenBps(c) : null;
   const pills: Array<[string, string]> = [
     [`${fmtCount(stats.data?.registeredTokens)} Igloos`, "in the Village"],
-    [fmtCount(stats.data?.completedRounds), "ice blocks built"],
+    [fmtCount(stats.data?.blocksBuilt ?? 0), "ice blocks built"],
     [frozen === null ? "—" : fmtBps(frozen), c?.symbol ? `of $${c.symbol} supply frozen` : "of main token supply frozen"],
   ];
   return (

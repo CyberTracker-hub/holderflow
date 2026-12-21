@@ -375,6 +375,7 @@ function LockFees({ c }: { c: CampaignDetail }) {
       ? `Lock this coin's Pump.fun creator fees: ${own} to this coin's vault and ${central} to the central vault?`
       : "Send 100% of this coin's Pump.fun creator fees to the campaign vault?") +
     "\n\nThis is permanent. Pump.fun locks the split after it is set: you will never be able to change it or receive these fees yourself again." +
+    "\n\nIf the vault is empty, 0.01 SOL from your wallet is also sent to the vault so it can pay its first network fees." +
     (CREATOR_REFUNDS ? "" : " Nothing that enters the vault can be paid back to you.");
   return (
     <div className="rounded-md border border-line p-4">
@@ -387,6 +388,7 @@ function LockFees({ c }: { c: CampaignDetail }) {
             : "One signature in your wallet sets this vault as the only receiver of the coin's creator fees on Pump.fun."}{" "}
         It costs a small network fee. It cannot be undone: Pump.fun locks the split, and you can never take these fees yourself again.
       </p>
+      <p className="mt-2 text-sm text-muted">If the vault is empty, the same signature also sends 0.01 SOL from your wallet to the vault. The vault pays the network fees for collecting its own creator fees, so it needs a little SOL to start. That SOL stays in the vault and cannot be taken out again.</p>
       {split && plan?.centralVault && (
         <p className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-muted">
           Central igloo: <Address value={plan.centralVault} href={solscanAccount(plan.centralVault)} chars={6} />

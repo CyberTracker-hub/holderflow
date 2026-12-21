@@ -321,6 +321,11 @@ describe("the central vault: 70% to the coin's own vault, 30% to the main token'
 
     const other = await updateData(url, mine);
     expect(other.body.split).toEqual({ ownShareBps: 7_000, centralShareBps: 3_000, centralVault: main.vaultAddress });
+    // The coin's vault has never held SOL, so the same transaction carries the fixed starter amount to it.
+    expect((other.body as unknown as { starterLamports: string }).starterLamports).toBe("10000000");
+    const transfers = other.transaction.message.compiledInstructions.filter((ix) => other.transaction.message.staticAccountKeys[ix.programIdIndex]!.toBase58() === "11111111111111111111111111111111");
+    expect(transfers).toHaveLength(1);
+    expect(other.transaction.message.staticAccountKeys[transfers[0]!.accountKeyIndexes[1]!]!.toBase58()).toBe(vaultAddress);
     expect(other.update.readUInt32LE(8)).toBe(2);
     expect([new PublicKey(other.update.subarray(12, 44)).toBase58(), other.update.readUInt16LE(44)]).toEqual([vaultAddress, 7_000]);
     expect([new PublicKey(other.update.subarray(46, 78)).toBase58(), other.update.readUInt16LE(78)]).toEqual([main.vaultAddress, 3_000]);

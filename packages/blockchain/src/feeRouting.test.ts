@@ -1,7 +1,7 @@
 import { NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction, type TransactionInstruction } from "@solana/web3.js";
 import { describe, expect, it } from "vitest";
-import { buildFeeRoutingInstructions, checkSignedFeeRouting, type FeeRoutingError } from "./feeRouting";
+import { VAULT_STARTER_LAMPORTS, buildFeeRoutingInstructions, checkSignedFeeRouting, type FeeRoutingError } from "./feeRouting";
 import type { PumpState } from "./pump";
 import { pumpSdk } from "./pumpSdk";
 
@@ -72,7 +72,7 @@ describe("routing a coin's creator fees to its vault", () => {
     expect(() => check(signed([good[0]!, good[1]!, good[2]!, toMallory]))).toThrow(/other than the one/);
     expect(() => check(signed([good[2]!, splitUp]))).toThrow(/other than the one/);
     expect(() => check(signed([otherCoin]))).toThrow(/something other/);
-    expect(() => check(signed([...good, SystemProgram.transfer({ fromPubkey: creator.publicKey, toPubkey: mallory, lamports: 1 })]))).toThrow(/something other/);
+    expect(() => check(signed([...good, SystemProgram.transfer({ fromPubkey: creator.publicKey, toPubkey: mallory, lamports: 1 })]))).toThrow(/only transfer a fee-routing transaction may carry/);
     expect(() => check(signed([...good, good[3]!]))).toThrow(/exactly once/);
     expect(() => check(signed([good[0]!, good[1]!, good[2]!]))).toThrow(/exactly once/);
   });
@@ -99,6 +99,26 @@ describe("routing a coin's creator fees to its vault", () => {
     for (const wrong of [sixtyForty, swapped, elsewhere]) expect(() => checkSplit(signed([all[2]!, wrong]))).toThrow(/other than the one/);
     // And a 70/30 transaction is not accepted where 100% is required.
     expect(() => check(raw)).toThrow(/other than the one/);
+  });
+
+  it("can carry the fixed starter amount to the vault, and nothing else that moves SOL", async () => {
+    const withStarter = await buildFeeRoutingInstructions(onCurve, { ...input, starter: true });
+    const transfer = withStarter[withStarter.length - 1]!;
+    expect(transfer.programId.equals(SystemProgram.programId)).toBe(true);
+    expect([transfer.keys[0]!.pubkey.toBase58(), transfer.keys[1]!.pubkey.toBase58()]).toEqual([input.creator, input.vault]);
+    expect(Buffer.from(transfer.data).readBigUInt64LE(4)).toBe(VAULT_STARTER_LAMPORTS);
+    expect(signed(withStarter).length).toBeLessThanOrEqual(1232);
+    expect(check(signed(withStarter)).signature).toBeTruthy();
+    // Without it the transaction is still accepted: the starter is optional.
+    expect(check(signed(await buildFeeRoutingInstructions(onCurve, input))).signature).toBeTruthy();
+
+    const base = withStarter.slice(0, -1);
+    const pay = (to: PublicKey, lamports: bigint) => SystemProgram.transfer({ fromPubkey: creator.publicKey, toPubkey: to, lamports });
+    const refused = /only transfer a fee-routing transaction may carry/;
+    expect(() => check(signed([...base, pay(vault, VAULT_STARTER_LAMPORTS + 1n)]))).toThrow(refused); // another amount
+    expect(() => check(signed([...base, pay(Keypair.generate().publicKey, VAULT_STARTER_LAMPORTS)]))).toThrow(refused); // another destination
+    expect(() => check(signed([...base, pay(vault, VAULT_STARTER_LAMPORTS), pay(vault, VAULT_STARTER_LAMPORTS)]))).toThrow(refused); // twice
+    expect(() => check(signed([...base, SystemProgram.assign({ accountPubkey: creator.publicKey, programId: vault })]))).toThrow(refused); // not a transfer at all
   });
 
   it("refuses a nonsensical central share", async () => {

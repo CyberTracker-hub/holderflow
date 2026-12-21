@@ -94,7 +94,7 @@ export function CampaignTable({ items, burn = false }: { items: CampaignSummary[
             {!burn && <Td className="tabular text-right">{fmtCount(c.retainedRecipients)}</Td>}
             {!burn && <Td className="tabular text-right">{fmtBps(c.retentionBps)}</Td>}
             <Td className="tabular text-right">{fmtSol(c.solSpentLamports, 3)}</Td>
-            <Td className="tabular text-right">{c.roundCount}</Td>
+            <Td className="tabular text-right">{burn ? (c.blocksBuilt ?? 0) : c.roundCount}</Td>
             <Td className="text-muted">{new Date(c.registeredAt).toLocaleDateString("en-GB", { dateStyle: "medium" })}</Td>
           </tr>
         ))}

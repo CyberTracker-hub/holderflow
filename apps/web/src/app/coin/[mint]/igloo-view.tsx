@@ -35,7 +35,7 @@ export function IglooPanel({ c, now }: { c: CampaignDetail; now: number }) {
     ["Stockpile", fmtSol(c.vault?.confirmedBalanceLamports), `SOL in the vault, observed ${timeAgo(c.vault?.balanceObservedAt, now)}`],
     ["Snow gathered", fmtSol(a?.solReceivedLamports.total ?? c.solReceivedLamports), a ? `${fmtSol(a.solReceivedLamports.verifiedCreatorFee, 3)} of it verified creator fees` : "SOL the vault has received"],
     ["Spent on blocks", fmtSol(a?.solSpentLamports.total ?? c.solSpentLamports), a ? `${fmtSol(a.solSpentLamports.networkFees, 6)} of it network fees` : "purchases and network fees"],
-    ["Blocks built", fmtCount(a?.rounds.completed ?? c.roundCount), a?.rounds.failed ? `${a.rounds.failed} failed` : "completed purchases"],
+    ["Blocks built", fmtCount(c.blocksBuilt ?? 0), "purchases the vault has made"],
     ["Burned", `${fmtToken(c.tokensBurned ?? "0", c.decimals)}${unit}`, "removed from the supply for good"],
     ["Locked now", `${fmtToken(c.vault?.bookTokenBalance ?? "0", c.decimals)}${unit}`, "held by the vault until the next seal"],
   ];
