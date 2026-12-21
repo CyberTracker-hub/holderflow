@@ -2,6 +2,25 @@
 @import "@holderflow/ui/styles.css";
 @source "../../../../packages/ui/src";
 
+/*
+ * On a desktop the whole site is drawn at 80% of the browser's default size: every size in the
+ * design is in rem, so shrinking the root font shrinks all of it together. The two widest
+ * breakpoints move by the same factor (media queries always count 1rem as 16px), so a window
+ * gets the layout it would have had at 80% browser zoom. Phones and tablets are left at full
+ * size, and the two smallest text sizes have a floor so they stay readable.
+ */
+@theme {
+  --breakpoint-xl: 64rem;
+  --breakpoint-2xl: 76.8rem;
+  --text-xs: max(0.75rem, 11px);
+  --text-sm: max(0.875rem, 12px);
+}
+@media (min-width: 64rem) {
+  html {
+    font-size: 80%;
+  }
+}
+
 .container-page {
   width: 100%;
   max-width: 92rem;

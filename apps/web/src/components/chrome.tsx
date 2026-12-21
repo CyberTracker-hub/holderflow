@@ -191,7 +191,7 @@ export function Chrome() {
         )}
         <nav className="container-page flex h-20 items-center gap-2 md:h-24 md:gap-4" aria-label="Main">
           <Link href="/" className="flex min-w-0 items-center gap-2 md:gap-3">
-            <Logo size={76} className="h-auto w-11 shrink-0 md:w-16 2xl:w-[76px]" />
+            <Logo size={76} className="h-auto w-11 shrink-0 md:w-16 2xl:w-[4.75rem]" />
             <span className="display text-3xl lowercase md:text-4xl 2xl:text-5xl">{brand.name}.</span>
           </Link>
           <ul className="mx-auto hidden items-center gap-1 rounded-full border-2 border-line-soft px-2 py-1.5 xl:flex 2xl:px-3">

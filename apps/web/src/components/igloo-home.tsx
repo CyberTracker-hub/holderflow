@@ -71,8 +71,8 @@ export function IglooHome() {
           </Link>
         </div>
         <div className="relative mt-6">
-          <Hills className="absolute bottom-6 left-0 w-[38%] max-w-[560px]" />
-          <Hills flip className="absolute right-0 bottom-6 w-[38%] max-w-[560px]" />
+          <Hills className="absolute bottom-6 left-0 w-[38%] max-w-[35rem]" />
+          <Hills flip className="absolute right-0 bottom-6 w-[38%] max-w-[35rem]" />
           <div className="relative mx-auto w-[min(34rem,86vw)]">
             <IglooFigure art face className="w-full" label="The igloo mascot." />
             <Sparkle className="absolute top-0 -right-4 size-14" />
