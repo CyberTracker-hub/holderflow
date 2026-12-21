@@ -7,7 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { TokenMark } from "@/components/campaigns";
-import { API_URL, ApiError, NETWORK, api, solscanTx } from "@/lib/api";
+import { API_URL, ApiError, BURNS, NETWORK, api, solscanTx } from "@/lib/api";
 import { fmtSol } from "@/lib/format";
 import { useSession } from "@/lib/hooks";
 
@@ -24,7 +24,7 @@ interface Prepared {
   simulationError: string | null;
   balanceLamports: string | null;
 }
-type Phase = { name: "form" } | { name: "review"; prepared: Prepared; mint: Keypair; uri: string } | { name: "sending"; step: string } | { name: "done"; mint: string; signature: string };
+type Phase = { name: "form" } | { name: "review"; prepared: Prepared; mint: Keypair; uri: string; website: string | null } | { name: "sending"; step: string } | { name: "done"; mint: string; signature: string };
 
 const MAX_IMAGE = 2 * 1024 * 1024;
 
@@ -44,6 +44,9 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
 
   const capabilities = useQuery({ queryKey: ["launch-capabilities"], queryFn: () => api<Validation>("/v1/launch/validate", { method: "POST", body: { name: "x", symbol: "x", creator: "11111111111111111111111111111111" } }), staleTime: 300_000 });
   const hasStorage = Boolean(capabilities.data?.metadataStorage);
+  // Where vaults buy, lock and burn, a new coin's website is its own page here. That needs the
+  // metadata to be written by this site, so it only applies when metadata storage is available.
+  const autoWebsite = BURNS && hasStorage;
 
   const imageUrl = useMemo(() => (image ? URL.createObjectURL(image) : null), [image]);
   useEffect(() => () => void (imageUrl && URL.revokeObjectURL(imageUrl)), [imageUrl]);
@@ -57,7 +60,11 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
     try {
       if (!address) throw new Error("Connect the wallet that should become the token's creator.");
       if (!signedIn) await session.signIn();
-      const validation = await api<Validation>("/v1/launch/validate", { method: "POST", body: { name: form.name, symbol: form.symbol, description: form.description, website: optional(form.website), twitter: optional(form.twitter), telegram: optional(form.telegram), creator: address } });
+      // The mint keypair is generated here in the browser and never leaves it. It is made first
+      // so the coin's own page on this site can be written into the metadata as its website.
+      const mint = Keypair.generate();
+      const website = autoWebsite ? `${window.location.origin}/coin/${mint.publicKey.toBase58()}` : optional(form.website);
+      const validation = await api<Validation>("/v1/launch/validate", { method: "POST", body: { name: form.name, symbol: form.symbol, description: form.description, website, twitter: optional(form.twitter), telegram: optional(form.telegram), creator: address } });
       if (!validation.valid) throw new Error(validation.problems.join(" "));
 
       let uri = form.uri.trim();
@@ -66,7 +73,7 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
         if (image.size > MAX_IMAGE) throw new Error("The image is larger than 2 MB.");
         const body = new FormData();
         // Fields first: the server reads them alongside the file part.
-        for (const key of ["name", "symbol", "description", "website", "twitter", "telegram"] as const) body.append(key, form[key].trim());
+        for (const key of ["name", "symbol", "description", "website", "twitter", "telegram"] as const) body.append(key, key === "website" ? (website ?? "") : form[key].trim());
         body.append("image", image);
         const response = await fetch(`${API_URL}/v1/launch/metadata`, { method: "POST", credentials: "include", headers: { "x-hf-csrf": "1" }, body });
         const payload = (await response.json()) as { uri?: string; error?: { message: string } };
@@ -75,10 +82,8 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
       }
       if (!uri) throw new Error("Enter the metadata URI of your token.");
 
-      // The mint keypair is generated here in the browser and never leaves it.
-      const mint = Keypair.generate();
       const prepared = await api<Prepared>("/v1/launch/prepare", { method: "POST", body: { name: form.name.trim(), symbol: form.symbol.trim(), uri, mint: mint.publicKey.toBase58() } });
-      setPhase({ name: "review", prepared, mint, uri });
+      setPhase({ name: "review", prepared, mint, uri, website: autoWebsite ? (website ?? null) : null });
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -148,6 +153,7 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
                     ["Network", NETWORK],
                     ["Program", "Pump.fun (create_v2), SOL-paired, no initial buy"],
                     ["Mint address", phase.mint.publicKey.toBase58()],
+                    ...(phase.website ? [["Website (set automatically)", phase.website]] : []),
                     ["Metadata URI", phase.uri],
                     ["Estimated cost (rent + fees)", phase.prepared.estimatedCostLamports ? fmtSol(phase.prepared.estimatedCostLamports, 6) : "Could not be estimated"],
                     ["Your wallet balance", phase.prepared.balanceLamports ? fmtSol(phase.prepared.balanceLamports, 6) : "Could not be read"],
@@ -217,10 +223,18 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
                 <Input id="uri" type="url" required maxLength={200} value={form.uri} onChange={set("uri")} placeholder="https://" />
               </Field>
             )}
-            <div className="grid gap-5 sm:grid-cols-3">
-              <Field label="Website" htmlFor="website">
-                <Input id="website" type="url" value={form.website} onChange={set("website")} placeholder="https://" />
-              </Field>
+            {autoWebsite && (
+              <div className="rounded-[16px] bg-sky-dim px-4 py-3 text-sm">
+                <p className="font-bold">Website</p>
+                <p className="text-muted">Set automatically to your coin's own page on this site (…/coin/your-mint-address). You see the exact address before you sign.</p>
+              </div>
+            )}
+            <div className={autoWebsite ? "grid gap-5 sm:grid-cols-2" : "grid gap-5 sm:grid-cols-3"}>
+              {!autoWebsite && (
+                <Field label="Website" htmlFor="website">
+                  <Input id="website" type="url" value={form.website} onChange={set("website")} placeholder="https://" />
+                </Field>
+              )}
               <Field label="X account" htmlFor="twitter">
                 <Input id="twitter" type="url" value={form.twitter} onChange={set("twitter")} placeholder="https://x.com/…" />
               </Field>
