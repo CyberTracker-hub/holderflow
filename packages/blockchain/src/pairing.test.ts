@@ -1,9 +1,10 @@
 import { MINT_SIZE, MintLayout, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { Keypair, PublicKey } from "@solana/web3.js";
+import { Keypair, PublicKey, VersionedTransaction } from "@solana/web3.js";
 import { validateFeeCollectionInstructions } from "@holderflow/security";
 import { describe, expect, it } from "vitest";
 import { PUMP_AMM_PROGRAM, PUMP_PROGRAM } from "./constants";
 import { PumpCreatorFeeSource } from "./feeCollection";
+import { prepareLaunch } from "./launch";
 import { readPumpState } from "./pump";
 import { pumpSdk, pumpSwapSdk } from "./pumpSdk";
 import { describeQuoteMint, supportedQuotesFrom } from "./quote";
@@ -75,6 +76,50 @@ describe("what a pair token's issuer can do", () => {
     expect(describeQuoteMint(address, mint(null))!.risks).toEqual([]);
     expect(describeQuoteMint(address, null)).toBeNull();
     expect(describeQuoteMint(address, { owner: PUMP_PROGRAM, lamports: 1n, data: Buffer.alloc(82), executable: false })).toBeNull();
+  });
+});
+
+describe("launching a coin with a pair token", () => {
+  const USDC = new PublicKey("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+  const GLOBAL = "4wTV1YmiEkRvAtNtsSGPtUrqRYQMe5SKy2uB4Jjaxnjf";
+  const usdcMint = (): AccountData => {
+    const bytes = Buffer.alloc(MINT_SIZE);
+    MintLayout.encode({ mintAuthorityOption: 1, mintAuthority: Keypair.generate().publicKey, supply: 1n, decimals: 6, isInitialized: true, freezeAuthorityOption: 1, freezeAuthority: Keypair.generate().publicKey }, bytes);
+    return { owner: TOKEN_PROGRAM_ID, lamports: 1n, data: bytes, executable: false };
+  };
+  // Pump.fun's real global account (recorded), no QuoteControl list, and a stand-in for the USDC mint.
+  const lookup = (k: PublicKey) => (k.equals(USDC) ? usdcMint() : k.toBase58() === GLOBAL ? data(GLOBAL) : null);
+  const launchReader = {
+    getAccount: async (k: PublicKey) => lookup(k),
+    getMultipleAccounts: async (ks: PublicKey[]) => ks.map(lookup),
+    getLatestBlockhash: async () => ({ blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 100 }),
+    getBalance: async () => 0n,
+    simulate: async () => ({ err: null, logs: [], unitsConsumed: 150_000, accounts: [] }),
+  } as unknown as ChainReader;
+  const input = () => ({ name: "Example", symbol: "EXMPL", uri: "https://example.com/m.json", creator: Keypair.generate().publicKey.toBase58(), mint: Keypair.generate().publicKey.toBase58() });
+  const createOf = (prepared: { transaction: string }) => {
+    const message = VersionedTransaction.deserialize(Buffer.from(prepared.transaction, "base64")).message;
+    const create = message.compiledInstructions.find((ix) => message.staticAccountKeys[ix.programIdIndex]!.equals(PUMP_PROGRAM))!;
+    return { accounts: create.accountKeyIndexes.map((i) => message.staticAccountKeys[i]!.toBase58()), signers: message.header.numRequiredSignatures };
+  };
+
+  it("pairs with USDC, which Pump.fun's recorded global list names, and names the pair in the creation", async () => {
+    const paired = createOf(await prepareLaunch(launchReader, { ...input(), quoteMint: USDC.toBase58() }));
+    // The shape mainnet simulated successfully on 2026-12-21: the 16 accounts of a SOL creation plus four for the pair.
+    expect(paired.accounts).toHaveLength(20);
+    expect(paired.accounts).toContain(USDC.toBase58());
+    expect(paired.accounts).toContain(TOKEN_PROGRAM_ID.toBase58());
+    expect(paired.signers).toBe(2);
+  });
+
+  it("builds a SOL-paired coin exactly as before when no pair is given", async () => {
+    const plain = createOf(await prepareLaunch(launchReader, input()));
+    expect(plain.accounts).toHaveLength(16);
+    expect(plain.accounts).not.toContain(USDC.toBase58());
+  });
+
+  it("refuses a token Pump.fun does not list, whoever asks", async () => {
+    await expect(prepareLaunch(launchReader, { ...input(), quoteMint: Keypair.generate().publicKey.toBase58() })).rejects.toThrow(/does not list this token/);
   });
 });
 

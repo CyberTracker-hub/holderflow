@@ -41,6 +41,10 @@ buyer's PUMP balance fell by exactly 10, and the amount equalled the quote compu
 network fee and the rent of the buyer's new token account (772,350 lamports in total). The purchase also
 creates, if missing, a pair-token account for Pump.fun's buyback recipient, paid by the buyer.
 
+**A coin can be created with a pair.** The same SDK call the launch uses today, given a pair token, was
+simulated on mainnet for USDC (classic token) and for SPYx (a tokenised stock, Token-2022): both created the
+coin and its bonding curve. Cost about 0.0037 SOL before signature fees, a little more than a SOL-paired coin.
+
 ## What is built on this branch
 
 All of it is inert while `PAIRING_ENABLED=false`.
@@ -53,6 +57,7 @@ All of it is inert while `PAIRING_ENABLED=false`.
 | Purchase of a paired coin with its pair token | `blockchain/swap/quoteCurve.ts` | test reproduces the mainnet-simulated quote to the unit |
 | Fee collection passes the pair token to the SDK | `blockchain/feeCollection.ts` | test on recorded mainnet state; today's policy accepts it |
 | The SOL purchase routes refuse paired coins | `swap/pumpCurve.ts`, `swap/jupiter.ts` | unit test |
+| Launch builder accepts a pair token from Pump.fun's own lists (not reachable from the API yet) | `blockchain/launch.ts` | test against Pump.fun's recorded global account |
 | Registration: refused with the switch off; with it on, refused until a purchase route exists | `engine/registration.ts` | engine test |
 
 `blockchain/src/testing/pairedCoin.mainnet.json` holds the real accounts the tests replay.
@@ -74,10 +79,11 @@ The mechanism does not run for a paired coin yet. In the order it should be buil
    a new, narrowly bounded signer intent, and a route that exists for every pair (thin pairs may have none).
 6. **After the curve.** A paired coin's pool is paired with the same token. Collection and purchases there are
    not looked at yet.
-7. **Launch form and site.** The pair selector, the issuer-power warning per pair, amounts shown in the right asset.
+7. **Launch form and site.** The API field for the pair (the builder underneath is done), the pair selector, the issuer-power warning per pair, amounts shown in the right asset.
 
 ## Not confirmed yet
 
 - What a paired coin's pool looks like after it leaves the curve, and collecting its fees there.
 - Converting the 30% that reaches the central vault (it arrives in the pair token) into $igloo.
+- A coin paired with another Pump.fun coin (the third kind of pair, with its own extra accounts).
 - Anything with real money.

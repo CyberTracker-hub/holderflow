@@ -3,6 +3,7 @@ import bs58 from "bs58";
 import { PROGRAM_IDS, PUMP_PROGRAM } from "./constants";
 import { pumpSdk } from "./pumpSdk";
 import type { ChainReader } from "./reader";
+import { describeQuoteMint, readSupportedQuotes } from "./quote";
 
 /**
  * Lighthouse: an immutable program of assertion-only instructions. Wallets (Phantom among them)
@@ -24,6 +25,12 @@ export interface PrepareLaunchInput {
   creator: string;
   /** Public key of a mint keypair generated in the user's browser. HOLDERFLOW never sees its secret. */
   mint: string;
+  /**
+   * Pair the coin with this token instead of SOL. It has to be on one of Pump.fun's own on-chain
+   * pair lists; that is checked here, not taken from the caller. Left out: a SOL-paired coin,
+   * built exactly as before. (Pairing with another Pump.fun coin is a third case and not built.)
+   */
+  quoteMint?: string;
 }
 
 export interface PreparedLaunch {
@@ -48,7 +55,7 @@ const UNLAUNCHABLE_TEXT_BYTES = 355 - 234 - 84;
 
 /**
  * Builds the Pump.fun coin-creation transaction with the official SDK's
- * `createV2Instruction` (SOL-paired, no mayhem mode, no initial buy). The transaction is
+ * `createV2Instruction` (SOL-paired unless a listed pair token is given, no mayhem mode, no initial buy). The transaction is
  * returned unsigned: only the user's wallet and their locally generated mint keypair sign.
  */
 export async function prepareLaunch(reader: ChainReader, input: PrepareLaunchInput): Promise<PreparedLaunch> {
@@ -60,7 +67,16 @@ export async function prepareLaunch(reader: ChainReader, input: PrepareLaunchInp
     throw new Error("This exact combination of name, symbol and metadata link length cannot be created on Pump (an account-size edge case). Make the name or symbol one character longer or shorter.");
   }
 
-  const instruction = await pumpSdk.PUMP_SDK.createV2Instruction({ mint, name: input.name, symbol: input.symbol, uri: input.uri, creator, user: creator, mayhemMode: false });
+  let pair: { quoteMint: PublicKey; quoteTokenProgram: PublicKey } | null = null;
+  if (input.quoteMint) {
+    const quoteMint = new PublicKey(input.quoteMint);
+    const listed = await readSupportedQuotes(reader);
+    if (!listed.some((q) => q.mint === quoteMint.toBase58())) throw new Error("Pump.fun does not list this token as a pair for new coins.");
+    const facts = describeQuoteMint(quoteMint.toBase58(), await reader.getAccount(quoteMint));
+    if (!facts) throw new Error("The pair token's mint could not be read from chain.");
+    pair = { quoteMint, quoteTokenProgram: new PublicKey(facts.tokenProgram) };
+  }
+  const instruction = await pumpSdk.PUMP_SDK.createV2Instruction({ mint, name: input.name, symbol: input.symbol, uri: input.uri, creator, user: creator, mayhemMode: false, ...(pair ?? {}) });
   const latest = await reader.getLatestBlockhash();
   const message = new TransactionMessage({
     payerKey: creator,
