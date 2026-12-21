@@ -95,6 +95,9 @@ export interface ChainReader {
 const toAccountData = (info: { owner: PublicKey; lamports: number; data: Buffer | Uint8Array; executable: boolean } | null): AccountData | null =>
   info ? { owner: info.owner, lamports: BigInt(info.lamports), data: Buffer.from(info.data), executable: info.executable } : null;
 
+/** Highest transaction version this reader asks nodes for. What the platform itself builds stays version 0. */
+export const MAX_TRANSACTION_VERSION = 1;
+
 /** Production reader with a fallback RPC for reads. Sends always use the primary. */
 export class Web3ChainReader implements ChainReader {
   private readonly primary: Connection;
@@ -161,8 +164,11 @@ export class Web3ChainReader implements ChainReader {
   }
 
   async getTransaction(signature: string): Promise<TxFacts | null> {
+    // Version 1 is the highest transaction format on mainnet (live since 2026-09). The number is a
+    // ceiling: with 0 here, the node refuses every version 1 transaction with error -32015, and a
+    // single such transaction touching a vault would stop that vault's deposits from being read.
     const tx = await this.read((c) =>
-      c.getTransaction(signature, { maxSupportedTransactionVersion: 0, commitment: this.commitment === "finalized" ? "finalized" : "confirmed" }),
+      c.getTransaction(signature, { maxSupportedTransactionVersion: MAX_TRANSACTION_VERSION, commitment: this.commitment === "finalized" ? "finalized" : "confirmed" }),
     );
     if (!tx || !tx.meta) return null;
     const message = tx.transaction.message;

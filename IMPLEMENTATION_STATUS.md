@@ -242,3 +242,18 @@ The operator has asked for a launchable system. It is delivered with every spend
 3. Decide: protocol fee, legal review, security review.
 4. Error reporting and alerts.
 5. Vault keys behind a KMS/HSM `KeyEncryptor`.
+
+## Version 1 transactions (2026-12-21)
+
+Solana mainnet has carried a third transaction format, version 1, since September 2026. The chain reader asked
+nodes for "version 0 at most", so every version 1 transaction was refused with RPC error -32015. The live
+preflight caught it ("Solana RPC: transaction history"). The consequence was wider than the check: deposit
+detection reads each finalized transaction that touches a vault, in order, and a single version 1 transaction
+there would have stopped that vault's deposits from being recorded. The reader now asks for version 1 at most
+(`MAX_TRANSACTION_VERSION`); `reader.test.ts` replays the node's refusal and a mainnet-shaped version 1 reply.
+Everything the platform itself builds and signs is still version 0.
+
+The preflight's Jupiter sample (0.01 SOL to USDC) now reports a route that goes through another token as a
+warning rather than a failure: the purchase rules refuse such a route (no token account for any mint but wSOL
+and the campaign's), which is the rule working. Not seen with real money: a coin that has left the bonding
+curve. If Jupiter offers such a coin only multi-token routes, its purchases wait until a direct route is offered.

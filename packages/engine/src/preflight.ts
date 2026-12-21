@@ -209,7 +209,12 @@ export async function runPreflight(env: Env, runtime: Runtime, options: Prefligh
       const check = adapter.validateRoute(quote, request, { maxPriceImpactBps: env.MAX_PRICE_IMPACT_BPS, maxSlippageBps: env.MAX_SLIPPAGE_BPS, maxQuoteAgeMs: 15_000, requirePriceImpact: false }, Date.now());
       if (!check.ok) {
         const why = [...check.quoteRejections, ...check.violations.map((v) => `${v.rule} (${v.detail})`)].join("; ");
-        // A rejected route for a thin token is the protection working; a rejected USDC route means the integration is off.
+        // A route through another token needs a token account for that token, which the purchase rules never
+        // allow. Jupiter chose such a route for this sample; the integration itself answered correctly, and a
+        // real purchase offered a route like this is put off to the next cycle, not made.
+        const viaAnotherToken = check.quoteRejections.length === 0 && check.violations.length > 0 && check.violations.every((v) => v.rule === "ATA_MINT");
+        if (viaAnotherToken) return ["WARN", `Jupiter answered, but this sample route goes through another token, which the purchase rules refuse (${why}). A purchase offered such a route waits for the next cycle.`];
+        // A rejected route for a thin token is the protection working; any other rejected USDC route means the integration is off.
         return [options.mint ? "WARN" : "FAIL", `route received but refused by the purchase rules: ${why}`];
       }
       return ["PASS", `0.01 SOL → ${quote.quote.expectedOut} base units, price impact ${quote.quote.priceImpactBps ?? "n/a"} bps, ${quote.instructions.length} instructions, all allowed`];
