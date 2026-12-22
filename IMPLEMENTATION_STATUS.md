@@ -327,3 +327,83 @@ leaderboard, creator page, share card image and link-preview tags, and analytics
   Igloo page lists them under "Who built it". Checked against live data read through the browser:
   the per-coin sums add up to the "Ecosystem contributions" figure the site already showed.
 - One API test covers both. Not yet seen on the live site.
+
+## Burned supply read from Solana (2026-12-22)
+
+**What was wrong.** Every "supply frozen" and "burned" figure on the site was the amount the coin's
+own vault had burned, from its books. Two coins have also been burned by other holders, so the
+site showed less than is really gone: on 2026-12-22 at 13:57 (slot 484607725) $igloo's supply on
+Solana was 884,632,783.59 (115.37M gone, 11.54%) while the site showed 55.12M (5.51%); Pingu's
+was 940,969,155.47 (59.03M gone) against 17.03M shown. For Olaf, BALL, polarbears and PENGUIN the
+supply drop equals the vault's burns to the last unit.
+
+**What it does now.** The API reads each coin's mint account (one batched call, cached 30
+seconds) and reports `supplyNow`, `supplyBurned` (registered supply minus supply now: every burn,
+whoever made it), `burnedByOthers` and `frozenPpm`, next to `tokensBurned`, which is still the
+vault's own burns. On `/v1/tokens`, `/v1/tokens/:mint`, `/v1/igloos/leaderboard` and
+`/v1/creators/:wallet`. When the chain cannot be read, or the supply has grown since registration,
+the three new fields are null and `frozenPpm` falls back to the vault's own burns: never a guess,
+never an error. The site shows the total with the vault's part named beside it (coin page,
+Central Igloo page, home and village figures, leaderboard with a "By its vault" column, creator
+page, share card, page description, and the "Check it yourself" row).
+
+"Locked" is unchanged: the vault's token balance from its books, which the "Check it yourself"
+box compares with the chain.
+
+**Limits.** "Registered supply" is the supply read when the coin joined; for a coin registered
+after burns had already happened, earlier burns are not counted. Who the other burners are is not
+looked up. The leaderboard's "supply frozen" ranking now counts every burn of a coin, so a holder
+who burns tokens moves the coin up; blocks and SOL spent still count only the vault.
+
+**Tested.** API test with the local chain reporting different supplies: vault-only burns, burns
+by others, a cached reading, a reading behind the books, a grown supply, and an unreadable chain;
+the four figures are the same on all four endpoints. The pages were looked at in a local build
+fed with the day's real readings, on desktop and phone width. **Not tested**: against the live
+API before deployment.
+
+## Claim floor lowered to 0.001 SOL; first 70/30 coin off the curve (2026-12-22)
+
+**Seen on mainnet.** Pingu, the first coin with a 70/30 lock, left the bonding curve between
+12:40 and 13:43 local time. Read from Solana afterwards: the payout at 14:08:22 gave Pingu's vault
+60,600,370 lamports and the central vault 25,971,587 (exactly 70/30); the vault bought and burned
+at 13:49 and 14:08, both after the bond; none of the vault's last 40 transactions failed.
+
+**Why claims looked stopped.** They were not. Fees of a bonded coin collect in the pool's
+creator-fee account in small pieces. At the 13:58 and 14:03 checks 0.0013 and 0.0025 SOL were
+waiting, the vault's share was under the 0.005 SOL floor, and both checks did nothing; the 14:08
+check collected 0.084 SOL after one large trade. Nothing was lost.
+
+**Change.** `MIN_FEE_COLLECTION_LAMPORTS` is 0.001 SOL instead of 0.005, so a vault collects more
+often. The total collected is the same; more collections means more network fees in sum. Pump.fun's
+own minimum for a payout still applies, and the vault must still hold 0.002 SOL to pay for one.
+Tested in the engine suite (collects at 0.001 SOL, not at 999,900 lamports). **Not yet seen on
+mainnet** with the new floor.
+
+## Faster updates on the app server (2026-12-22)
+
+**Why an update took 10 to 15 minutes.** Both image build files copied the whole repository
+before installing dependencies, so any change, however small, downloaded and installed every
+dependency again, for three images, and rebuilt both websites.
+
+**What changed** (`infrastructure/docker/Dockerfile.service`, `Dockerfile.next`; the scripts and
+compose files are unchanged):
+- The package store is kept on the server between builds (a BuildKit cache mount, not part of
+  any image). An update downloads only what the store lacks; anything missing is downloaded as
+  before, so a cleared cache costs time, not a failed build.
+- The services image contains the four services and the shared packages, not the websites. A
+  website change leaves it untouched, and the API, worker and indexer are not restarted.
+- A website image contains its own app and the four packages it imports (config, core, types,
+  ui). A backend change leaves both website images untouched.
+
+**Tested** with the real build files on a local Docker engine. The base image could not be
+downloaded there, so a stand-in built from the same Node 22 was used, and the services build was
+run without its last step (`prisma generate`, which needs a host that machine cannot reach; that
+step is unchanged). Measured there: nothing changed 0.4 s; backend-only change: website image
+0.3 s (not rebuilt), services image 38 s; website change: website image 97 s, services image
+0.7 s (not rebuilt). The built website and admin images were started and served their front
+pages. **Not measured on the server**: its disk and CPU are slower, and the first update after
+this change is a full build, because its cache starts empty.
+
+**Limits.** `--mount=type=cache` needs BuildKit, which current Docker uses by default; with the
+old builder the build stops with a syntax error and the running site is left as it is. If a
+website starts importing another workspace package, it must be added to `Dockerfile.next`.

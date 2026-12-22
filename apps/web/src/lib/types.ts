@@ -28,6 +28,14 @@ export interface CampaignSummary {
   blocksBuilt?: number;
   /** Base units of the token this campaign's vault has burned. */
   tokensBurned?: string;
+  /**
+   * From Solana, at most 30 seconds old: the supply now, how much of the registered supply is gone
+   * (every burn, whoever made it), and the part this vault did not burn. Null when the chain could
+   * not be read.
+   */
+  supplyNow?: string | null;
+  supplyBurned?: string | null;
+  burnedByOthers?: string | null;
   /** Supply read from chain when the coin was registered, in base units. */
   tokenSupply?: string;
   tokenDecimals?: number;
@@ -268,6 +276,8 @@ export interface BoardRow {
   state: string;
   blocksBuilt: number;
   tokensBurned: string;
+  supplyBurned?: string | null;
+  burnedByOthers?: string | null;
   tokenSupply: string;
   tokenDecimals: number;
   frozenPpm: string | null;
@@ -295,6 +305,8 @@ export interface CreatorCoin {
   vaultAddress: string | null;
   blocksBuilt: number;
   tokensBurned: string;
+  supplyBurned?: string | null;
+  burnedByOthers?: string | null;
   tokenSupply: string;
   tokenDecimals: number;
   frozenPpm: string | null;

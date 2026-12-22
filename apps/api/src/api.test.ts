@@ -30,6 +30,17 @@ let database: TestDatabase;
 let app: FastifyInstance;
 let ctx: EngineContext;
 let reader: LiteSvmChainReader;
+/** The API's cache runs on this clock, so a test can let cached chain readings expire. */
+const cacheClock = { ms: Date.now() };
+/** Makes the local chain report `supply` for a mint, as a burn (or a mint) by anyone would. */
+function setChainSupply(mint: string, supply: bigint): void {
+  const key = new PublicKey(mint);
+  const account = reader.svm.getAccount(key);
+  if (!account) throw new Error("the fixture mint does not exist on the local chain");
+  const data = Buffer.from(account.data);
+  data.writeBigUInt64LE(supply, 36);
+  reader.svm.setAccount(key, { ...account, data });
+}
 let queue: MemoryQueue;
 let hub: MemoryHub;
 let creator: Keypair;
@@ -78,7 +89,7 @@ async function boot() {
     sleep: async () => reader.advanceBlocks(200),
     logger: silentLogger,
   };
-  app = await buildApp({ env, ctx, nonces: new MemoryNonceStore(), queue, hub, cache: new MemoryCache(), metadata: null, health: memoryHealth, adminWallets: new Map([[owner.publicKey.toBase58(), "OWNER"], [operator.publicKey.toBase58(), "OPERATOR"]]), inactive: ["test"] });
+  app = await buildApp({ env, ctx, nonces: new MemoryNonceStore(), queue, hub, cache: new MemoryCache(() => cacheClock.ms), metadata: null, health: memoryHealth, adminWallets: new Map([[owner.publicKey.toBase58(), "OWNER"], [operator.publicKey.toBase58(), "OPERATOR"]]), inactive: ["test"] });
 }
 
 /** Requests a challenge and signs it with the wallet, exactly as a browser wallet would. */
@@ -568,6 +579,17 @@ describe("public data after a real round", () => {
   });
 });
 
+/** One finished block in the books, the way the engine records it: bought, then burned. */
+async function appendTokenBurnWithPurchase(campaignId: string, roundId: string, tokens: bigint): Promise<void> {
+  const tag = `${campaignId}-${roundId}`;
+  await appendLedger(database.db, [
+    { campaignId, roundId, type: "SWAP_SOL_OUT", asset: "SOL", amount: -(SOL / 2n), signature: `fixture-buy-${tag}`, idempotencyKey: `swap:fixture-buy-${tag}:sol` },
+    { campaignId, roundId, type: "SWAP_TOKEN_IN", asset: "TOKEN", amount: tokens, signature: `fixture-buy-${tag}`, idempotencyKey: `swap:fixture-buy-${tag}:token` },
+  ]);
+  await appendTokenBurn(database.db, { campaignId, roundId, amount: tokens, signature: `fixture-burn-${tag}` });
+  await database.db.campaign.update({ where: { id: campaignId }, data: { roundCount: 1, lastRoundAt: new Date() } });
+}
+
 describe("burn feed, igloo leaderboard and creator page", () => {
   it("serves them from the ledger and from Pump.fun's accounts, and invents nothing for an unknown wallet", async () => {
     const { campaignId, vaultAddress } = (await registerCampaign()).json() as { campaignId: string; vaultAddress: string };
@@ -576,8 +598,10 @@ describe("burn feed, igloo leaderboard and creator page", () => {
     expect((await app.inject({ method: "GET", url: "/v1/burns" })).json()).toMatchObject({ items: [], totals: { burns: 0, coins: 0 } });
     // The fixture mint reports no supply; give the coin one so that shares of supply can be checked.
     await database.db.token.update({ where: { mint: MINT }, data: { supply: 1_000_000_000 } });
+    setChainSupply(MINT, 1_000_000_000n);
+    cacheClock.ms += 60_000;
     const empty = (await app.inject({ method: "GET", url: "/v1/igloos/leaderboard?limit=7" })).json();
-    expect(empty.items).toEqual([expect.objectContaining({ rank: 1, mint: MINT, blocksBuilt: 0, tokensBurned: "0", buybackLamports: "0" })]);
+    expect(empty.items).toEqual([expect.objectContaining({ rank: 1, mint: MINT, blocksBuilt: 0, tokensBurned: "0", supplyBurned: "0", burnedByOthers: "0", frozenPpm: "0", buybackLamports: "0" })]);
 
     // One finished block, recorded the way the engine records it (the engine's own tests cover the purchase and
     // the burn against a real token program): 0.5 SOL bought 2,000,000 units, and the first block is sealed.
@@ -590,6 +614,9 @@ describe("burn feed, igloo leaderboard and creator page", () => {
     ]);
     await appendTokenBurn(database.db, { campaignId, roundId: round.id, amount: 2_000_000n, signature: "fixture-burn-1" });
     await database.db.campaign.update({ where: { id: campaignId }, data: { roundCount: 1, lastRoundAt: new Date() } });
+    // What that burn does on chain: the supply falls by the same amount.
+    setChainSupply(MINT, 998_000_000n);
+    cacheClock.ms += 60_000;
 
     const ledger = await database.db.$queryRaw<Array<{ total: string; signature: string }>>`SELECT (-"amount")::text AS total, "signature" FROM "LedgerEntry" WHERE "type"::text = 'TOKEN_BURN'`;
     expect(ledger).toHaveLength(1);
@@ -624,6 +651,59 @@ describe("burn feed, igloo leaderboard and creator page", () => {
     const detail = (await app.inject({ method: "GET", url: `/v1/tokens/${MINT}` })).json();
     const { getAssociatedTokenAddressSync } = await import("@solana/spl-token");
     expect(detail.vault.tokenAccount).toBe(getAssociatedTokenAddressSync(new PublicKey(MINT), new PublicKey(vaultAddress), true, new PublicKey(detail.tokenProgram)).toBase58());
+    // So far every burn was the vault's own, and the chain agrees with its books.
+    expect(detail).toMatchObject({ tokensBurned: "2000000", supplyNow: "998000000", supplyBurned: "2000000", burnedByOthers: "0", frozenPpm: "2000" });
+  });
+
+  it("reports the supply that is really gone from Solana: the vault's burns and everyone else's, kept apart", async () => {
+    const { campaignId } = (await registerCampaign()).json() as { campaignId: string };
+    await database.db.token.update({ where: { mint: MINT }, data: { supply: 1_000_000_000 } });
+    const round = await database.db.distributionRound.create({
+      data: { campaignId, number: 1, status: "COMPLETED", trigger: "TEST", availableLamports: SOL, budgetLamports: SOL / 2n, purchaseLamports: SOL / 2n, solSpentLamports: SOL / 2n, tokensPurchased: 2_000_000, eligibleCount: 0, plannedRecipients: 0, selectionAlgorithm: "igloo-seal-v1", completedAt: new Date() },
+    });
+    await appendTokenBurnWithPurchase(campaignId, round.id, 2_000_000n);
+    const read = async () => {
+      cacheClock.ms += 60_000; // past every cached reading
+      const detail = (await app.inject({ method: "GET", url: `/v1/tokens/${MINT}` })).json();
+      const [listed] = (await app.inject({ method: "GET", url: "/v1/tokens" })).json().items;
+      const [ranked] = (await app.inject({ method: "GET", url: "/v1/igloos/leaderboard" })).json().items;
+      const [mine] = (await app.inject({ method: "GET", url: `/v1/creators/${creator.publicKey.toBase58()}` })).json().coins;
+      const pick = (o: Record<string, unknown>) => ({ tokensBurned: o.tokensBurned, supplyBurned: o.supplyBurned, burnedByOthers: o.burnedByOthers, frozenPpm: o.frozenPpm });
+      // The same four figures wherever the coin is shown.
+      expect(pick(listed)).toEqual(pick(detail));
+      expect(pick(ranked)).toEqual(pick(detail));
+      expect(pick(mine)).toEqual(pick(detail));
+      return { ...pick(detail), supplyNow: detail.supplyNow as string | null };
+    };
+
+    // The vault burned 2,000,000 and somebody else burned 3,000,000: 5,000,000 of 1,000,000,000 is gone.
+    setChainSupply(MINT, 995_000_000n);
+    expect(await read()).toEqual({ tokensBurned: "2000000", supplyNow: "995000000", supplyBurned: "5000000", burnedByOthers: "3000000", frozenPpm: "5000" });
+
+    // A reading up to 30 seconds old is served again without asking the chain.
+    setChainSupply(MINT, 990_000_000n);
+    const again = (await app.inject({ method: "GET", url: `/v1/tokens/${MINT}` })).json();
+    expect(again.supplyBurned).toBe("5000000");
+    expect((await read()).supplyBurned).toBe("10000000");
+
+    // A reading that is behind the books (the vault just burned): the total is at least what the vault burned.
+    setChainSupply(MINT, 999_000_000n);
+    expect(await read()).toMatchObject({ tokensBurned: "2000000", supplyBurned: "2000000", burnedByOthers: "0", frozenPpm: "2000" });
+
+    // More supply than at registration: nothing can be said from the chain, so only the vault's own burns are reported.
+    setChainSupply(MINT, 1_500_000_000n);
+    expect(await read()).toEqual({ tokensBurned: "2000000", supplyNow: "1500000000", supplyBurned: null, burnedByOthers: null, frozenPpm: "2000" });
+
+    // The chain cannot be read at all: the same fallback, and no error.
+    const real = reader.getMultipleAccounts.bind(reader);
+    reader.getMultipleAccounts = async () => {
+      throw new Error("RPC is down");
+    };
+    try {
+      expect(await read()).toEqual({ tokensBurned: "2000000", supplyNow: null, supplyBurned: null, burnedByOthers: null, frozenPpm: "2000" });
+    } finally {
+      reader.getMultipleAccounts = real;
+    }
   });
 });
 

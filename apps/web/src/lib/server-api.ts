@@ -1,4 +1,5 @@
 import { API_URL } from "./api";
+import { burnFigures } from "./supply";
 import type { CampaignDetail } from "./types";
 
 /**
@@ -21,8 +22,7 @@ export async function fetchCoin(mint: string): Promise<CampaignDetail | null> {
   }
 }
 
-/** Millionths of the registered supply this coin's vault has burned. Null when the supply is unknown. */
-export function frozenPpm(c: Pick<CampaignDetail, "tokensBurned" | "tokenSupply">): string | null {
-  const supply = BigInt(c.tokenSupply ?? "0");
-  return supply > 0n ? ((BigInt(c.tokensBurned ?? "0") * 1_000_000n) / supply).toString() : null;
+/** Millionths of the registered supply that is burned (see burnFigures). Null when the supply is unknown. */
+export function frozenPpm(c: Pick<CampaignDetail, "tokensBurned" | "supplyBurned" | "burnedByOthers" | "tokenSupply">): string | null {
+  return burnFigures(c).ppm;
 }

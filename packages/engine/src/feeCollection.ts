@@ -15,8 +15,13 @@ import { recordQuoteDeposits, refreshVaultBalance } from "./deposits";
  * contains more than Pump's own collection instructions for this coin.
  */
 
-/** A collection is not worth its network fee below this much for the vault. */
-export const MIN_FEE_COLLECTION_LAMPORTS = 5_000_000n;
+/**
+ * A collection is not worth its network fee below this much for the vault: 0.001 SOL. It was
+ * 0.005 SOL until 2026-12-22; after a coin leaves the bonding curve its fees arrive in small
+ * pieces, and the higher floor left many five-minute checks with nothing to do. What is skipped
+ * is never lost: it is collected with the next payout.
+ */
+export const MIN_FEE_COLLECTION_LAMPORTS = 1_000_000n;
 /** The vault must be able to pay the fee, and the rent floor Pump's sweep may ask of its payer. */
 const MIN_VAULT_BALANCE_LAMPORTS = 2_000_000n;
 /** A payout in a pair token may have to open token accounts (about 0.002 SOL each) besides paying the network fee. */

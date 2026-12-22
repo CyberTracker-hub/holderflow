@@ -24,7 +24,7 @@ const ROUTES: Route[] = [
   { method: "get", path: "/v1/leaderboard", tag: "Public", summary: "Campaign ranking by observed retained recipients.", query: ["window", "limit"] },
   { method: "get", path: "/v1/central/contributors", tag: "Public", summary: "What each coin has sent to the central vault through shared fee payouts." },
   { method: "get", path: "/v1/burns", tag: "Public", summary: "Latest confirmed burns across every coin, with each burn's share of the registered supply.", query: ["limit"] },
-  { method: "get", path: "/v1/igloos/leaderboard", tag: "Public", summary: "Coins ranked by what their own vault did: share of supply burned, blocks built or SOL spent on purchases.", query: ["by", "limit"] },
+  { method: "get", path: "/v1/igloos/leaderboard", tag: "Public", summary: "Coins ranked by share of supply burned (read from Solana: every burn of the coin, with the vault's own part beside it), by blocks their vault built, or by SOL their vault spent on purchases.", query: ["by", "limit"] },
   { method: "get", path: "/v1/creators/{wallet}", tag: "Public", summary: "Coins a wallet registered here, each with the fee split and lock read from Pump.fun." },
   { method: "get", path: "/v1/network", tag: "Public", summary: "Sampled distribution graph (tokens, wallets, edges) with coverage label.", query: ["mint", "limit", "since"] },
   { method: "get", path: "/v1/activity", tag: "Public", summary: "Confirmed on-chain events, newest first.", query: ["limit", "before"] },

@@ -9,10 +9,20 @@ WORKDIR /repo
 
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json turbo.json tsconfig.base.json ./
 COPY packages ./packages
-COPY apps ./apps
+# Only the services. The two websites are not part of this image, so a change to a website
+# leaves this image, and the running API, worker and indexer, untouched.
+COPY apps/api ./apps/api
+COPY apps/worker ./apps/worker
+COPY apps/indexer ./apps/indexer
+COPY apps/signer ./apps/signer
 # Dev dependencies are needed: services run their TypeScript sources through tsx, and
 # `prisma generate` writes the database client. --prod=false overrides NODE_ENV=production.
-RUN pnpm install --frozen-lockfile --prod=false \
+#
+# The package store is kept on the build machine between builds (a cache mount, not part of the
+# image), so an update downloads only what it does not already have: after the first build,
+# nothing, unless a dependency changed. Anything missing from the store is downloaded as usual.
+RUN --mount=type=cache,id=holderflow-pnpm-store,target=/pnpm/store \
+    pnpm install --frozen-lockfile --prefer-offline --prod=false --store-dir /pnpm/store \
  && pnpm --filter @holderflow/database run generate
 
 # The signer writes its encrypted keys here; mount a volume over it.

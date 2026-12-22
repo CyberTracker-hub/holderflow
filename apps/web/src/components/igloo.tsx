@@ -7,6 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { CENTRAL_SHARE_BPS, MAIN_TOKEN_MINT, api } from "@/lib/api";
 import { fmtBps, fmtCount, fmtSol, iglooState, timeAgo } from "@/lib/format";
+import { burnFigures } from "@/lib/supply";
 import type { CampaignDetail, CampaignSummary, Page, Round, Stats } from "@/lib/types";
 
 /* ─────────────────────────── the igloo drawing ─────────────────────────── */
@@ -270,11 +271,15 @@ export function FeeSplit() {
 
 /* ─────────────────────────── live figures ─────────────────────────── */
 
-/** Burned as a share of the supply the coin had when it was registered, in basis points. Null when unknown. */
-export function frozenBps(c: Pick<CampaignSummary, "tokensBurned" | "tokenSupply">): string | null {
+/**
+ * Burned supply as a share of the supply the coin had when it was registered, in basis points:
+ * how far the supply has fallen on Solana (every burn), or the vault's own burns when the chain
+ * could not be read. Null when the supply is unknown.
+ */
+export function frozenBps(c: Pick<CampaignSummary, "tokensBurned" | "supplyBurned" | "burnedByOthers" | "tokenSupply">): string | null {
   const supply = BigInt(c.tokenSupply ?? "0");
   if (supply === 0n) return null;
-  return ((BigInt(c.tokensBurned ?? "0") * 10_000n) / supply).toString();
+  return ((burnFigures(c).total * 10_000n) / supply).toString();
 }
 
 export function useCentral() {
@@ -379,6 +384,7 @@ export function CentralIgloo() {
   const burned = c.tokensBurned ?? "0";
   const bought = (BigInt(locked) + BigInt(burned)).toString();
   const frozen = frozenBps(c);
+  const gone = burnFigures(c);
   const routing = c.feeRouting;
   const ownsFees = routing?.status === "ACTIVE" && routing.vaultShareBps === 10_000 && routing.locked;
   return (
@@ -394,7 +400,7 @@ export function CentralIgloo() {
         <Tile label="Ecosystem" sub="Contributions" value={`+${fmtSol(c.sharedPayouts?.lamports ?? "0", 2)}`} />
         <Tile label="Buybacks" value={compact(bought, c.decimals, c.symbol)} />
         <Tile label="Locked" sub="(Ice Blocks)" value={compact(locked, c.decimals, c.symbol)} />
-        <Tile label="Burned" sub="(Deep Freeze)" value={compact(burned, c.decimals, c.symbol)} />
+        <Tile label="Burned" sub="(by this vault)" value={compact(burned, c.decimals, c.symbol)} />
       </dl>
       <dl className="mt-4 grid grid-cols-2 gap-y-6 rounded-[22px] border-2 border-line bg-surface px-6 py-5 md:grid-cols-4 md:divide-x-2 md:divide-line-soft">
         {[
@@ -411,7 +417,12 @@ export function CentralIgloo() {
       </dl>
       <div className="mx-auto mt-6 grid max-w-[90ch] gap-2 text-center text-sm text-muted">
         <p>
-          {ownsFees ? "All of this token's creator fees are locked to this vault on Pump.fun." : "This token's own creator fees are not locked to this vault yet."} Ecosystem contributions are SOL that arrived in fee payouts shared with other coins. Buybacks are everything the vault has bought: what it burned plus what it still holds. Supply frozen is burned tokens against the supply the token had when it was registered.
+          {ownsFees ? "All of this token's creator fees are locked to this vault on Pump.fun." : "This token's own creator fees are not locked to this vault yet."} Ecosystem contributions are SOL that arrived in fee payouts shared with other coins. Buybacks are everything the vault has bought: what it burned plus what it still holds.
+        </p>
+        <p>
+          {gone.fromChain
+            ? `Supply frozen is how far the supply has fallen on Solana since the token was registered: ${compact(gone.total.toString(), c.decimals, c.symbol)} is burned for good. This vault burned ${compact(gone.byVault.toString(), c.decimals, c.symbol)} of it${gone.byOthers !== null && gone.byOthers > 0n ? `, and ${compact(gone.byOthers.toString(), c.decimals, c.symbol)} was burned by other holders` : ""}.`
+            : "Supply frozen counts this vault's own burns against the supply the token had when it was registered. The supply on Solana could not be read just now, so burns by anyone else are not included."}
         </p>
         {c.vault && (
           <p className="flex flex-wrap items-center justify-center gap-x-2">
