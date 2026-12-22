@@ -427,7 +427,11 @@ switched on, in which order, is in `docs/PAIRING.md` under "Switching it on".
   program; without it a bonded paired coin could not have been bought.
 - **Lock for paired coins**: the fee lock names the pair token and opens the two pair-token
   accounts Pump.fun's payout needs; simulated on mainnet for the first real paired coin.
-- **Tests**: 356 automated tests, all passing (blockchain 115, engine 92, API 36, security 37,
+- **Launch form**: Pump.fun-style pair picker (search, logos, market cap, liquidity from
+  DexScreener, display only), image drop zone; the lock button and the vault's starting amount
+  are on the last registration step, which does not let go before the lock is confirmed.
+- **Not built**: pairing with any Pump.fun coin by address (Pump.fun's `pumpQuote` path).
+- **Tests**: 357 automated tests, all passing (blockchain 115, engine 93, API 36, security 37,
   core 35, signer 16, database 13, config 7, analytics 5); `pnpm lint` 16/16; web build OK.
 - **Not verified**: real exchange routes (needs the server's Jupiter key; first checked when the
   worker builds the list on the server), a paired launch with a wallet, anything sent on mainnet.

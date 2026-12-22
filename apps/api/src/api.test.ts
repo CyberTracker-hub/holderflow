@@ -309,7 +309,7 @@ describe("pairs a new coin can be launched with", () => {
   const catalogue = () => ({
     builtAt: "2026-12-22T12:00:00.000Z",
     pairs: [
-      { mint: usdc, symbol: "USDC", name: "USD Coin", decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", source: "global" as const, mintable: true, risks: ["FREEZE_AUTHORITY" as const], status: "AVAILABLE" as const, reason: null, detail: "operator-only route text", routeCheckedAt: "2026-12-22T12:00:00.000Z" },
+      { mint: usdc, symbol: "USDC", name: "USD Coin", decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", source: "global" as const, mintable: true, risks: ["FREEZE_AUTHORITY" as const], status: "AVAILABLE" as const, reason: null, detail: "operator-only route text", routeCheckedAt: "2026-12-22T12:00:00.000Z", market: { marketCapUsd: 69_161_991_356, liquidityUsd: 449_260, imageUrl: "https://cdn.dexscreener.com/cms/images/x", at: "2026-12-22T12:00:00.000Z" } },
       { mint: stock, symbol: "GLDx", name: "Gold xStock", decimals: 8, tokenProgram: "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb", source: "quoteControl" as const, mintable: true, risks: ["PERMANENT_DELEGATE" as const, "PAUSABLE" as const], status: "BLOCKED" as const, reason: "ISSUER_CONTROL" as const, detail: "PERMANENT_DELEGATE, PAUSABLE", routeCheckedAt: null },
     ],
   });
@@ -319,11 +319,11 @@ describe("pairs a new coin can be launched with", () => {
     try {
       ctx.pairCatalogue = async () => catalogue();
       // Off: an existing list changes nothing.
-      expect((await app.inject({ method: "GET", url: "/v1/pairs" })).json()).toEqual({ enabled: false, testPhase: false, checkedAt: null, pairs: [], notOffered: [] });
+      expect((await app.inject({ method: "GET", url: "/v1/pairs" })).json()).toEqual({ enabled: false, testPhase: false, checkedAt: null, pairs: [], marketSource: null, notOffered: [] });
       // On, but nothing checked yet.
       ctx.pairingEnabled = true;
       ctx.pairCatalogue = async () => null;
-      expect((await app.inject({ method: "GET", url: "/v1/pairs" })).json()).toEqual({ enabled: true, testPhase: false, checkedAt: null, pairs: [], notOffered: [] });
+      expect((await app.inject({ method: "GET", url: "/v1/pairs" })).json()).toEqual({ enabled: true, testPhase: false, checkedAt: null, pairs: [], marketSource: null, notOffered: [] });
       // On and checked.
       ctx.pairCatalogue = async () => catalogue();
       const listed = await app.inject({ method: "GET", url: "/v1/pairs" });
@@ -331,7 +331,9 @@ describe("pairs a new coin can be launched with", () => {
         enabled: true,
         testPhase: false,
         checkedAt: "2026-12-22T12:00:00.000Z",
-        pairs: [{ mint: usdc, symbol: "USDC", name: "USD Coin", decimals: 6, mintable: true, risks: ["FREEZE_AUTHORITY"] }],
+        pairs: [{ mint: usdc, symbol: "USDC", name: "USD Coin", decimals: 6, mintable: true, risks: ["FREEZE_AUTHORITY"], marketCapUsd: 69_161_991_356, liquidityUsd: 449_260, imageUrl: "https://cdn.dexscreener.com/cms/images/x" }],
+        // The figures are named after where they come from; without a market service there is no name to give.
+        marketSource: null,
         notOffered: [{ mint: stock, symbol: "GLDx", reason: "ISSUER_CONTROL" }],
       });
       // The operator's notes on each route never leave the server.

@@ -48,6 +48,69 @@ export interface PairEntry {
   detail: string | null;
   /** When a route to SOL last passed every check. Null for a pair that never has. */
   routeCheckedAt: string | null;
+  /** Logo and market figures from an outside market-data service, for display only. Null when it had none or could not be asked. */
+  market?: PairMarket | null;
+}
+
+/**
+ * What a market-data service says about a token. Shown in the pair picker and used for nothing
+ * else: no check and no amount depends on it. Whole US dollars.
+ */
+export interface PairMarket {
+  marketCapUsd: number | null;
+  /** Liquidity of the largest pool the service lists for the token. */
+  liquidityUsd: number | null;
+  imageUrl: string | null;
+  /** When the service was asked. */
+  at: string;
+}
+
+export interface PairMarketSource {
+  readonly name: string;
+  /** Figures for as many of `mints` as the service knows. A token it does not know is absent. */
+  lookup(mints: string[]): Promise<Map<string, Omit<PairMarket, "at">>>;
+}
+
+/** DexScreener's public API: `GET {base}/tokens/v1/solana/{up to 30 addresses}` returns the pools of each token. No key. */
+export class DexScreenerPairMarket implements PairMarketSource {
+  readonly name = "DexScreener";
+  constructor(private readonly options: { baseUrl?: string; fetch?: typeof fetch; timeoutMs?: number } = {}) {}
+
+  async lookup(mints: string[]): Promise<Map<string, Omit<PairMarket, "at">>> {
+    const out = new Map<string, Omit<PairMarket, "at">>();
+    const best = new Map<string, number>();
+    const wanted = new Set(mints);
+    const call = this.options.fetch ?? fetch;
+    for (let i = 0; i < mints.length; i += 30) {
+      const response = await call(`${this.options.baseUrl ?? "https://api.dexscreener.com"}/tokens/v1/solana/${mints.slice(i, i + 30).join(",")}`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(this.options.timeoutMs ?? 10_000) });
+      if (!response.ok) throw new Error(`DexScreener answered ${response.status}`);
+      const pools = (await response.json()) as unknown;
+      if (!Array.isArray(pools)) throw new Error("DexScreener answered something other than a list of pools");
+      for (const pool of pools as Array<{ baseToken?: { address?: unknown }; liquidity?: { usd?: unknown }; marketCap?: unknown; info?: { imageUrl?: unknown } }>) {
+        const mint = pool?.baseToken?.address;
+        if (typeof mint !== "string" || !wanted.has(mint)) continue;
+        const liquidity = wholeDollars(pool.liquidity?.usd);
+        // A token has many pools: the one with the most liquidity speaks for it.
+        if (out.has(mint) && (liquidity ?? -1) <= (best.get(mint) ?? -1)) continue;
+        best.set(mint, liquidity ?? -1);
+        out.set(mint, { marketCapUsd: wholeDollars(pool.marketCap), liquidityUsd: liquidity, imageUrl: dexScreenerImage(pool.info?.imageUrl) });
+      }
+    }
+    return out;
+  }
+}
+
+const wholeDollars = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) && value >= 0 && value < 1e15 ? Math.round(value) : null);
+
+/** A logo is taken only from DexScreener's own image hosts, over https. Anything else is dropped, not shown. */
+function dexScreenerImage(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 400) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && (url.hostname === "cdn.dexscreener.com" || url.hostname === "dd.dexscreener.com") ? url.toString() : null;
+  } catch {
+    return null;
+  }
 }
 
 export interface PairCatalogue {
@@ -173,6 +236,19 @@ export async function checkPairs(ctx: EngineContext, listed: SupportedQuote[], o
       const lastPassed = before?.status === "AVAILABLE" && before.routeCheckedAt ? Date.parse(before.routeCheckedAt) : Number.NaN;
       if (now.getTime() - lastPassed <= PAIR_CATALOGUE_MAX_AGE_MS) pairs.push({ ...base, status: "AVAILABLE", reason: null, detail: `kept from the check at ${before!.routeCheckedAt}; now: ${errorText(error)}`.slice(0, 300), routeCheckedAt: before!.routeCheckedAt });
       else blocked("NO_ROUTE_TO_SOL", errorText(error));
+    }
+  }
+  // Logos and market figures for the approved pairs, for the pair picker. A service that cannot
+  // be asked changes no verdict: the figures of the list before this one are kept, or left out.
+  const approved = pairs.filter((pair) => pair.status === "AVAILABLE");
+  if (ctx.pairMarket && approved.length > 0) {
+    const found = await ctx.pairMarket.lookup(approved.map((pair) => pair.mint)).catch((error: unknown) => {
+      ctx.logger.warn({ error: errorText(error), source: ctx.pairMarket!.name }, "pair market data could not be read");
+      return null;
+    });
+    for (const pair of approved) {
+      const fresh = found?.get(pair.mint);
+      pair.market = fresh ? { ...fresh, at: now.toISOString() } : (options.previous?.pairs.find((before) => before.mint === pair.mint)?.market ?? null);
     }
   }
   return { builtAt: now.toISOString(), pairs };

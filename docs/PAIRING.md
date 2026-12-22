@@ -369,6 +369,37 @@ refused every pool purchase of a paired coin. Pair requests now have their own l
 (`SIGNER_ALLOWED_PAIR_VENUE_PROGRAMS`, by default the curve, the pool program and Jupiter); the
 list for SOL purchases is unchanged. Tested in `pairSigner.test.ts` with the production defaults.
 
+## Launch form and registration step (2026-12-22, second pass)
+
+- **Pair picker.** The plain menu became a dialog like Pump.fun's: search by name, symbol or
+  address, a tab for coins launched on Pump.fun and one for other tokens, and per pair a logo,
+  market cap and the liquidity of its largest pool. SOL is the first row. A pair that did not
+  pass the checks turns up only when searched for, with the reason, and cannot be chosen. A
+  pasted address that is not on Pump.fun's list gets a sentence saying so.
+- **Where the logos and figures come from.** DexScreener's public API (`GET
+  /tokens/v1/solana/{up to 30 addresses}`, no key), asked by the worker when it builds the pair
+  list, for approved pairs only (`PAIR_MARKET_DATA`, `dexscreener` or `off`). Display only: no
+  check and no amount depends on it. A logo is taken only from DexScreener's own image hosts.
+  When the service cannot be asked, verdicts are untouched and the earlier figures are kept.
+  **Read for real on 2026-12-22**: all four requests for the 93 approved pairs answered, every
+  pair had figures and 69 had a logo. DexScreener's documentation page states no terms for
+  showing its data or logos in a product; that has not been checked further.
+- **Image upload.** A drop zone (click or drag) with a preview, in place of the plain file
+  field. The limits are the server's, unchanged: one image of at most 2 MB, PNG, JPEG, GIF or
+  WebP, type checked from the file's bytes. No video.
+- **Registration, last step.** The lock button is on the step itself, with what the vault needs
+  to start (0.01 SOL), what it holds, and that the lock sends the difference in the same
+  signature. "Open your coin's page" stays disabled until the lock is confirmed on chain, unless
+  the lock cannot be made from this site (the coin has left its curve, or the central vault does
+  not exist yet).
+
+**Not built: pairing with any Pump.fun coin by address.** Pump.fun's program can quote a new
+coin in a Pump.fun coin that is on none of its lists (the SDK's `pumpQuote`: extra accounts at
+creation, a depth limit, admission checks on the quote coin's own chain). Nothing here builds
+or has confirmed that path: creation, the purchase, the fee payout and the exchange to SOL would
+each have to be confirmed on mainnet the way the listed pairs were. Until then the picker offers
+listed pairs only.
+
 ## Not confirmed yet
 
 - What a paired coin's pool looks like after it leaves the curve, and collecting its fees there.

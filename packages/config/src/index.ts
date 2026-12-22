@@ -126,6 +126,11 @@ const EnvSchema = z.object({
    */
   PAIRING_ACCESS: z.enum(["owner", "public"]).default("owner"),
   /**
+   * Where the pair picker's logos, market cap and liquidity come from: DexScreener's public API
+   * (no key). Display only. "off" shows names without logos or figures.
+   */
+  PAIR_MARKET_DATA: z.enum(["dexscreener", "off"]).default("dexscreener"),
+  /**
    * The mint of the platform's main token. Its campaign vault is the central vault: the main
    * token routes 100% of its creator fees there, and every other coin routes
    * CENTRAL_FEE_SHARE_BPS of its creator fees there. Unset: the central vault does not exist.

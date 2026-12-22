@@ -14,7 +14,8 @@ import type { ApiError} from "@/lib/api";
 import { MAIN_TOKEN_MINT, CENTRAL_SHARE_BPS, BURNS, CREATOR_REFUNDS, NETWORK, PAYS_HOLDERS, api, solscanAccount } from "@/lib/api";
 import { fmtBps, fmtSol, fmtToken } from "@/lib/format";
 import { useProof, useSession } from "@/lib/hooks";
-import type { TokenPreview } from "@/lib/types";
+import { LockFees } from "@/components/lock-fees";
+import type { CampaignDetail, TokenPreview } from "@/lib/types";
 
 const STEPS = ["Contract address", "Token preview", "Creator verification", "Campaign settings", "Review and confirm", "Vault and fee routing"] as const;
 
@@ -157,18 +158,57 @@ function SettingsForm({ value, onChange, problems }: { value: CampaignSettingsIn
   );
 }
 
+/** What a vault needs to hold before it can pay its first network fees, and what the lock sends when it holds less than half of that. */
+const VAULT_STARTER_LAMPORTS = 10_000_000n;
+const VAULT_STARTER_BELOW = 5_000_000n;
+
 function VaultStep({ registered, mint }: { registered: Registered; mint: string }) {
   const [qr, setQr] = useState<string | null>(null);
   useEffect(() => {
     QRCode.toDataURL(registered.vaultAddress, { margin: 1, width: 180, color: { dark: "#07090d", light: "#f4f7fa" } }).then(setQr).catch(() => setQr(null));
   }, [registered.vaultAddress]);
-  const live = useQuery({ queryKey: ["token", mint], queryFn: () => api<{ vault: { confirmedBalanceLamports: string } | null; feeRouting: { status: string; vaultShareBps: number; locked: boolean } | null }>(`/v1/tokens/${mint}`), refetchInterval: 15_000 });
-  const routing = live.data?.feeRouting ?? registered.feeRouting;
+  // Asked often while the lock is the thing being waited for, so the page moves on by itself once it has landed.
+  const live = useQuery({ queryKey: ["token", mint], queryFn: () => api<CampaignDetail>(`/v1/tokens/${mint}`), refetchInterval: 8_000 });
+  const c = live.data;
+  const routing = c?.feeRouting ?? registered.feeRouting;
+  const locked = routing.status === "ACTIVE";
+  const balance = c?.vault ? BigInt(c.vault.confirmedBalanceLamports) : null;
+  const hasStarter = balance !== null && balance >= VAULT_STARTER_BELOW;
+  // The lock can only be made here while the coin is on its curve and the central vault exists. Otherwise there is nothing to wait for on this page.
+  const cannotLockHere = Boolean(c?.bondingCurve?.migrated) || Boolean(c?.feePlan?.notReady) || routing.status === "FEE_SHARING_WITHOUT_VAULT" || routing.status === "NOT_PUMP";
+  const mayContinue = !BURNS || locked || cannotLockHere;
+  const split = CENTRAL_SHARE_BPS > 0 && !(MAIN_TOKEN_MINT && mint === MAIN_TOKEN_MINT);
   return (
     <div className="grid gap-6">
       <Notice tone="good" title="Campaign registered">
-        Your campaign exists and has its own vault. Nothing happens until SOL arrives in it.
+        Your campaign exists and has its own vault. {BURNS ? (locked ? "Its creator fees are locked. You are done here." : "One thing is left: lock the creator fees, below.") : "Nothing happens until SOL arrives in it."}
       </Notice>
+
+      {BURNS && (
+        <Panel className="border-flow p-5">
+          <h3 className="text-xl">{locked ? "Creator fees are locked" : "Last step: lock the creator fees"}</h3>
+          {locked ? (
+            <p className="mt-2 text-sm">
+              <StatusBadge status="ACTIVE" /> {fmtBps(routing.vaultShareBps)} of this coin&apos;s creator fees go to this vault{split ? `, ${fmtBps(CENTRAL_SHARE_BPS)} to the central igloo` : ""}. Pump.fun has locked the split.
+            </p>
+          ) : (
+            <>
+              <dl className="mt-3">
+                <Row label="SOL the vault needs to start">{fmtSol(VAULT_STARTER_LAMPORTS.toString())}</Row>
+                <Row label="In the vault now">{balance === null ? "…" : fmtSol(balance.toString())}</Row>
+                <Row label="What you have to send yourself">
+                  {hasStarter ? "Nothing. The vault already holds enough to start." : `Nothing by hand. The lock button sends ${fmtSol(VAULT_STARTER_LAMPORTS.toString())} from your wallet to the vault in the same signature.`}
+                </Row>
+              </dl>
+              <div className="mt-4">{c ? <LockFees c={c} prominent /> : <Skeleton className="h-40" />}</div>
+              {cannotLockHere && c?.bondingCurve?.migrated && (
+                <p className="mt-3 text-sm text-muted">This coin has left its bonding curve, so the lock cannot be made from this site. Set the fee sharing up on Pump.fun with the vault address below.</p>
+              )}
+            </>
+          )}
+        </Panel>
+      )}
+
       <Panel className="grid gap-5 p-5 sm:grid-cols-[auto_1fr]">
         {qr ? <img src={qr} alt="QR code of the vault address" width={180} height={180} className="rounded-md" /> : <Skeleton className="size-[180px]" />}
         <dl>
@@ -176,9 +216,9 @@ function VaultStep({ registered, mint }: { registered: Registered; mint: string 
             <Address value={registered.vaultAddress} href={solscanAccount(registered.vaultAddress)} chars={8} />
           </Row>
           <Row label="Campaign ID">{registered.campaignId}</Row>
-          <Row label="Finalized SOL balance">{live.data ? fmtSol(live.data.vault?.confirmedBalanceLamports) : "…"}</Row>
+          <Row label="Finalized SOL balance">{balance === null ? "…" : fmtSol(balance.toString())}</Row>
           <Row label="Creator-fee sharing">
-            <StatusBadge status={routing.status === "ACTIVE" ? "ACTIVE" : "AWAITING_FUNDS"} /> {routing.status === "ACTIVE" ? `${fmtBps(routing.vaultShareBps)} to vault` : "not routed yet"}
+            <StatusBadge status={locked ? "ACTIVE" : "AWAITING_FUNDS"} /> {locked ? `${fmtBps(routing.vaultShareBps)} to vault` : "not routed yet"}
           </Row>
         </dl>
       </Panel>
@@ -187,22 +227,7 @@ function VaultStep({ registered, mint }: { registered: Registered; mint: string 
           ? "The vault is an ordinary Solana account whose key is held by the platform's isolated signing service. Here it is only used to collect this coin's creator fees, buy your token and burn it, inside the limits you set — but that is enforced by the platform's software, not by an on-chain program. Nothing sent to it can be taken out again."
           : "The vault is an ordinary Solana account whose key is held by the platform's isolated signing service. The service only signs purchases of your token and transfers of it to selected recipients, inside the limits you set — but that is enforced by the platform's software, not by an on-chain program. Only send what you intend to be distributed."}
       </Notice>
-      {BURNS ? (
-        <Panel className="p-5">
-          <h3 className="text-lg">Lock the creator fees</h3>
-          <p className="mt-3 text-sm text-muted">
-            On <Link href={`/coin/${mint}`} className="text-sky hover:underline">your coin's page</Link>, press the lock button and approve it in your wallet.{" "}
-            {CENTRAL_SHARE_BPS > 0 && !(MAIN_TOKEN_MINT && mint === MAIN_TOKEN_MINT)
-              ? `It sends ${fmtBps(10_000 - CENTRAL_SHARE_BPS)} of this coin's creator fees to this vault and ${fmtBps(CENTRAL_SHARE_BPS)} to the central igloo.`
-              : "It sends all of this coin's creator fees to this vault."}{" "}
-            It works while the coin is still on its bonding curve.
-          </p>
-          <Notice tone="warn" title="This is permanent">
-            <span className="block">Pump.fun locks the split once it is set: the configuration's admin is revoked and it can no longer be edited, by you or by this site. You will never receive these fees yourself again.</span>
-          </Notice>
-          <p className="mt-3 text-sm text-muted">Until you lock, the vault only receives SOL that is sent to it directly. It uses that SOL the same way.</p>
-        </Panel>
-      ) : (
+      {!BURNS && (
       <Panel className="p-5">
         <h3 className="text-lg">Route creator fees to the vault</h3>
         <p className="mt-3 text-sm text-muted">
@@ -220,9 +245,18 @@ function VaultStep({ registered, mint }: { registered: Registered; mint: string 
         <p className="mt-3 text-sm text-muted">Prefer not to share fees? You can also send SOL to the vault directly at any time. Direct deposits are used the same way and are labeled as direct deposits, not creator fees.</p>
       </Panel>
       )}
-      <Link href={`/coin/${mint}`} className={buttonStyles({ className: "justify-self-start" })}>
-        Open campaign dashboard
-      </Link>
+      <div className="grid justify-items-start gap-2">
+        {mayContinue ? (
+          <Link href={`/coin/${mint}`} className={buttonStyles({})}>
+            Open your coin&apos;s page
+          </Link>
+        ) : (
+          <>
+            <Button disabled>Open your coin&apos;s page</Button>
+            <p className="text-sm text-muted">Lock the creator fees first. This button opens as soon as the lock is confirmed, usually within a minute of signing.</p>
+          </>
+        )}
+      </div>
     </div>
   );
 }

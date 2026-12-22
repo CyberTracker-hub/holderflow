@@ -7,10 +7,12 @@ import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { TokenMark } from "@/components/campaigns";
+import { ImageDrop } from "@/components/image-drop";
+import { PairButton, PairPicker } from "@/components/pair-picker";
 import { API_URL, ApiError, BURNS, NETWORK, api, solscanTx } from "@/lib/api";
 import { fmtSol } from "@/lib/format";
 import { useSession } from "@/lib/hooks";
-import { notOfferedSummary, pairWarnings, type PairOption, type PairsResponse } from "@/lib/pairs";
+import { pairWarnings, type PairOption, type PairsResponse } from "@/lib/pairs";
 
 interface Validation {
   valid: boolean;
@@ -41,6 +43,7 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
   const [registerAfter, setRegisterAfter] = useState(true);
   // "" is SOL. Anything else is the mint of a pair from the checked list.
   const [pairMint, setPairMint] = useState("");
+  const [pickingPair, setPickingPair] = useState(false);
   const [phase, setPhase] = useState<Phase>({ name: "form" });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -51,7 +54,6 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
   const pairs = useQuery({ queryKey: ["launch-pairs", signedIn ? address : null], queryFn: () => api<PairsResponse>("/v1/pairs"), staleTime: 60_000 });
   const pairOptions = pairs.data?.enabled ? pairs.data.pairs : [];
   const pair = pairOptions.find((p) => p.mint === pairMint) ?? null;
-  const heldBack = pairs.data?.enabled ? notOfferedSummary(pairs.data.notOffered) : null;
   // Where vaults buy, lock and burn, a new coin's website is its own page here. That needs the
   // metadata to be written by this site, so it only applies when metadata storage is available.
   const autoWebsite = BURNS && hasStorage;
@@ -229,24 +231,18 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
               <textarea id="description" maxLength={1000} rows={3} value={form.description} onChange={set("description")} className="w-full rounded-[16px] border-2 border-[var(--color-ice-edge)] bg-[#f6fafd] px-4 py-3 text-base focus:border-flow" />
             </Field>
             {hasStorage ? (
-              <Field label="Token image" htmlFor="image" hint="PNG, JPEG, GIF or WebP, up to 2 MB. The file type is checked from its contents.">
-                <input id="image" type="file" accept="image/png,image/jpeg,image/gif,image/webp" onChange={(e) => setImage(e.target.files?.[0] ?? null)} className="text-sm file:mr-3 file:rounded-md file:border file:border-line file:bg-surface file:px-3 file:py-1.5 file:text-text" />
+              <Field label="Token image" htmlFor="image">
+                <ImageDrop file={image} previewUrl={imageUrl} onFile={setImage} maxBytes={MAX_IMAGE} />
               </Field>
             ) : (
               <Field label="Metadata URI" htmlFor="uri" hint="This deployment has no metadata storage. Upload your image and metadata JSON to permanent storage (for example IPFS or Arweave) and paste the https link to the JSON.">
                 <Input id="uri" type="url" required maxLength={200} value={form.uri} onChange={set("uri")} placeholder="https://" />
               </Field>
             )}
-            {pairOptions.length > 0 && (
-              <Field label="Pair" htmlFor="pair" hint="What your coin trades against on Pump.fun. It is set at creation and cannot be changed.">
-                <select id="pair" value={pairMint} onChange={(e) => setPairMint(e.target.value)} className="h-12 w-full rounded-[16px] border-2 border-[var(--color-ice-edge)] bg-[#f6fafd] px-4 text-base focus:border-flow">
-                  <option value="">SOL</option>
-                  {pairOptions.map((p) => (
-                    <option key={p.mint} value={p.mint}>
-                      {p.symbol === p.name ? p.symbol : `${p.symbol} (${p.name})`} · {p.mint.slice(0, 4)}…{p.mint.slice(-4)}
-                    </option>
-                  ))}
-                </select>
+            {pairOptions.length > 0 && pairs.data && (
+              <Field label="Pair" hint="What your coin trades against on Pump.fun. It is set at creation and cannot be changed.">
+                <PairButton pair={pair} onOpen={() => setPickingPair(true)} />
+                <PairPicker open={pickingPair} onClose={() => setPickingPair(false)} data={pairs.data} selected={pairMint} onSelect={setPairMint} />
               </Field>
             )}
             {pair && (
@@ -263,7 +259,6 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
                 </ul>
               </Notice>
             )}
-            {pairOptions.length > 0 && heldBack && <p className="-mt-2 text-xs text-muted">{heldBack}</p>}
             {autoWebsite && (
               <div className="rounded-[16px] bg-sky-dim px-4 py-3 text-sm">
                 <p className="font-bold">Website</p>

@@ -32,6 +32,7 @@ import {
   refundToCreator,
   previewToken,
   registerCampaign,
+  DexScreenerPairMarket,
   PAIR_CATALOGUE_MAX_AGE_MS,
   checkPairs,
   pairVerdict,
@@ -2095,6 +2096,49 @@ describe("the checked pair list (real mainnet pair tokens; TEST FIXTURE exchange
     c.converter.breaks.clear();
     c.converter.answers.set(PUMP, new Error("TEST FIXTURE: exchange unreachable"));
     expect(c.entry(await checkPairs(c.w.ctx, c.listed, { previous: second }), PUMP).status).toBe("BLOCKED");
+  });
+
+  it("adds a logo, market cap and liquidity from DexScreener to approved pairs only, and changes no verdict when it cannot be asked", async () => {
+    const c = await checked();
+    c.converter.answers.set(USDC, {});
+    c.converter.answers.set(PUMP, {});
+    // The shape of a real answer of GET /tokens/v1/solana/{addresses} (read 2026-12-22), cut to the fields used, with extra pools added.
+    const cdn = "https://cdn.dexscreener.com/cms/images/913e72ef4901644569197a61dd198656ab488e9cd648a326fc2fca21b0d2521d?width=800&height=800&quality=95&format=auto";
+    const asked: string[] = [];
+    let answer: unknown = [
+      { baseToken: { address: USDC, symbol: "USDC" }, liquidity: { usd: 449_260.06 }, marketCap: 69_161_991_356, info: { imageUrl: cdn } },
+      // A second, smaller pool of the same token: the larger one speaks for it.
+      { baseToken: { address: USDC, symbol: "USDC" }, liquidity: { usd: 12.5 }, marketCap: 1, info: { imageUrl: "https://cdn.dexscreener.com/other" } },
+      // A logo from somewhere else is dropped; the figures are kept.
+      { baseToken: { address: PUMP, symbol: "PUMP" }, liquidity: { usd: 18_083_349.11 }, marketCap: 868_367_111, info: { imageUrl: "https://evil.example/logo.png" } },
+      // A pool where the token is on the other side, a token nobody asked about, and rubbish.
+      { baseToken: { address: Keypair.generate().publicKey.toBase58() }, quoteToken: { address: USDC }, liquidity: { usd: 9e9 }, marketCap: 9e9 },
+      { baseToken: { address: GLDX }, liquidity: { usd: 5 }, marketCap: 5 },
+      null,
+    ];
+    let status = 200;
+    c.w.ctx.pairMarket = new DexScreenerPairMarket({ fetch: (async (url: string) => (asked.push(url), { ok: status === 200, status, json: async () => answer })) as unknown as typeof fetch });
+
+    const first = await checkPairs(c.w.ctx, c.listed);
+    // One request, for the approved pairs only: a refused token is never looked up.
+    expect(asked).toEqual([`https://api.dexscreener.com/tokens/v1/solana/${USDC},${PUMP}`]);
+    const at = new Date(c.w.clock.ms).toISOString();
+    expect(c.entry(first, USDC).market).toEqual({ marketCapUsd: 69_161_991_356, liquidityUsd: 449_260, imageUrl: cdn, at });
+    expect(c.entry(first, PUMP).market).toEqual({ marketCapUsd: 868_367_111, liquidityUsd: 18_083_349, imageUrl: null, at });
+    expect(c.entry(first, GLDX).market).toBeUndefined();
+
+    // Later the service is down: every verdict stands and the earlier figures are kept, with their own time.
+    c.w.clock.ms += 3 * 3_600_000;
+    status = 503;
+    const second = await checkPairs(c.w.ctx, c.listed, { previous: first });
+    expect(second.pairs.map((p) => p.status)).toEqual(first.pairs.map((p) => p.status));
+    expect(c.entry(second, USDC).market).toEqual(c.entry(first, USDC).market);
+    // With nothing earlier to keep, there are simply no figures.
+    expect(c.entry(await checkPairs(c.w.ctx, c.listed), USDC).market).toBeNull();
+    // Nonsense figures are left out, never shown.
+    status = 200;
+    answer = [{ baseToken: { address: USDC }, liquidity: { usd: -4 }, marketCap: "a lot", info: { imageUrl: "javascript:alert(1)" } }];
+    expect(c.entry(await checkPairs(c.w.ctx, c.listed), USDC).market).toEqual({ marketCapUsd: null, liquidityUsd: null, imageUrl: null, at: new Date(c.w.clock.ms).toISOString() });
   });
 
   it("offers nothing when there is no exchange, or no central vault to check a route for", async () => {

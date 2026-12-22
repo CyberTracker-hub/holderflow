@@ -3,7 +3,7 @@ import { executionBlocks, parseAdminWallets, type Env } from "@holderflow/config
 import { createDb, getSwitches, type Db } from "@holderflow/database";
 import { Redis } from "ioredis";
 import { DEFAULT_LIMITS, type EngineContext, type Logger } from "./context";
-import { parsePairCatalogue, type PairCatalogue } from "./pairs";
+import { DexScreenerPairMarket, parsePairCatalogue, type PairCatalogue } from "./pairs";
 import { RedisEventPublisher } from "./redis";
 
 /** Where the worker stores the checked pair list for the API to read. */
@@ -84,7 +84,7 @@ export function createRuntime(env: Env, logger: Logger): Runtime {
     feeSource: new PumpCreatorFeeSource(reader.connection, { pairing: env.PAIRING_ENABLED }),
     refundsEnabled: env.CREATOR_REFUNDS_ENABLED,
     pairingEnabled: env.PAIRING_ENABLED,
-    ...(env.PAIRING_ENABLED ? { pairVenues: [new PumpPairCurveVenue(reader.connection), new PumpPairPoolVenue(reader.connection)], pairList, pairCatalogue, pairCreators } : {}),
+    ...(env.PAIRING_ENABLED ? { pairVenues: [new PumpPairCurveVenue(reader.connection), new PumpPairPoolVenue(reader.connection)], pairList, pairCatalogue, pairCreators, ...(env.PAIR_MARKET_DATA === "dexscreener" ? { pairMarket: new DexScreenerPairMarket() } : {}) } : {}),
     ...(env.PAIRING_ENABLED && env.JUPITER_API_KEY ? { pairConverter: new JupiterPairConverter({ baseUrl: env.JUPITER_API_URL, apiKey: env.JUPITER_API_KEY }) } : {}),
     central: { mainMint: env.MAIN_TOKEN_MINT ?? null, shareBps: env.CENTRAL_FEE_SHARE_BPS },
     network: env.NEXT_PUBLIC_SOLANA_NETWORK,

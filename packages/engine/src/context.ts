@@ -2,7 +2,7 @@ import type { ChainReader, CreatorFeeSource, PairConverter, PairVenue, PumpState
 import type { ExecutionBlock } from "@holderflow/config";
 import type { Db } from "@holderflow/database";
 import type { RealtimeEvent } from "@holderflow/types";
-import type { PairCatalogue } from "./pairs";
+import type { PairCatalogue, PairMarketSource } from "./pairs";
 
 export type PublishableEvent = Omit<RealtimeEvent, "seq" | "at">;
 
@@ -74,6 +74,8 @@ export interface EngineContext {
    * pair has been checked, so no paired coin is launched or registered.
    */
   pairCatalogue?: () => Promise<PairCatalogue | null>;
+  /** Where the pair picker's logos and market figures come from. Absent: it shows names only. */
+  pairMarket?: PairMarketSource;
   /** The pair tokens Pump.fun lists, by mint. Only these are ever exchanged; anything else sent to a vault is left alone. */
   pairList?: () => Promise<ReadonlySet<string>>;
   /**

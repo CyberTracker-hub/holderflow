@@ -103,7 +103,9 @@ export function registerLaunchRoutes(app: FastifyInstance, deps: ApiDeps): void 
       /** True while pairing is on but limited to named wallets. The lists below are public either way: they are read from chain. */
       testPhase: Boolean(deps.ctx.pairingEnabled && deps.ctx.pairCreators),
       checkedAt: catalogue?.builtAt ?? null,
-      pairs: pairs.filter((p) => p.status === "AVAILABLE").map((p) => ({ mint: p.mint, symbol: p.symbol, name: p.name, decimals: p.decimals, mintable: p.mintable, risks: p.risks })),
+      /** `marketCapUsd`, `liquidityUsd` (largest pool) and `imageUrl` come from `marketSource` and are for display only; null when it has none. */
+      pairs: pairs.filter((p) => p.status === "AVAILABLE").map((p) => ({ mint: p.mint, symbol: p.symbol, name: p.name, decimals: p.decimals, mintable: p.mintable, risks: p.risks, marketCapUsd: p.market?.marketCapUsd ?? null, liquidityUsd: p.market?.liquidityUsd ?? null, imageUrl: p.market?.imageUrl ?? null })),
+      marketSource: pairs.some((p) => p.market) ? (deps.ctx.pairMarket?.name ?? null) : null,
       notOffered: pairs.filter((p) => p.status !== "AVAILABLE").map((p) => ({ mint: p.mint, symbol: p.symbol, reason: p.reason })),
     };
   });
