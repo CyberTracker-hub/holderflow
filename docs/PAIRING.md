@@ -369,6 +369,27 @@ refused every pool purchase of a paired coin. Pair requests now have their own l
 (`SIGNER_ALLOWED_PAIR_VENUE_PROGRAMS`, by default the curve, the pool program and Jupiter); the
 list for SOL purchases is unchanged. Tested in `pairSigner.test.ts` with the production defaults.
 
+## First real run on mainnet (2026-12-22, evening)
+
+- **Pair list against real Jupiter.** Built on the server at 19:10 UTC: 209 pairs, 93 approved,
+  19 without an approved route, 96 refused for issuer control, 1 for a transfer fee. `/build`
+  answers for the central vault as taker although it holds none of the token. Rebuilt at 19:56
+  UTC: 97 approved, 15 without a route, and USDC, DOGE and TRUMP had moved from approved to
+  refused. The stored reason was `ATA_MINT`: the router had answered with a route through
+  other tokens, which needs token accounts the rules do not let a vault open.
+- **Fix: ask again for a simpler route.** `/build` has no direct-route switch; it has
+  `maxAccounts` (1 to 64, default 64). `JupiterPairConverter.quote` now repeats the question
+  with 40, 28 and 20 accounts while the answer needs an account for a third token, and returns
+  the last answer for the rules to judge. Tested with scripted answers
+  (`pairConvert.test.ts`); **not yet seen against real Jupiter**. The SOL purchase path
+  (`JupiterAdapter`) is unchanged and still waits a cycle when it is offered such a route.
+- **Two paired coins launched, registered and locked from the site** by the owner wallet in the
+  test phase: `43WY3noY…Tpyf` (PONS) and `36oTbEZT…yacS` (STONK). Both sharing configs read
+  back as 7,000 bps to the coin's vault and 3,000 bps to the central vault, locked, and both
+  vaults hold the 0.01 SOL starter. These are the first pair transactions sent on mainnet.
+- **Not yet seen on mainnet:** a fee payout in a pair token, a pair purchase, a burn after it,
+  an exchange to SOL. Neither coin had been traded when this was written.
+
 ## Launch form and registration step (2026-12-22, second pass)
 
 - **Pair picker.** The plain menu became a dialog like Pump.fun's: search by name, symbol or

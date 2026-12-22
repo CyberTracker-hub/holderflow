@@ -431,7 +431,11 @@ switched on, in which order, is in `docs/PAIRING.md` under "Switching it on".
   DexScreener, display only), image drop zone; the lock button and the vault's starting amount
   are on the last registration step, which does not let go before the lock is confirmed.
 - **Not built**: pairing with any Pump.fun coin by address (Pump.fun's `pumpQuote` path).
-- **Tests**: 357 automated tests, all passing (blockchain 115, engine 93, API 36, security 37,
+- **Route fix**: the exchange asks Jupiter again with fewer accounts allowed when the first
+  route goes through a third token (USDC had dropped off the list for that reason).
+- **On mainnet so far**: the pair list built against real Jupiter; two paired coins launched,
+  registered and locked from the site. No fee payout, purchase or exchange in a pair token yet.
+- **Tests**: 362 automated tests, all passing (blockchain 120, engine 93, API 36, security 37,
   core 35, signer 16, database 13, config 7, analytics 5); `pnpm lint` 16/16; web build OK.
 - **Not verified**: real exchange routes (needs the server's Jupiter key; first checked when the
   worker builds the list on the server), a paired launch with a wallet, anything sent on mainnet.
