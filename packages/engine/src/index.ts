@@ -11,4 +11,3 @@ export * from "./analytics";
 export * from "./redis";
 export * from "./runtime";
 export * from "./preflight";
-export * from "./social";

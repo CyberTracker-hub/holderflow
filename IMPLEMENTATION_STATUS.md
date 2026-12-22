@@ -280,7 +280,7 @@ nothing was lost: the vault kept its SOL and the uncollected fees stayed with Pu
 
 Not yet seen with real money after these changes: a fee collection and a purchase for a graduated coin.
 
-## Six additions to the site (2026-12-22)
+## Five additions to the site (2026-12-22)
 
 | Addition | Where | Checked how |
 | --- | --- | --- |
@@ -289,7 +289,6 @@ Not yet seen with real money after these changes: a fee collection and a purchas
 | Leaderboard in the Village | `GET /v1/igloos/leaderboard`, `/explore?view=leaderboard` | API test; three rankings |
 | "Check it yourself" on each coin | `components/igloo-extras.tsx` (`VerifyBox`) | real mainnet readings of the main vault replayed to the page: SOL, locked tokens, supply and fee share |
 | Creator page | `GET /v1/creators/:wallet`, `/creator/[wallet]` | API test |
-| Automatic posts on X | `packages/engine/src/social.ts`, worker timer, `docs/X_POSTS.md` | 11 tests, incl. the signature example in X's documentation. **Never run against the live X API**; off by default |
 
 "Check it yourself" reads Solana from the visitor's browser with plain account reads
 (`getBalance`, `getAccountInfo`), because some RPC providers refuse `getTokenSupply`. It
