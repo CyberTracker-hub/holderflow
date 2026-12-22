@@ -378,3 +378,32 @@ often. The total collected is the same; more collections means more network fees
 own minimum for a payout still applies, and the vault must still hold 0.002 SOL to pay for one.
 Tested in the engine suite (collects at 0.001 SOL, not at 999,900 lamports). **Not yet seen on
 mainnet** with the new floor.
+
+## Faster updates on the app server (2026-12-22)
+
+**Why an update took 10 to 15 minutes.** Both image build files copied the whole repository
+before installing dependencies, so any change, however small, downloaded and installed every
+dependency again, for three images, and rebuilt both websites.
+
+**What changed** (`infrastructure/docker/Dockerfile.service`, `Dockerfile.next`; the scripts and
+compose files are unchanged):
+- The package store is kept on the server between builds (a BuildKit cache mount, not part of
+  any image). An update downloads only what the store lacks; anything missing is downloaded as
+  before, so a cleared cache costs time, not a failed build.
+- The services image contains the four services and the shared packages, not the websites. A
+  website change leaves it untouched, and the API, worker and indexer are not restarted.
+- A website image contains its own app and the four packages it imports (config, core, types,
+  ui). A backend change leaves both website images untouched.
+
+**Tested** with the real build files on a local Docker engine. The base image could not be
+downloaded there, so a stand-in built from the same Node 22 was used, and the services build was
+run without its last step (`prisma generate`, which needs a host that machine cannot reach; that
+step is unchanged). Measured there: nothing changed 0.4 s; backend-only change: website image
+0.3 s (not rebuilt), services image 38 s; website change: website image 97 s, services image
+0.7 s (not rebuilt). The built website and admin images were started and served their front
+pages. **Not measured on the server**: its disk and CPU are slower, and the first update after
+this change is a full build, because its cache starts empty.
+
+**Limits.** `--mount=type=cache` needs BuildKit, which current Docker uses by default; with the
+old builder the build stops with a syntax error and the running site is left as it is. If a
+website starts importing another workspace package, it must be added to `Dockerfile.next`.
