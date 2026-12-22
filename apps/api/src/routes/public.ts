@@ -4,7 +4,7 @@ import { decToBig, decodeCursor, encodeCursor, getSwitches, ledgerBalance, Prism
 import { feePlanFor, walletEligibility, type CampaignAnalytics } from "@holderflow/engine";
 import { isValidAddress } from "@holderflow/security";
 import { CampaignStateSchema, CursorQuery, SolanaAddress } from "@holderflow/types";
-import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { PublicKey } from "@solana/web3.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -52,6 +52,55 @@ async function burnTotals(deps: ApiDeps, campaignIds: string[]): Promise<Map<str
   return new Map(rows.map((r) => [r.campaignId, r.total]));
 }
 
+const SUPPLY_CACHE_SECONDS = 30;
+
+/**
+ * Each mint's supply as it stands on Solana now, in base units, read from the mint account itself
+ * and at most 30 seconds old. A mint that could not be read is absent: callers then fall back to
+ * what the vault's own books say, and never to a guess.
+ */
+async function currentSupplies(deps: ApiDeps, mints: string[]): Promise<Map<string, string>> {
+  const supplies = new Map<string, string>();
+  const missing: string[] = [];
+  await Promise.all(
+    [...new Set(mints)].map(async (mint) => {
+      const hit = await deps.cache.get(`supply:${mint}`).catch(() => null);
+      if (hit && /^\d+$/.test(hit)) supplies.set(mint, hit);
+      else missing.push(mint);
+    }),
+  );
+  for (let i = 0; i < missing.length; i += 100) {
+    const chunk = missing.slice(i, i + 100);
+    const accounts = await deps.ctx.reader.getMultipleAccounts(chunk.map((m) => new PublicKey(m))).catch(() => null);
+    if (!accounts) continue;
+    await Promise.all(
+      chunk.map(async (mint, index) => {
+        const account = accounts[index];
+        // A mint account of either token program: the supply is the u64 at byte 36.
+        if (!account || !(account.owner.equals(TOKEN_PROGRAM_ID) || account.owner.equals(TOKEN_2022_PROGRAM_ID)) || account.data.length < 82) return;
+        const supply = account.data.readBigUInt64LE(36).toString();
+        supplies.set(mint, supply);
+        await deps.cache.set(`supply:${mint}`, supply, SUPPLY_CACHE_SECONDS).catch(() => undefined);
+      }),
+    );
+  }
+  return supplies;
+}
+
+/**
+ * How much of a coin's supply is gone, from the chain: the supply it had when it was registered
+ * minus its supply now. That counts every burn of the coin, whoever made it. Null when the chain
+ * could not be read, or when the supply has grown since registration (then nothing can be said).
+ */
+function supplyFigures(registered: bigint, vaultBurned: bigint, now: string | undefined) {
+  if (now === undefined || BigInt(now) > registered) return { supplyNow: now ?? null, supplyBurned: null, burnedByOthers: null };
+  const read = registered - BigInt(now);
+  // The books can be a few seconds ahead of a cached reading. The vault's burns are confirmed on
+  // chain, so the total is at least that much, and "others" is never below zero.
+  const gone = read > vaultBurned ? read : vaultBurned;
+  return { supplyNow: now, supplyBurned: gone.toString(), burnedByOthers: (gone - vaultBurned).toString() };
+}
+
 /** The round types in which a vault bought and then decided what to burn. One such round is one block. */
 const BLOCK_ALGORITHMS = ["igloo-seal-v1", "igloo-fracture-v1"];
 
@@ -62,7 +111,9 @@ async function blockCounts(deps: ApiDeps, campaignIds: string[]): Promise<Map<st
   return new Map(rows.map((r) => [r.campaignId, r._count]));
 }
 
-function summarize(deps: ApiDeps, c: CampaignWithToken, a: CampaignAnalytics | undefined, burned?: Map<string, string>, blocks?: Map<string, number>) {
+function summarize(deps: ApiDeps, c: CampaignWithToken, a: CampaignAnalytics | undefined, burned?: Map<string, string>, blocks?: Map<string, number>, supplies?: Map<string, string>) {
+  const registered = BigInt(c.token.supply.toFixed(0));
+  const supply = supplyFigures(registered, BigInt(burned?.get(c.id) ?? "0"), supplies?.get(c.mint));
   return {
     /** Purchases this vault made in buy-lock-burn mode. `roundCount` also counts failed rounds and rounds from other modes. */
     blocksBuilt: blocks?.get(c.id) ?? 0,
@@ -70,6 +121,16 @@ function summarize(deps: ApiDeps, c: CampaignWithToken, a: CampaignAnalytics | u
     isMain: Boolean(deps.ctx.central?.mainMint) && (deps.ctx.central?.shareBps ?? 0) > 0 && c.mint === deps.ctx.central?.mainMint,
     /** Base units of this token the vault has burned. From the ledger, which is checked against the chain. */
     tokensBurned: burned?.get(c.id) ?? "0",
+    /**
+     * From Solana, at most 30 seconds old: the token's supply now; how much of the registered supply
+     * is gone (every burn, whoever made it); and the part of that which this vault did not burn.
+     * All null when the chain could not be read: `tokensBurned` is then the only burn figure.
+     */
+    supplyNow: supply.supplyNow,
+    supplyBurned: supply.supplyBurned,
+    burnedByOthers: supply.burnedByOthers,
+    /** `supplyBurned` (or, when it is unknown, `tokensBurned`) as millionths of the registered supply. */
+    frozenPpm: partsPerMillion(BigInt(supply.supplyBurned ?? burned?.get(c.id) ?? "0"), registered),
     /** The token's supply as read from chain when the coin was registered, in base units; and its decimals. */
     tokenSupply: c.token.supply.toFixed(0),
     tokenDecimals: c.token.decimals,
@@ -222,8 +283,8 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
     const rows = await db.campaign.findMany({ where, include: { token: true, vault: true, settings: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: query.limit + 1 });
     const page = rows.slice(0, query.limit);
     const ids = page.map((c) => c.id);
-    const [analytics, burned, blocks] = await Promise.all([latestAnalytics(deps, ids), burnTotals(deps, ids), blockCounts(deps, ids)]);
-    const items = page.map((c) => summarize(deps, c, analytics.get(c.id), burned, blocks));
+    const [analytics, burned, blocks, supplies] = await Promise.all([latestAnalytics(deps, ids), burnTotals(deps, ids), blockCounts(deps, ids), currentSupplies(deps, page.map((c) => c.mint))]);
+    const items = page.map((c) => summarize(deps, c, analytics.get(c.id), burned, blocks, supplies));
     if (query.sort !== "recent") {
       const key = { retention: (i: (typeof items)[number]) => Number(i.retentionBps ?? -1), reach: (i: (typeof items)[number]) => i.walletsReached, spend: (i: (typeof items)[number]) => Number(BigInt(i.solSpentLamports) / 1_000n) }[query.sort];
       items.sort((a, b) => key(b) - key(a));
@@ -242,7 +303,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
     const burnMode = deps.env.RECIPIENT_MODE === "burn";
     const signerRefusesTransfers = burnMode ? await cached(deps, "signer:refuses-transfers", 60, async () => (await deps.ctx.signer.refusesTransfers?.()) === true).catch(() => false) : false;
     const analytics = (await latestAnalytics(deps, [campaign.id])).get(campaign.id);
-    const [book, pump, burned, plan, shared, blocks] = await Promise.all([
+    const [book, pump, burned, plan, shared, blocks, supplies] = await Promise.all([
       ledgerBalance(db, campaign.id),
       cached(deps, `pump:${mint}`, 30, () => deps.ctx.readPumpState(mint)).catch(() => null),
       burnTotals(deps, [campaign.id]),
@@ -254,10 +315,11 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
           (SELECT COUNT(DISTINCT b."campaignId") FROM "FeeDeposit" a JOIN "FeeDeposit" b ON b."signature" = a."signature" AND b."campaignId" <> a."campaignId" WHERE a."campaignId" = ${campaign.id})::int AS coins`,
       ),
       blockCounts(deps, [campaign.id]),
+      currentSupplies(deps, [mint]),
     ]);
     const routing = pump && campaign.vault ? evaluateFeeRouting(pump, campaign.vault.address) : null;
     return {
-      ...summarize(deps, campaign, analytics, burned, blocks),
+      ...summarize(deps, campaign, analytics, burned, blocks, supplies),
       /**
        * The split the "lock fees" button sets for this coin. What is actually set on-chain is in
        * `feeRouting.shareholders`; the two can differ for a coin that was locked another way.
@@ -621,15 +683,15 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
     return cached(deps, `igloo-board:${query.by}:${query.limit}`, 20, async () => {
       const campaigns = await db.campaign.findMany({ where: { state: PUBLIC_STATES }, include: { token: true, vault: true, settings: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 1_000 });
       const ids = campaigns.map((c) => c.id);
-      const [burned, blocks, spend] = await Promise.all([
+      const [burned, blocks, supplies, spend] = await Promise.all([
         burnTotals(deps, ids),
         blockCounts(deps, ids),
+        currentSupplies(deps, campaigns.map((c) => c.mint)),
         ids.length ? db.ledgerEntry.groupBy({ by: ["campaignId"], where: { campaignId: { in: ids }, asset: "SOL", type: "SWAP_SOL_OUT" }, _sum: { amount: true } }) : Promise.resolve([]),
       ]);
       const spentOf = new Map(spend.map((s) => [s.campaignId, -(decToBig(s._sum.amount ?? null) ?? 0n)]));
       const rows = campaigns.map((c) => {
-        const summary = summarize(deps, c, undefined, burned, blocks);
-        const frozenPpm = partsPerMillion(BigInt(summary.tokensBurned), BigInt(summary.tokenSupply));
+        const summary = summarize(deps, c, undefined, burned, blocks, supplies);
         return {
           mint: c.mint,
           name: summary.name,
@@ -638,9 +700,11 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
           state: c.state,
           blocksBuilt: summary.blocksBuilt,
           tokensBurned: summary.tokensBurned,
+          supplyBurned: summary.supplyBurned,
+          burnedByOthers: summary.burnedByOthers,
           tokenSupply: summary.tokenSupply,
           tokenDecimals: summary.tokenDecimals,
-          frozenPpm,
+          frozenPpm: summary.frozenPpm,
           buybackLamports: (spentOf.get(c.id) ?? 0n).toString(),
           lastRoundAt: c.lastRoundAt,
           registeredAt: c.createdAt,
@@ -659,8 +723,8 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
         .map((row, index) => ({ rank: index + 1, ...row }));
       return {
         by: query.by,
-        ranking: { frozen: "Share of the coin's registered supply its own vault has burned.", blocks: "Purchases the coin's vault has made.", spent: "SOL the coin's vault has spent buying its own token." }[query.by],
-        note: "Only what each coin's own vault did is counted. Price, trading volume and holder counts are not part of the ranking, and a high rank says nothing about a coin's future price.",
+        ranking: { frozen: "Share of the coin's registered supply that has been burned, read from Solana. It counts every burn of the coin; `tokensBurned` is the part its own vault burned.", blocks: "Purchases the coin's vault has made.", spent: "SOL the coin's vault has spent buying its own token." }[query.by],
+        note: "Blocks and SOL spent count only what each coin's own vault did. Supply burned is the coin's real supply on Solana and includes burns by anyone. Price, trading volume and holder counts are not part of the ranking, and a high rank says nothing about a coin's future price.",
         coins: campaigns.length,
         items: ranked,
         asOf: deps.ctx.now().toISOString(),
@@ -675,13 +739,13 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
     const campaigns = await db.campaign.findMany({ where: { creatorWallet: wallet, state: PUBLIC_STATES }, include: { token: true, vault: true, settings: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 50 });
     if (campaigns.length === 0) throw notFound("Creator");
     const ids = campaigns.map((c) => c.id);
-    const [burned, blocks] = await Promise.all([burnTotals(deps, ids), blockCounts(deps, ids)]);
+    const [burned, blocks, supplies] = await Promise.all([burnTotals(deps, ids), blockCounts(deps, ids), currentSupplies(deps, campaigns.map((c) => c.mint))]);
     const coins = await Promise.all(
       campaigns.map(async (c) => {
         // Read from Pump.fun's accounts (briefly cached). Null when the chain could not be read just now: never guessed.
         const pump = await cached(deps, `pump:${c.mint}`, 30, () => deps.ctx.readPumpState(c.mint)).catch(() => null);
         const routing = pump && c.vault ? evaluateFeeRouting(pump, c.vault.address) : null;
-        const summary = summarize(deps, c, undefined, burned, blocks);
+        const summary = summarize(deps, c, undefined, burned, blocks, supplies);
         return {
           mint: c.mint,
           name: summary.name,
@@ -692,9 +756,11 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
           vaultAddress: summary.vaultAddress,
           blocksBuilt: summary.blocksBuilt,
           tokensBurned: summary.tokensBurned,
+          supplyBurned: summary.supplyBurned,
+          burnedByOthers: summary.burnedByOthers,
           tokenSupply: summary.tokenSupply,
           tokenDecimals: summary.tokenDecimals,
-          frozenPpm: partsPerMillion(BigInt(summary.tokensBurned), BigInt(summary.tokenSupply)),
+          frozenPpm: summary.frozenPpm,
           lastRoundAt: c.lastRoundAt,
           feeRouting: routing && { status: routing.status, vaultShareBps: routing.vaultShareBps, locked: routing.locked },
           migrated: pump ? pump.migrated : null,

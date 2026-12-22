@@ -9,6 +9,7 @@ import { useState } from "react";
 import { VERIFY_RPC_URLS, api, solscanAccount } from "@/lib/api";
 import { fmtBps, fmtCompactToken, fmtCount, fmtPpm, fmtSol, fmtToken, iglooState, timeAgo } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
+import { burnFigures } from "@/lib/supply";
 import type { BoardKey, BurnFeed as BurnFeedData, CampaignDetail, CentralContributors as CentralContributorsData, CreatorCoins, IglooBoard } from "@/lib/types";
 
 const coinName = (c: { symbol: string | null; name: string | null }) => (c.symbol ? `$${c.symbol}` : (c.name ?? "Unnamed"));
@@ -106,7 +107,7 @@ export function IglooLeaderboard() {
       ) : (
         <>
           <div className="overflow-x-auto rounded-[22px] border-2 border-line bg-surface">
-            <table className="w-full min-w-[620px] border-collapse">
+            <table className="w-full min-w-[720px] border-collapse">
               <thead>
                 <tr className="border-b-2 border-line-soft text-left text-sm text-muted">
                   <th className="py-3 pr-2 pl-5 font-semibold">Rank</th>
@@ -114,6 +115,7 @@ export function IglooLeaderboard() {
                   <th className={cn("px-3 py-3 text-right font-semibold", by === "frozen" && "text-text")}>Supply frozen</th>
                   <th className={cn("px-3 py-3 text-right font-semibold", by === "blocks" && "text-text")}>Blocks</th>
                   <th className="px-3 py-3 text-right font-semibold">Burned</th>
+                  <th className="px-3 py-3 text-right font-semibold">By its vault</th>
                   <th className={cn("px-3 py-3 text-right font-semibold", by === "spent" && "text-text")}>SOL on buybacks</th>
                   <th className="px-5 py-3 text-right font-semibold">Last block</th>
                 </tr>
@@ -130,6 +132,7 @@ export function IglooLeaderboard() {
                     </td>
                     <td className={cn("tabular px-3 py-3 text-right", strong("frozen"))}>{fmtPpm(row.frozenPpm)}</td>
                     <td className={cn("tabular px-3 py-3 text-right", strong("blocks"))}>{fmtCount(row.blocksBuilt)}</td>
+                    <td className="tabular px-3 py-3 text-right text-muted">{fmtCompactToken(burnFigures(row).total.toString(), row.tokenDecimals)}</td>
                     <td className="tabular px-3 py-3 text-right text-muted">{fmtCompactToken(row.tokensBurned, row.tokenDecimals)}</td>
                     <td className={cn("tabular px-3 py-3 text-right whitespace-nowrap", strong("spent"))}>{fmtSol(row.buybackLamports, 2)}</td>
                     <td className="px-5 py-3 text-right text-sm whitespace-nowrap text-muted">{row.lastRoundAt ? timeAgo(row.lastRoundAt, now) : "not yet"}</td>
@@ -298,6 +301,7 @@ export function VerifyBox({ c }: { c: CampaignDetail }) {
   const bookTokens = BigInt(vault.bookTokenBalance);
   const registered = BigInt(c.tokenSupply ?? "0");
   const vaultBurned = BigInt(c.tokensBurned ?? "0");
+  const shown = burnFigures(c);
   const gone = reading && registered > 0n ? registered - reading.supply : null;
   const routing = c.feeRouting;
 
@@ -317,11 +321,23 @@ export function VerifyBox({ c }: { c: CampaignDetail }) {
       note: reading && reading.vaultTokens > bookTokens ? "The vault holds more than the books say: a purchase that is not final yet, or tokens someone sent to it." : reading && reading.vaultTokens < bookTokens ? "The vault holds fewer tokens than the site's books say. That should never happen: please report it." : undefined,
     },
     {
+      // The site's figure is itself a reading of the supply, up to 30 seconds old; this is the visitor's own reading.
       label: "Gone from the supply since the coin was registered",
-      site: `${fmtToken(vaultBurned.toString(), c.decimals, c.decimals)}${unit} burned by this vault`,
+      site: shown.fromChain
+        ? `${fmtToken(shown.total.toString(), c.decimals, c.decimals)}${unit}, of which this vault burned ${fmtToken(vaultBurned.toString(), c.decimals, c.decimals)}`
+        : `${fmtToken(vaultBurned.toString(), c.decimals, c.decimals)}${unit} burned by this vault`,
       chain: gone === null ? null : `${fmtToken(gone.toString(), c.decimals, c.decimals)}${unit}`,
-      verdict: gone === null ? "unknown" : gone === vaultBurned ? "match" : gone > vaultBurned ? "consistent" : "problem",
-      note: gone !== null && gone > vaultBurned ? "More is gone than this vault burned: other holders have burned tokens too. The vault's burns fit inside the total." : gone !== null && gone < vaultBurned ? "Less is gone from the supply than the site says this vault burned. That should never happen: please report it." : undefined,
+      verdict: gone === null ? "unknown" : gone < vaultBurned ? "problem" : gone === shown.total ? "match" : shown.fromChain && gone > shown.total ? "ahead" : "consistent",
+      note:
+        gone === null
+          ? undefined
+          : gone < vaultBurned
+            ? "Less is gone from the supply than the site says this vault burned. That should never happen: please report it."
+            : shown.fromChain && gone > shown.total
+              ? "More has been burned since the site last read the supply. The site reads it again within 30 seconds."
+              : gone > vaultBurned
+                ? "More is gone than this vault burned: other holders have burned tokens too. The vault's burns fit inside the total."
+                : undefined,
     },
     {
       label: "The vault's share of creator fees",
@@ -406,13 +422,12 @@ export function ShareIgloo({ c }: { c: CampaignDetail }) {
   const origin = typeof window === "undefined" ? "" : window.location.origin;
   const url = `${origin}/coin/${c.mint}`;
   const blocks = c.blocksBuilt ?? 0;
-  const supply = BigInt(c.tokenSupply ?? "0");
-  const ppm = supply > 0n ? ((BigInt(c.tokensBurned ?? "0") * 1_000_000n) / supply).toString() : null;
+  const ppm = burnFigures(c).ppm;
   const name = coinName(c);
   const text =
     blocks === 0
       ? `${name} is laying the foundation of its igloo. Its vault buys the coin with creator fees and burns it.`
-      : `${name} has built ${fmtCount(blocks)} ice ${blocks === 1 ? "block" : "blocks"}${ppm && ppm !== "0" ? ` and frozen ${fmtPpm(ppm)} of its supply` : ""}. Bought with creator fees, burned on-chain.`;
+      : `${name} has built ${fmtCount(blocks)} ice ${blocks === 1 ? "block" : "blocks"} with creator fees.${ppm && ppm !== "0" ? ` ${fmtPpm(ppm)} of its supply is burned for good.` : ""}`;
   const intent = `https://x.com/intent/post?text=${encodeURIComponent(text)}&url=${encodeURIComponent(url)}`;
   const copy = async () => {
     try {
@@ -510,7 +525,7 @@ export function CreatorCoinsView({ wallet }: { wallet: string }) {
             <div className="grid gap-1 text-sm">
               <LockState routing={coin.feeRouting} />
               <span className="tabular text-muted">
-                {fmtCount(coin.blocksBuilt)} {coin.blocksBuilt === 1 ? "block" : "blocks"} · {fmtCompactToken(coin.tokensBurned, coin.tokenDecimals)} burned · {fmtPpm(coin.frozenPpm)} of supply
+                {fmtCount(coin.blocksBuilt)} {coin.blocksBuilt === 1 ? "block" : "blocks"} · {fmtCompactToken(burnFigures(coin).total.toString(), coin.tokenDecimals)} burned · {fmtPpm(coin.frozenPpm)} of supply
               </span>
             </div>
             <Link href={`/coin/${coin.mint}`} className={buttonStyles({ variant: "secondary", size: "sm" })}>

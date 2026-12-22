@@ -20,7 +20,7 @@ export async function generateMetadata({ params }: { params: Promise<{ mint: str
     ? `${name} on ${brand.name}.`
     : blocks === 0
       ? `${name} is laying the foundation of its igloo. Its vault buys the coin with creator fees and burns it.`
-      : `${name} has built ${fmtCount(blocks)} ice ${blocks === 1 ? "block" : "blocks"}${ppm && ppm !== "0" ? ` and frozen ${fmtPpm(ppm)} of its supply` : ""}. Bought with creator fees, burned on-chain.`;
+      : `${name} has built ${fmtCount(blocks)} ice ${blocks === 1 ? "block" : "blocks"} with creator fees.${ppm && ppm !== "0" ? ` ${fmtPpm(ppm)} of its supply is burned for good.` : ""}`;
   const title = name;
   return { title, description, openGraph: { title: `${title} | ${brand.name}`, description, type: "website" }, twitter: { card: "summary_large_image", title: `${title} | ${brand.name}`, description } };
 }

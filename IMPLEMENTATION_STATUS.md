@@ -327,3 +327,36 @@ leaderboard, creator page, share card image and link-preview tags, and analytics
   Igloo page lists them under "Who built it". Checked against live data read through the browser:
   the per-coin sums add up to the "Ecosystem contributions" figure the site already showed.
 - One API test covers both. Not yet seen on the live site.
+
+## Burned supply read from Solana (2026-12-22)
+
+**What was wrong.** Every "supply frozen" and "burned" figure on the site was the amount the coin's
+own vault had burned, from its books. Two coins have also been burned by other holders, so the
+site showed less than is really gone: on 2026-12-22 at 13:57 (slot 484607725) $igloo's supply on
+Solana was 884,632,783.59 (115.37M gone, 11.54%) while the site showed 55.12M (5.51%); Pingu's
+was 940,969,155.47 (59.03M gone) against 17.03M shown. For Olaf, BALL, polarbears and PENGUIN the
+supply drop equals the vault's burns to the last unit.
+
+**What it does now.** The API reads each coin's mint account (one batched call, cached 30
+seconds) and reports `supplyNow`, `supplyBurned` (registered supply minus supply now: every burn,
+whoever made it), `burnedByOthers` and `frozenPpm`, next to `tokensBurned`, which is still the
+vault's own burns. On `/v1/tokens`, `/v1/tokens/:mint`, `/v1/igloos/leaderboard` and
+`/v1/creators/:wallet`. When the chain cannot be read, or the supply has grown since registration,
+the three new fields are null and `frozenPpm` falls back to the vault's own burns: never a guess,
+never an error. The site shows the total with the vault's part named beside it (coin page,
+Central Igloo page, home and village figures, leaderboard with a "By its vault" column, creator
+page, share card, page description, and the "Check it yourself" row).
+
+"Locked" is unchanged: the vault's token balance from its books, which the "Check it yourself"
+box compares with the chain.
+
+**Limits.** "Registered supply" is the supply read when the coin joined; for a coin registered
+after burns had already happened, earlier burns are not counted. Who the other burners are is not
+looked up. The leaderboard's "supply frozen" ranking now counts every burn of a coin, so a holder
+who burns tokens moves the coin up; blocks and SOL spent still count only the vault.
+
+**Tested.** API test with the local chain reporting different supplies: vault-only burns, burns
+by others, a cached reading, a reading behind the books, a grown supply, and an unreadable chain;
+the four figures are the same on all four endpoints. The pages were looked at in a local build
+fed with the day's real readings, on desktop and phone width. **Not tested**: against the live
+API before deployment.

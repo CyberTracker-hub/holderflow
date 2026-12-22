@@ -5,7 +5,8 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
 import { IglooLegend, LiveIgloo } from "@/components/igloo";
 import { api } from "@/lib/api";
-import { fmtCount, fmtDate, fmtSol, fmtToken, timeAgo } from "@/lib/format";
+import { fmtCompactToken, fmtCount, fmtDate, fmtPpm, fmtSol, fmtToken, timeAgo } from "@/lib/format";
+import { burnFigures } from "@/lib/supply";
 import type { CampaignDetail, Page, Round, RoundBurn } from "@/lib/types";
 
 /**
@@ -31,14 +32,23 @@ export function DecisionBadge({ burn }: { burn: RoundBurn }) {
 export function IglooPanel({ c, now }: { c: CampaignDetail; now: number }) {
   const a = c.analytics;
   const unit = c.symbol ? ` ${c.symbol}` : "";
+  const gone = burnFigures(c);
+  const short = (units: bigint) => `${fmtCompactToken(units.toString(), c.decimals)}${unit}`;
+  // The supply on Solana is the whole truth about what is burned; the vault's own part is named beside it.
+  // The big figure is short, without the symbol, so that it fits a phone; the exact amount opens the line under it.
+  const exact = `${fmtToken(gone.total.toString(), c.decimals)}${unit}`;
+  const burnedNote = !gone.fromChain
+    ? `${exact} by this vault; the supply on Solana could not be read just now`
+    : `${exact}${gone.ppm === null ? "" : `, ${fmtPpm(gone.ppm)} of the supply`}, gone for good: ${short(gone.byVault)} by this vault${gone.byOthers !== null && gone.byOthers > 0n ? `, ${short(gone.byOthers)} by other holders` : ""}`;
+  const lockedUnits = BigInt(c.vault?.bookTokenBalance ?? "0");
   const figures: Array<[string, string, string?]> = [
     ["Stockpile", fmtSol(c.vault?.confirmedBalanceLamports), `SOL in the vault, observed ${timeAgo(c.vault?.balanceObservedAt, now)}`],
     // Without a computed total there is nothing to show: a dash, never a zero that was not measured.
     ["Snow gathered", a ? fmtSol(a.solReceivedLamports.total) : "—", a ? `${fmtSol(a.solReceivedLamports.verifiedCreatorFee, 3)} of it verified creator fees` : "SOL the vault has received: not added up yet"],
     ["Spent on blocks", a ? fmtSol(a.solSpentLamports.total) : "—", a ? `${fmtSol(a.solSpentLamports.networkFees, 6)} of it network fees` : "purchases and network fees: not added up yet"],
     ["Blocks built", fmtCount(c.blocksBuilt ?? 0), "purchases the vault has made"],
-    ["Burned", `${fmtToken(c.tokensBurned ?? "0", c.decimals)}${unit}`, "removed from the supply for good"],
-    ["Locked now", `${fmtToken(c.vault?.bookTokenBalance ?? "0", c.decimals)}${unit}`, "held by the vault until the next seal"],
+    [gone.fromChain ? "Supply burned" : "Burned", fmtCompactToken(gone.total.toString(), c.decimals), burnedNote],
+    ["Locked now", fmtCompactToken(lockedUnits.toString(), c.decimals), `${fmtToken(lockedUnits.toString(), c.decimals)}${unit} held by the vault until the next seal`],
   ];
   return (
     <section aria-label="This coin's igloo" className="grid gap-6 lg:grid-cols-[1fr_1.15fr] lg:items-center">
@@ -56,7 +66,12 @@ export function IglooPanel({ c, now }: { c: CampaignDetail; now: number }) {
             </div>
           ))}
         </dl>
-        <p className="mt-2 text-xs text-muted">Burned and locked amounts come from the vault's ledger, which is checked against the chain after every transaction. The drawing shows the latest purchases, one block each.</p>
+        <p className="mt-2 text-xs text-muted">
+          {gone.fromChain
+            ? "Supply burned is how far the coin's supply has fallen on Solana since it was registered here, read at most 30 seconds ago; it counts every burn, whoever made it. "
+            : ""}
+          What this vault burned and holds comes from the vault's ledger, which is checked against the chain after every transaction. The drawing shows the latest purchases, one block each.
+        </p>
       </div>
     </section>
   );

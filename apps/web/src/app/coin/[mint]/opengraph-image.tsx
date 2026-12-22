@@ -5,6 +5,7 @@ import { GEIST_SEMIBOLD_TTF_BASE64, TITAN_ONE_TTF_BASE64 } from "@/lib/card-font
 import { fmtCompactToken, fmtCount, fmtPpm } from "@/lib/format";
 import { CX, DOME, DOOR, GROUND, RX, RY, SLOTS } from "@/lib/igloo-geometry";
 import { fetchCoin, frozenPpm } from "@/lib/server-api";
+import { burnFigures } from "@/lib/supply";
 
 export const alt = "A coin's igloo: blocks built and share of supply burned.";
 export const size = { width: 1200, height: 630 };
@@ -46,8 +47,8 @@ export default async function Image({ params }: { params: Promise<{ mint: string
     c && BURNS
       ? [
           [fmtCount(blocks), blocks === 1 ? "ice block built" : "ice blocks built"],
-          [ppm === null ? "-" : fmtPpm(ppm), "of supply frozen"],
-          [fmtCompactToken(c.tokensBurned ?? "0", c.decimals), "burned"],
+          [ppm === null ? "-" : fmtPpm(ppm), "of supply burned"],
+          [fmtCompactToken(burnFigures(c).total.toString(), c.decimals), "burned"],
         ]
       : [];
   const host = (process.env.NEXT_PUBLIC_APP_URL ?? "").replace(/^https?:\/\//, "").replace(/\/+$/, "");
