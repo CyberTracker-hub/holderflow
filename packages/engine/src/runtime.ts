@@ -3,7 +3,11 @@ import { executionBlocks, type Env } from "@holderflow/config";
 import { createDb, getSwitches, type Db } from "@holderflow/database";
 import { Redis } from "ioredis";
 import { DEFAULT_LIMITS, type EngineContext, type Logger } from "./context";
+import { parsePairCatalogue, type PairCatalogue } from "./pairs";
 import { RedisEventPublisher } from "./redis";
+
+/** Where the worker stores the checked pair list for the API to read. */
+export const PAIR_CATALOGUE_KEY = "hf:pairs:catalogue";
 
 /** Stands in when no signing service is configured: reads work, anything that needs a key fails loudly. */
 class DisabledSigner implements VaultSigner {
@@ -48,6 +52,13 @@ export function createRuntime(env: Env, logger: Logger): Runtime {
     pairListCache = { at: Date.now(), mints: new Set((await readSupportedQuotes(reader)).map((q) => q.mint)) };
     return pairListCache.mints;
   };
+  // The checked pair list is built by the worker and shared through Redis; kept here for half a minute.
+  let catalogueCache: { at: number; value: PairCatalogue | null } | null = null;
+  const pairCatalogue = async (): Promise<PairCatalogue | null> => {
+    if (catalogueCache && Date.now() - catalogueCache.at < 30_000) return catalogueCache.value;
+    catalogueCache = { at: Date.now(), value: parsePairCatalogue(await redis.get(PAIR_CATALOGUE_KEY), new Date()) };
+    return catalogueCache.value;
+  };
   if (!env.HELIUS_WEBHOOK_SECRET) inactive.push("Helius webhooks (HELIUS_WEBHOOK_SECRET missing): deposits are found by RPC polling only");
 
   const ctx: EngineContext = {
@@ -70,7 +81,7 @@ export function createRuntime(env: Env, logger: Logger): Runtime {
     feeSource: new PumpCreatorFeeSource(reader.connection, { pairing: env.PAIRING_ENABLED }),
     refundsEnabled: env.CREATOR_REFUNDS_ENABLED,
     pairingEnabled: env.PAIRING_ENABLED,
-    ...(env.PAIRING_ENABLED ? { pairVenues: [new PumpPairCurveVenue(reader.connection), new PumpPairPoolVenue(reader.connection)], pairList } : {}),
+    ...(env.PAIRING_ENABLED ? { pairVenues: [new PumpPairCurveVenue(reader.connection), new PumpPairPoolVenue(reader.connection)], pairList, pairCatalogue } : {}),
     ...(env.PAIRING_ENABLED && env.JUPITER_API_KEY ? { pairConverter: new JupiterPairConverter({ baseUrl: env.JUPITER_API_URL, apiKey: env.JUPITER_API_KEY }) } : {}),
     central: { mainMint: env.MAIN_TOKEN_MINT ?? null, shareBps: env.CENTRAL_FEE_SHARE_BPS },
     network: env.NEXT_PUBLIC_SOLANA_NETWORK,

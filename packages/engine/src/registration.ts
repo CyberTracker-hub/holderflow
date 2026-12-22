@@ -3,6 +3,7 @@ import { solToLamports } from "@holderflow/core";
 import { bigToDec, getSwitches, transitionCampaign, writeAudit, type Prisma } from "@holderflow/database";
 import type { CampaignSettingsInput } from "@holderflow/types";
 import type { EngineContext } from "./context";
+import { pairVerdict } from "./pairs";
 
 export class RegistrationError extends Error {
   constructor(
@@ -31,6 +32,13 @@ export interface TokenPreview {
   existingCampaignId: string | null;
 }
 
+/** Why a coin paired with `quoteMint` cannot be registered, or null when it can. */
+async function refusePair(ctx: EngineContext, quoteMint: string | null): Promise<string | null> {
+  if (!ctx.pairingEnabled || !quoteMint) return "Only SOL-paired Pump.fun coins are supported.";
+  const verdict = await pairVerdict(ctx, quoteMint);
+  return verdict.allowed ? null : verdict.message;
+}
+
 /** Everything step 1–2 of the registration wizard shows, read live from chain. */
 export async function previewToken(ctx: EngineContext, mintAddress: string): Promise<TokenPreview> {
   const mint = await inspectMint(ctx.reader, mintAddress);
@@ -40,12 +48,12 @@ export async function previewToken(ctx: EngineContext, mintAddress: string): Pro
   if (mint.tokenProgram) pump = await ctx.readPumpState(mintAddress);
 
   let routeSupported = false;
+  let pairRefusal: string | null = null;
   if (mint.tokenProgram) {
     if (pump.venue === "NOT_PUMP") blocking.push("Only tokens launched on Pump.fun are supported at the moment.");
-    else if (!pump.quoteIsSol && !ctx.pairingEnabled) blocking.push("Only SOL-paired Pump.fun coins are supported.");
-    // With pairing on, a paired coin is registrable only once a purchase route for its pair exists.
-    // Until then it is refused here like any coin without a route, so nothing can be half set up.
-    else if (!ctx.adapters.some((a) => a.supports(pump))) blocking.push("No verified purchase route is configured for this token on this deployment.");
+    else if (!pump.quoteIsSol && (pairRefusal = await refusePair(ctx, pump.quoteMint))) blocking.push(pairRefusal);
+    // A paired coin is bought with its pair token, so its route is one of the pair venues, never a SOL adapter.
+    else if (!(pump.quoteIsSol ? ctx.adapters.some((a) => a.supports(pump)) : (ctx.pairVenues ?? []).some((v) => v.supports(pump)))) blocking.push("No verified purchase route is configured for this token on this deployment.");
     else routeSupported = true;
   }
   const existing = mint.tokenProgram ? await ctx.db.campaign.findUnique({ where: { mint: mintAddress }, select: { id: true } }) : null;

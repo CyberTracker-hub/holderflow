@@ -2,6 +2,7 @@ import type { ChainReader, CreatorFeeSource, PairConverter, PairVenue, PumpState
 import type { ExecutionBlock } from "@holderflow/config";
 import type { Db } from "@holderflow/database";
 import type { RealtimeEvent } from "@holderflow/types";
+import type { PairCatalogue } from "./pairs";
 
 export type PublishableEvent = Omit<RealtimeEvent, "seq" | "at">;
 
@@ -63,6 +64,11 @@ export interface EngineContext {
   pairVenues?: PairVenue[];
   /** How a pair token is exchanged for SOL. Absent: pair tokens are never exchanged. */
   pairConverter?: PairConverter;
+  /**
+   * The checked list of pairs (see pairs.ts), as the worker last built it. Null or absent: no
+   * pair has been checked, so no paired coin is launched or registered.
+   */
+  pairCatalogue?: () => Promise<PairCatalogue | null>;
   /** The pair tokens Pump.fun lists, by mint. Only these are ever exchanged; anything else sent to a vault is left alone. */
   pairList?: () => Promise<ReadonlySet<string>>;
   /**

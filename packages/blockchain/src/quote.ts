@@ -81,6 +81,11 @@ export interface QuoteMintFacts {
   decimals: number;
   mintable: boolean;
   risks: QuoteRisk[];
+  /**
+   * The program that runs on every transfer, when one is set. A mint can carry the transfer-hook
+   * extension with no program (the PUMP token does): then transfers are ordinary.
+   */
+  hookProgram: string | null;
 }
 
 /** Token-2022 extension numbers. Written out because older token libraries do not know the newest ones. */
@@ -105,14 +110,18 @@ export function describeQuoteMint(address: string, account: AccountData | null):
     return null;
   }
   const risks: QuoteRisk[] = [];
+  let hookProgram: string | null = null;
   if (mint.freezeAuthority) risks.push("FREEZE_AUTHORITY");
   if (program.equals(TOKEN_2022_PROGRAM_ID)) {
     const extensions = readExtensions(mint.tlvData);
+    // The extension's value is the authority (32 bytes) and then the program (32 bytes); all zeros means none.
+    const hook = extensions.get(EXTENSION.TRANSFER_HOOK);
+    if (hook && hook.length >= 64 && hook.subarray(32, 64).some((byte) => byte !== 0)) hookProgram = new PublicKey(hook.subarray(32, 64)).toBase58();
     for (const [extension, risk] of RISKY_EXTENSIONS) if (extensions.has(extension)) risks.push(risk);
     // The extension's single byte is the state new accounts start in: 2 is "frozen".
     if (extensions.get(EXTENSION.DEFAULT_ACCOUNT_STATE)?.[0] === 2) risks.push("FROZEN_BY_DEFAULT");
   }
-  return { mint: address, tokenProgram: program.toBase58(), decimals: mint.decimals, mintable: mint.mintAuthority !== null, risks };
+  return { mint: address, tokenProgram: program.toBase58(), decimals: mint.decimals, mintable: mint.mintAuthority !== null, risks, hookProgram };
 }
 
 /** Walks the Token-2022 extension list (type u16, length u16, value) and returns each extension's bytes. */

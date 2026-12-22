@@ -220,13 +220,82 @@ it is the most liquid and the easiest to convert to $igloo. In the order it shou
      in simulation and the round waits (it exists for USDC). A "cashback" coin's pool does not
      accept the exact-amount purchase and is refused. Only a USDC pair has been looked at after
      the curve.
-7. **Launch form and site.** The API field for the pair (the builder underneath is done), the pair selector, the issuer-power warning per pair, amounts shown in the right asset.
+7. **Launch form and site.** In three parts.
+
+   **7a. The checked pair list.** ~~Done~~ (`packages/engine/src/pairs.ts`,
+   `packages/blockchain/src/tokenNames.ts`, the worker's `refreshPairs`, `GET /v1/pairs`).
+   - Every pair Pump.fun lists gets a verdict with a reason. A pair is offered only when all
+     three hold: (1) it is on Pump.fun's lists, read from chain; (2) its own mint account gives
+     the issuer no power to take tokens back (permanent delegate), pause every transfer, or start
+     accounts frozen, and it has no transfer fee and no program attached to its transfers; (3) a
+     route from it to SOL exists for a fee-sized amount (a thousandth of the reserves Pump.fun
+     starts a curve with), passes the exchange rules from step 3, pays at least 0.001 SOL and is
+     inside the price-impact limit. The route is asked for the central vault, which is the vault
+     that exchanges every pair.
+   - Check (2) is read from the mint account. It is not a per-pair simulation of holding and
+     spending, which the decision below mentions; the purchase itself is still simulated before
+     every real round.
+   - A freeze authority (USDC has one), an empty transfer-hook extension (PUMP has one) and a
+     live mint authority do not block a pair. They are shown to the creator as warnings.
+   - Built by the worker at start and every three hours, one route question at a time with 1.5 s
+     between them, and stored in Redis for the API. Read-only: nothing is signed or sent. A list
+     older than a day is not used. If the exchange cannot be asked at all, a pair whose route
+     passed within the last day stays offered; a route that is answered and fails is dropped at
+     once.
+   - No list, a stale list, pairing off, no exchange configured, or no central vault: nothing is
+     offered and only SOL launches work.
+   - Names and symbols come from the token's own metadata on chain (Token-2022 metadata or the
+     Metaplex account), with control and invisible characters removed. They are shown next to
+     the shortened address.
+
+   **The real list, 2026-12-22 (slot 484678289).** 209 pairs: USDC from `Global` and 208 from
+   `QuoteControl`. By rule (2): 96 refused for issuer control (the tokenised stocks), 1 refused
+   for a transfer fee (ZCAT), 112 left to be route-checked (87 classic tokens and 25 Token-2022;
+   8 with a freeze authority, 44 still mintable, 1 with an empty transfer hook, PUMP). None has
+   a program attached to its transfers. These counts were made with a separate read-only script
+   applying the same rules, not by the application code; the application code is tested on four
+   of the real mints (USDC, PUMP, GLDx, ZCAT; `testing/pairMints.mainnet.json`).
+
+   **7b. Launching and registering with a pair.** ~~Done~~.
+   - `POST /v1/launch/prepare` takes an optional `quoteMint`. It is accepted only when the
+     checked list approves it; the refusal says why in words. A SOL launch never touches the list.
+   - The launch form shows a "Pair" selector (SOL first) only when pairing is on and at least one
+     pair is approved. Choosing a pair shows what it means (fees arrive in that token, the vault
+     starts on the SOL sent at registration and then tops itself up), the issuer warnings and the
+     full token address; the review step states the pair and that it is permanent.
+   - Registration (`previewToken`) refuses a paired coin whose pair the list does not approve,
+     also when the coin was created somewhere else. A paired coin's purchase route is now looked
+     for among the pair venues (curve and pool); before this step it was looked for among the SOL
+     adapters, which would have refused every paired coin in production.
+   - The relay (`/v1/launch/send`) still accepts any `create_v2` the signed-in wallet signed, as
+     before. A coin created through it with a pair the list refuses exists on Pump.fun but cannot
+     be registered here.
+
+   **Tested (7a, 7b).** Verdicts on the four real mints and a listed address that is not a token;
+   a token with a program attached to its transfers (built from the real PUMP mint); every way a
+   route can fail and the exact limits; no exchange and no central vault; the outage carry-over
+   and its one-day limit; a stored list at exactly one day and one millisecond over; unreadable
+   stored lists; registration with a missing, refusing and approving list and with and without a
+   pair venue; the API list (off, unchecked, checked; operator notes never leave the server);
+   a paired launch refused and let through. The form was looked at in a local preview with
+   preview data, desktop and phone width, with and without pairing.
+
+   **Not tested.** Real route answers: Jupiter's `/build` needs the server's API key, so the
+   first real list is the one the worker builds on the server (the log line `pair list checked`
+   names what passed). Whether `/build` answers for an account that does not hold the token is
+   not known; if it does not, every pair comes out `NO_ROUTE_TO_SOL` and nothing is offered. The
+   review step of a paired launch with a wallet connected. A real paired launch.
+
+   **7c. Showing it.** Not built: the pair on the coin page, amounts in the pair token, SOL from
+   exchanges in the totals, `pairLine`/`pairPrice` for a round, contributors for paired coins.
 
 ## Not confirmed yet
 
 - What a paired coin's pool looks like after it leaves the curve, and collecting its fees there.
 - Converting the 30% that reaches the central vault (it arrives in the pair token) into $igloo.
-- A coin paired with another Pump.fun coin (the third kind of pair, with its own extra accounts).
+- A coin paired with a Pump.fun coin that is on none of Pump.fun's lists (the SDK's `pumpQuote`
+  case, with its own extra accounts). Not built and never offered: the checked list holds listed
+  pairs only. A Pump.fun coin that is on the list is an ordinary pair.
 - Anything with real money.
 
 ## Decisions (2026-12-22)

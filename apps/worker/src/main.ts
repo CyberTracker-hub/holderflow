@@ -1,6 +1,6 @@
 import { loadEnv } from "@holderflow/config";
 import type { Prisma } from "@holderflow/database";
-import { MIN_AUTO_REFUND_LAMPORTS, collectCreatorFees, convertPairTokens, createRuntime, ingestSignature, refundToCreator, runCampaignRound } from "@holderflow/engine";
+import { MIN_AUTO_REFUND_LAMPORTS, PAIR_CATALOGUE_KEY, collectCreatorFees, convertPairTokens, createRuntime, ingestSignature, refreshPairCatalogue, refundToCreator, runCampaignRound } from "@holderflow/engine";
 import { QUEUES, type RefundJob, type RoundJob, type VerifySignatureJob } from "@holderflow/types";
 import { Queue, Worker, type Job } from "bullmq";
 import pino from "pino";
@@ -181,6 +181,31 @@ async function collectFees(): Promise<void> {
   }
 }
 
+/** The pair list is rebuilt this often, with this long between two route questions to stay inside the exchange API's rate limit. */
+const PAIR_CHECK_MS = 3 * 3_600_000;
+const PAIR_ROUTE_PAUSE_MS = 1_500;
+/**
+ * The checked list of pairs: which of Pump.fun's pair tokens a coin can be launched or registered
+ * with. Read-only work (chain lookups and route questions), one route question at a time. Off
+ * unless pairing is on.
+ */
+let checkingPairs = false;
+async function refreshPairs(): Promise<void> {
+  if (checkingPairs || !ctx.pairingEnabled) return;
+  checkingPairs = true;
+  try {
+    const summary = await refreshPairCatalogue(
+      ctx,
+      { read: () => redis.get(PAIR_CATALOGUE_KEY), write: async (value) => void (await redis.set(PAIR_CATALOGUE_KEY, value, "EX", 2 * 24 * 3600)) },
+      { pauseMs: PAIR_ROUTE_PAUSE_MS },
+    );
+    if (summary) logger.info({ ...summary }, "pair list checked");
+  } finally {
+    checkingPairs = false;
+  }
+}
+void refreshPairs().catch((error: unknown) => logger.error({ error: String(error) }, "pair list check failed"));
+
 const heartbeat = () => redis.set("hf:heartbeat:worker", new Date().toISOString(), "EX", 90).catch(() => undefined);
 void heartbeat();
 
@@ -188,6 +213,7 @@ const timers = [
   setInterval(() => void scheduleRefunds().catch((error: unknown) => logger.error({ error: String(error) }, "refund scheduler failed")), REFUND_SCHEDULE_MS),
   setInterval(() => void collectFees().catch((error: unknown) => logger.error({ error: String(error) }, "fee collector failed")), FEE_COLLECTION_MS),
   setInterval(() => void schedule().catch((error: unknown) => logger.error({ error: String(error) }, "scheduler failed")), SCHEDULE_MS),
+  setInterval(() => void refreshPairs().catch((error: unknown) => logger.error({ error: String(error) }, "pair list check failed")), PAIR_CHECK_MS),
   setInterval(() => void heartbeat(), 15_000),
 ];
 

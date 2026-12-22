@@ -8,6 +8,7 @@ import { prepareLaunch } from "./launch";
 import { readPumpState } from "./pump";
 import { pumpSdk, pumpSwapSdk } from "./pumpSdk";
 import { describeQuoteMint, supportedQuotesFrom } from "./quote";
+import { RECORDED_PAIRS, recordedPairAccounts } from "./testing/recordedPairs";
 import type { AccountData, ChainReader } from "./reader";
 import { JupiterAdapter } from "./swap/jupiter";
 import { PumpCurveAdapter } from "./swap/pumpCurve";
@@ -64,6 +65,29 @@ describe("what a pair token's issuer can do", () => {
     const facts = describeQuoteMint(PUMP_TOKEN.toBase58(), data(PUMP_TOKEN.toBase58()));
     expect(facts).toMatchObject({ tokenProgram: TOKEN_2022_PROGRAM_ID.toBase58(), decimals: 6, mintable: false });
     expect(facts!.risks).toEqual(["TRANSFER_HOOK"]);
+    // The extension is there, but no program is attached to it: transfers are ordinary.
+    expect(facts!.hookProgram).toBeNull();
+  });
+
+  it("reads the real GLDx tokenised stock and the real ZCAT: who can take, pause, or withhold", () => {
+    const real = recordedPairAccounts();
+    const gldx = describeQuoteMint(RECORDED_PAIRS.GLDX, real.get(RECORDED_PAIRS.GLDX)!)!;
+    expect(gldx).toMatchObject({ tokenProgram: TOKEN_2022_PROGRAM_ID.toBase58(), decimals: 8, mintable: true, hookProgram: null });
+    expect(gldx.risks).toEqual(["FREEZE_AUTHORITY", "PERMANENT_DELEGATE", "PAUSABLE", "TRANSFER_HOOK"]);
+    const zcat = describeQuoteMint(RECORDED_PAIRS.ZCAT, real.get(RECORDED_PAIRS.ZCAT)!)!;
+    expect(zcat).toMatchObject({ decimals: 9, mintable: false, risks: ["TRANSFER_FEE"], hookProgram: null });
+    expect(describeQuoteMint(RECORDED_PAIRS.USDC, real.get(RECORDED_PAIRS.USDC)!)).toMatchObject({ tokenProgram: TOKEN_PROGRAM_ID.toBase58(), decimals: 6, mintable: true, risks: ["FREEZE_AUTHORITY"], hookProgram: null });
+  });
+
+  it("names the program when one is attached to a token's transfers", () => {
+    // The real PUMP mint with a program written into its (empty) transfer-hook extension. A built case: no listed pair has one today.
+    const account = data(PUMP_TOKEN.toBase58())!;
+    const bytes = Buffer.from(account.data);
+    const program = Keypair.generate().publicKey;
+    let offset = 166;
+    while (bytes.readUInt16LE(offset) !== 14) offset += 4 + bytes.readUInt16LE(offset + 2);
+    program.toBuffer().copy(bytes, offset + 4 + 32);
+    expect(describeQuoteMint(PUMP_TOKEN.toBase58(), { ...account, data: bytes })!.hookProgram).toBe(program.toBase58());
   });
 
   it("reports a freeze authority on a classic token and nothing on a plain one", () => {

@@ -10,6 +10,7 @@ import { TokenMark } from "@/components/campaigns";
 import { API_URL, ApiError, BURNS, NETWORK, api, solscanTx } from "@/lib/api";
 import { fmtSol } from "@/lib/format";
 import { useSession } from "@/lib/hooks";
+import { notOfferedSummary, pairWarnings, type PairOption, type PairsResponse } from "@/lib/pairs";
 
 interface Validation {
   valid: boolean;
@@ -24,7 +25,7 @@ interface Prepared {
   simulationError: string | null;
   balanceLamports: string | null;
 }
-type Phase = { name: "form" } | { name: "review"; prepared: Prepared; mint: Keypair; uri: string; website: string | null } | { name: "sending"; step: string } | { name: "done"; mint: string; signature: string };
+type Phase = { name: "form" } | { name: "review"; prepared: Prepared; mint: Keypair; uri: string; website: string | null; pair: PairOption | null } | { name: "sending"; step: string } | { name: "done"; mint: string; signature: string };
 
 const MAX_IMAGE = 2 * 1024 * 1024;
 
@@ -38,12 +39,19 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
   const [form, setForm] = useState({ name: "", symbol: "", description: "", website: "", twitter: "", telegram: "", uri: "" });
   const [image, setImage] = useState<File | null>(null);
   const [registerAfter, setRegisterAfter] = useState(true);
+  // "" is SOL. Anything else is the mint of a pair from the checked list.
+  const [pairMint, setPairMint] = useState("");
   const [phase, setPhase] = useState<Phase>({ name: "form" });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const capabilities = useQuery({ queryKey: ["launch-capabilities"], queryFn: () => api<Validation>("/v1/launch/validate", { method: "POST", body: { name: "x", symbol: "x", creator: "11111111111111111111111111111111" } }), staleTime: 300_000 });
   const hasStorage = Boolean(capabilities.data?.metadataStorage);
+  // The pair selector exists only when this deployment has pairing on and at least one pair has passed its checks.
+  const pairs = useQuery({ queryKey: ["launch-pairs"], queryFn: () => api<PairsResponse>("/v1/pairs"), staleTime: 60_000 });
+  const pairOptions = pairs.data?.enabled ? pairs.data.pairs : [];
+  const pair = pairOptions.find((p) => p.mint === pairMint) ?? null;
+  const heldBack = pairs.data?.enabled ? notOfferedSummary(pairs.data.notOffered) : null;
   // Where vaults buy, lock and burn, a new coin's website is its own page here. That needs the
   // metadata to be written by this site, so it only applies when metadata storage is available.
   const autoWebsite = BURNS && hasStorage;
@@ -82,8 +90,8 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
       }
       if (!uri) throw new Error("Enter the metadata URI of your token.");
 
-      const prepared = await api<Prepared>("/v1/launch/prepare", { method: "POST", body: { name: form.name.trim(), symbol: form.symbol.trim(), uri, mint: mint.publicKey.toBase58() } });
-      setPhase({ name: "review", prepared, mint, uri, website: autoWebsite ? (website ?? null) : null });
+      const prepared = await api<Prepared>("/v1/launch/prepare", { method: "POST", body: { name: form.name.trim(), symbol: form.symbol.trim(), uri, mint: mint.publicKey.toBase58(), ...(pair ? { quoteMint: pair.mint } : {}) } });
+      setPhase({ name: "review", prepared, mint, uri, website: autoWebsite ? (website ?? null) : null, pair });
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -151,7 +159,8 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
                 <dl className="text-sm">
                   {[
                     ["Network", NETWORK],
-                    ["Program", "Pump.fun (create_v2), SOL-paired, no initial buy"],
+                    ["Program", "Pump.fun (create_v2), no initial buy"],
+                    ["Paired with", phase.pair ? `${phase.pair.symbol} (${phase.pair.mint})` : "SOL"],
                     ["Mint address", phase.mint.publicKey.toBase58()],
                     ...(phase.website ? [["Website (set automatically)", phase.website]] : []),
                     ["Metadata URI", phase.uri],
@@ -175,6 +184,11 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
                       {phase.prepared.simulationError}. Nothing has been sent. Go back and prepare the launch again.
                     </Notice>
                   )
+                )}
+                {phase.pair && (
+                  <Notice tone="warn" title={`Paired with ${phase.pair.symbol}, permanently`}>
+                    A coin's pair is set when it is created and cannot be changed. This coin trades against {phase.pair.symbol}, and its creator fees are paid in {phase.pair.symbol}.
+                  </Notice>
                 )}
                 <Notice tone="info" title="You sign this yourself">
                   Your wallet will ask you to approve one transaction that creates the token. This site never sees your wallet key or the mint key, and never asks for a seed phrase. Creation cannot be undone.
@@ -223,6 +237,33 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
                 <Input id="uri" type="url" required maxLength={200} value={form.uri} onChange={set("uri")} placeholder="https://" />
               </Field>
             )}
+            {pairOptions.length > 0 && (
+              <Field label="Pair" htmlFor="pair" hint="What your coin trades against on Pump.fun. It is set at creation and cannot be changed.">
+                <select id="pair" value={pairMint} onChange={(e) => setPairMint(e.target.value)} className="h-12 w-full rounded-[16px] border-2 border-[var(--color-ice-edge)] bg-[#f6fafd] px-4 text-base focus:border-flow">
+                  <option value="">SOL</option>
+                  {pairOptions.map((p) => (
+                    <option key={p.mint} value={p.mint}>
+                      {p.symbol === p.name ? p.symbol : `${p.symbol} (${p.name})`} · {p.mint.slice(0, 4)}…{p.mint.slice(-4)}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
+            {pair && (
+              <Notice tone="warn" title={`What pairing with ${pair.symbol} means`}>
+                <ul className="list-disc pl-4">
+                  <li>
+                    Creator fees are paid in {pair.symbol}, not SOL. Your coin's vault buys the coin with {pair.symbol}; the central vault's share is exchanged for SOL.
+                  </li>
+                  <li>The vault earns no SOL but pays network fees in SOL. It starts on the SOL you send it at registration and then tops itself up by exchanging a little {pair.symbol}.</li>
+                  {pairWarnings(pair).map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                  <li className="break-all">Token address: {pair.mint}</li>
+                </ul>
+              </Notice>
+            )}
+            {pairOptions.length > 0 && heldBack && <p className="-mt-2 text-xs text-muted">{heldBack}</p>}
             {autoWebsite && (
               <div className="rounded-[16px] bg-sky-dim px-4 py-3 text-sm">
                 <p className="font-bold">Website</p>

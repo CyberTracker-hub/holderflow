@@ -301,6 +301,71 @@ describe("routing creator fees to the vault from the site", () => {
   });
 });
 
+describe("pairs a new coin can be launched with", () => {
+  const usdc = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+  const stock = "Xsv9hRk1z5ystj9MhnA7Lq4vjSsLwzL2nxrwmwtD3re";
+  /** TEST FIXTURE list: production builds it from chain and real route checks. */
+  const catalogue = () => ({
+    builtAt: "2026-12-22T12:00:00.000Z",
+    pairs: [
+      { mint: usdc, symbol: "USDC", name: "USD Coin", decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", source: "global" as const, mintable: true, risks: ["FREEZE_AUTHORITY" as const], status: "AVAILABLE" as const, reason: null, detail: "operator-only route text", routeCheckedAt: "2026-12-22T12:00:00.000Z" },
+      { mint: stock, symbol: "GLDx", name: "Gold xStock", decimals: 8, tokenProgram: "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb", source: "quoteControl" as const, mintable: true, risks: ["PERMANENT_DELEGATE" as const, "PAUSABLE" as const], status: "BLOCKED" as const, reason: "ISSUER_CONTROL" as const, detail: "PERMANENT_DELEGATE, PAUSABLE", routeCheckedAt: null },
+    ],
+  });
+  const launch = (quoteMint?: string) => ({ name: "Paired", symbol: "PAIR", uri: "https://example.org/m.json", mint: Keypair.generate().publicKey.toBase58(), ...(quoteMint ? { quoteMint } : {}) });
+
+  it("lists nothing while pairing is off or unchecked, then the approved pairs and the refused ones with a reason", async () => {
+    try {
+      ctx.pairCatalogue = async () => catalogue();
+      // Off: an existing list changes nothing.
+      expect((await app.inject({ method: "GET", url: "/v1/pairs" })).json()).toEqual({ enabled: false, checkedAt: null, pairs: [], notOffered: [] });
+      // On, but nothing checked yet.
+      ctx.pairingEnabled = true;
+      ctx.pairCatalogue = async () => null;
+      expect((await app.inject({ method: "GET", url: "/v1/pairs" })).json()).toEqual({ enabled: true, checkedAt: null, pairs: [], notOffered: [] });
+      // On and checked.
+      ctx.pairCatalogue = async () => catalogue();
+      const listed = await app.inject({ method: "GET", url: "/v1/pairs" });
+      expect(listed.json()).toEqual({
+        enabled: true,
+        checkedAt: "2026-12-22T12:00:00.000Z",
+        pairs: [{ mint: usdc, symbol: "USDC", name: "USD Coin", decimals: 6, mintable: true, risks: ["FREEZE_AUTHORITY"] }],
+        notOffered: [{ mint: stock, symbol: "GLDx", reason: "ISSUER_CONTROL" }],
+      });
+      // The operator's notes on each route never leave the server.
+      expect(listed.body).not.toContain("operator-only");
+    } finally {
+      delete ctx.pairingEnabled;
+      delete ctx.pairCatalogue;
+    }
+  });
+
+  it("builds a paired launch only for an approved pair", async () => {
+    const mine = await signIn(creator);
+    const prepare = async (quoteMint?: string) => (await app.inject({ method: "POST", url: "/v1/launch/prepare", headers: mine, payload: launch(quoteMint) })).json() as { error?: { code: string; message: string } };
+    try {
+      // Pairing off: a pair is refused before anything is built.
+      expect((await prepare(usdc)).error).toEqual(expect.objectContaining({ code: "PAIR_NOT_SUPPORTED", message: "Only SOL-paired Pump.fun coins are supported." }));
+      ctx.pairingEnabled = true;
+      // No checked list.
+      expect((await prepare(usdc)).error?.code).toBe("PAIR_NOT_SUPPORTED");
+      ctx.pairCatalogue = async () => catalogue();
+      // A pair the list refuses, and one it has never seen.
+      expect((await prepare(stock)).error).toEqual(expect.objectContaining({ code: "PAIR_NOT_SUPPORTED", message: expect.stringContaining("GLDx is not supported here") }));
+      expect((await prepare(Keypair.generate().publicKey.toBase58())).error?.code).toBe("PAIR_NOT_SUPPORTED");
+      // An approved pair gets past the list. (The local VM has no Pump program, so building stops at the next step instead of pretending.)
+      expect((await prepare(usdc)).error?.code).toBe("LAUNCH_PREPARE_FAILED");
+      // A SOL launch never touches the list and is built as before.
+      expect(await prepare()).toMatchObject({ pair: null, transaction: expect.any(String) });
+      delete ctx.pairCatalogue;
+      expect(await prepare()).toMatchObject({ pair: null, transaction: expect.any(String) });
+    } finally {
+      delete ctx.pairingEnabled;
+      delete ctx.pairCatalogue;
+    }
+  });
+});
+
 describe("the central vault: 70% to the coin's own vault, 30% to the main token's vault", () => {
   const updateData = async (url: string, headers: Record<string, string>) => {
     const prepared = await app.inject({ method: "POST", url: `${url}/prepare`, headers });

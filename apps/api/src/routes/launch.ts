@@ -1,4 +1,5 @@
 import { checkSignedLaunch, prepareLaunch, verifyLaunch } from "@holderflow/blockchain";
+import { pairVerdict } from "@holderflow/engine";
 import { LaunchValidateRequest, SolanaAddress } from "@holderflow/types";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -13,6 +14,8 @@ const PrepareBody = z.object({
   symbol: z.string().trim().min(1).max(13),
   uri: z.url().max(200),
   mint: SolanaAddress,
+  /** Pair the coin with this token instead of SOL. Only a pair on the checked list is accepted. */
+  quoteMint: SolanaAddress.optional(),
 });
 /** A signed launch is under 1232 bytes; base64 of that is under 1650 characters. */
 const SendBody = z.object({ transaction: z.string().regex(/^[A-Za-z0-9+/]{100,1700}={0,2}$/), mint: SolanaAddress, rebroadcast: z.boolean().optional() });
@@ -71,12 +74,34 @@ export function registerLaunchRoutes(app: FastifyInstance, deps: ApiDeps): void 
     const session = requireSession(deps, request, "app");
     const body = parse(PrepareBody, request.body);
     if (new URL(body.uri).protocol !== "https:" && deps.env.NEXT_PUBLIC_SOLANA_NETWORK === "mainnet-beta") throw new HttpError(422, "BAD_URI", "The metadata URI must use https.");
+    // A pair is taken only from the checked list: on Pump.fun's own list, safe for a vault to hold, and exchangeable for SOL.
+    let pair: { mint: string; symbol: string } | null = null;
+    if (body.quoteMint) {
+      const verdict = await pairVerdict(deps.ctx, body.quoteMint);
+      if (!verdict.allowed) throw new HttpError(422, "PAIR_NOT_SUPPORTED", verdict.message);
+      pair = { mint: verdict.pair.mint, symbol: verdict.pair.symbol };
+    }
     try {
       const prepared = await prepareLaunch(deps.ctx.reader, { ...body, creator: session.sub });
-      return { ...prepared, network: deps.env.NEXT_PUBLIC_SOLANA_NETWORK, creator: session.sub };
+      return { ...prepared, network: deps.env.NEXT_PUBLIC_SOLANA_NETWORK, creator: session.sub, pair };
     } catch (error) {
       throw new HttpError(422, "LAUNCH_PREPARE_FAILED", (error as Error).message);
     }
+  });
+
+  /**
+   * What a new coin can be paired with here, besides SOL: the pairs on the checked list, and the
+   * ones that are not offered with the reason. Empty while pairing is off or nothing has been checked.
+   */
+  app.get("/v1/pairs", async () => {
+    const catalogue = deps.ctx.pairingEnabled ? ((await deps.ctx.pairCatalogue?.()) ?? null) : null;
+    const pairs = catalogue?.pairs ?? [];
+    return {
+      enabled: Boolean(deps.ctx.pairingEnabled),
+      checkedAt: catalogue?.builtAt ?? null,
+      pairs: pairs.filter((p) => p.status === "AVAILABLE").map((p) => ({ mint: p.mint, symbol: p.symbol, name: p.name, decimals: p.decimals, mintable: p.mintable, risks: p.risks })),
+      notOffered: pairs.filter((p) => p.status !== "AVAILABLE").map((p) => ({ mint: p.mint, symbol: p.symbol, reason: p.reason })),
+    };
   });
 
   /**

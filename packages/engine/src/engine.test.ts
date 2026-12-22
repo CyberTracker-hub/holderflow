@@ -6,8 +6,8 @@
  *   - the liquidity venue (WrapFixtureAdapter — "buys" wSOL 1:1; no AMM exists in the local VM),
  *   - Pump program state (returned by a stub; the Pump program cannot run in the local VM).
  */
-import { SigningCore, readTokenBalances, type PumpState, type SigningAuditEntry } from "@holderflow/blockchain";
-import { FixtureFeeSource, FixturePairConverter, FixturePairVenue, LiteSvmChainReader, MEMO_PROGRAM_ID, MemoryKeyStore, MemorySpendLog, PUMP_STATE_NOT_PUMP, WrapFixtureAdapter, createTestMint, sendTestTransaction, withFixtureFeeCollection, withFixturePairSwap } from "@holderflow/blockchain/testing";
+import { SigningCore, readTokenBalances, type ConvertQuote, type PairConvertRequest, type PairConverter, type PumpState, type SigningAuditEntry } from "@holderflow/blockchain";
+import { RECORDED_PAIRS, recordedPairAccounts, recordedPairList, FixtureFeeSource, FixturePairConverter, FixturePairVenue, LiteSvmChainReader, MEMO_PROGRAM_ID, MemoryKeyStore, MemorySpendLog, PUMP_STATE_NOT_PUMP, WrapFixtureAdapter, createTestMint, sendTestTransaction, withFixtureFeeCollection, withFixturePairSwap } from "@holderflow/blockchain/testing";
 import { appendLedger, appendQuoteLedger, bigToDec, decToBig, ledgerBalance, quoteBalance, quoteBalances, quoteTotals, tokensBurned } from "@holderflow/database";
 import { startTestDatabase, type TestDatabase } from "@holderflow/database/testing";
 import { DEFAULT_CAMPAIGN_SETTINGS, type CampaignSettingsInput } from "@holderflow/types";
@@ -32,6 +32,11 @@ import {
   refundToCreator,
   previewToken,
   registerCampaign,
+  PAIR_CATALOGUE_MAX_AGE_MS,
+  checkPairs,
+  pairVerdict,
+  parsePairCatalogue,
+  type PairCatalogue,
   runCampaignRound,
   silentLogger,
   snapshotRecipientBalances,
@@ -160,8 +165,14 @@ beforeEach(async () => {
   await database.reset();
 });
 
+/** A checked pair list that approves exactly these pair tokens (TEST FIXTURE: production builds it from chain and a real route check). */
+const approvedPairs = (w: { clock: { ms: number } }, ...mints: string[]): (() => Promise<PairCatalogue>) => async () => ({
+  builtAt: new Date(w.clock.ms).toISOString(),
+  pairs: mints.map((mint) => ({ mint, symbol: "PAIR", name: "Fixture pair", decimals: 6, tokenProgram: TOKEN_PROGRAM_ID.toBase58(), source: "quoteControl" as const, mintable: false, risks: [], status: "AVAILABLE" as const, reason: null, detail: null, routeCheckedAt: new Date(w.clock.ms).toISOString() })),
+});
+
 describe("registration", () => {
-  it("refuses a coin paired with something other than SOL: outright with pairing off, and for lack of a purchase route with it on", async () => {
+  it("refuses a coin paired with something other than SOL: outright with pairing off, and while no pair has been checked with it on", async () => {
     const w = world();
     const paired: PumpState = { ...PUMP_STATE_NOT_PUMP, venue: "PUMP_BONDING_CURVE", bondingCurve: "FixtureCurve", quoteIsSol: false, quoteMint: Keypair.generate().publicKey.toBase58(), creator: w.creator.publicKey.toBase58() };
     w.ctx.readPumpState = async () => paired;
@@ -171,14 +182,55 @@ describe("registration", () => {
     expect(off.routeSupported).toBe(false);
     await expect(registerCampaign(w.ctx, { mint: MINT, creatorWallet: w.creator.publicKey.toBase58(), settings: settings(), riskDisclosureVersion: "test" })).rejects.toThrow();
 
-    // Switched on, with the adapters production has for such a coin (none yet): still refused.
+    // Switched on, but no pair has been checked yet: still refused, and the SOL route is not what decides it.
     w.ctx.pairingEnabled = true;
-    w.ctx.adapters = [];
-    const on = await previewToken(w.ctx, MINT);
-    expect(on.blocking).toContain("No verified purchase route is configured for this token on this deployment.");
-    expect(on.routeSupported).toBe(false);
+    const unchecked = await previewToken(w.ctx, MINT);
+    expect(unchecked.blocking).toContain("The pairs have not been checked yet. Until they are, only SOL-paired coins are supported.");
+    expect(unchecked.routeSupported).toBe(false);
     await expect(registerCampaign(w.ctx, { mint: MINT, creatorWallet: w.creator.publicKey.toBase58(), settings: settings(), riskDisclosureVersion: "test" })).rejects.toThrow();
     expect(await database.db.campaign.count({ where: { mint: MINT } })).toBe(0);
+  });
+
+  it("registers a paired coin only when its pair is approved on the checked list and a pair venue can buy it", async () => {
+    const w = world();
+    const pair = Keypair.generate().publicKey.toBase58();
+    const paired: PumpState = { ...PUMP_STATE_NOT_PUMP, venue: "PUMP_BONDING_CURVE", bondingCurve: "FixtureCurve", quoteIsSol: false, quoteMint: pair, creator: w.creator.publicKey.toBase58() };
+    w.ctx.readPumpState = async () => paired;
+    w.ctx.pairingEnabled = true;
+    const venue = new FixturePairVenue(w.reader, new PublicKey(pair), 6, () => w.clock.ms);
+    w.ctx.pairVenues = [venue];
+    const blocking = async () => (await previewToken(w.ctx, MINT)).blocking;
+
+    // A list that does not hold this pair.
+    w.ctx.pairCatalogue = approvedPairs(w, Keypair.generate().publicKey.toBase58());
+    expect(await blocking()).toContain("This pair is not on the checked list of Pump.fun pairs.");
+
+    // On the list, but refused: the reason is given in words.
+    const refused = (reason: "ISSUER_CONTROL" | "NOT_VERIFIED" | "NO_ROUTE_TO_SOL" | "NO_EXCHANGE") => async () => {
+      const list = await approvedPairs(w, pair)();
+      return { ...list, pairs: list.pairs.map((p) => ({ ...p, symbol: "TSLAx", status: "BLOCKED" as const, reason })) };
+    };
+    w.ctx.pairCatalogue = refused("ISSUER_CONTROL");
+    expect(await blocking()).toContain("The pair token TSLAx is not supported here: its issuer can take tokens back, pause transfers or freeze accounts, also while they sit in a vault.");
+    w.ctx.pairCatalogue = refused("NO_ROUTE_TO_SOL");
+    expect(await blocking()).toContain("The pair token TSLAx is not supported here: no route to exchange it for SOL passed the checks.");
+    await expect(registerCampaign(w.ctx, { mint: MINT, creatorWallet: w.creator.publicKey.toBase58(), settings: settings(), riskDisclosureVersion: "test" })).rejects.toThrow();
+
+    // A list that has gone unreadable or missing counts as no list.
+    w.ctx.pairCatalogue = async () => null;
+    expect(await blocking()).toContain("The pairs have not been checked yet. Until they are, only SOL-paired coins are supported.");
+
+    // Approved, but nothing here can buy the coin with its pair token: the SOL adapters do not count.
+    w.ctx.pairCatalogue = approvedPairs(w, pair);
+    w.ctx.pairVenues = [];
+    expect(await blocking()).toContain("No verified purchase route is configured for this token on this deployment.");
+    expect(await database.db.campaign.count({ where: { mint: MINT } })).toBe(0);
+
+    // Approved and buyable: nothing about the pair stands in the way any more.
+    w.ctx.pairVenues = [venue];
+    const ok = await previewToken(w.ctx, MINT);
+    expect(ok.routeSupported).toBe(true);
+    expect(ok.blocking.filter((line) => /pair|route/i.test(line))).toEqual([]);
   });
 
   it("creates a campaign with a dedicated vault for the verified creator", async () => {
@@ -1088,11 +1140,13 @@ describe("pair rounds: a coin bought with its pair token, then sealed or fractur
     const { mint: pair } = await createTestMint(w.reader, { supplyTo: payer.publicKey, supply: 10n ** 15n });
     w.pump.quoteIsSol = false;
     w.pump.quoteMint = pair.toBase58();
+    // Registration needs the pair on the checked list and a venue that can buy the coin with it.
+    const venue = new FixturePairVenue(w.reader, pair, 6, () => w.clock.ms);
+    w.ctx.pairVenues = [venue];
+    w.ctx.pairCatalogue = approvedPairs(w, pair.toBase58());
     const result = await registerCampaign(w.ctx, { mint: coin.toBase58(), creatorWallet: w.creator.publicKey.toBase58(), settings: settings(), riskDisclosureVersion: "test" });
     const vault = new PublicKey(result.vaultAddress);
-    const venue = new FixturePairVenue(w.reader, pair, 6, () => w.clock.ms);
     await venue.open(stock, coin, vault);
-    w.ctx.pairVenues = [venue];
     w.ctx.signer = withFixturePairSwap(w.ctx.signer, w.keys);
     if (vaultSol > 0n) await ingestSignature(w.ctx, await fund(w, vault, vaultSol));
     return { w, campaignId: result.campaignId, vault, coin, pair, payer, stock, venue };
@@ -1873,5 +1927,186 @@ describe("closing a campaign returns its funds to the creator", () => {
     const spent = await database.db.ledgerEntry.aggregate({ where: { campaignId, type: "SWAP_SOL_OUT" }, _sum: { amount: true } });
     expect(-decToBig(spent._sum.amount!)).toBeGreaterThan(2n * SOL);
     await expectBooksMatchChain(w, campaignId, vault);
+  });
+});
+
+describe("the checked pair list (real mainnet pair tokens; TEST FIXTURE exchange quotes)", () => {
+  /** Answers route questions from a script instead of asking Jupiter. It never builds anything that could be sent. */
+  class ScriptedConverter implements PairConverter {
+    readonly name = "TEST FIXTURE scripted quotes";
+    readonly asked: PairConvertRequest[] = [];
+    answers = new Map<string, Partial<ConvertQuote> | Error>();
+    breaks = new Set<string>();
+    async quote(request: PairConvertRequest): Promise<ConvertQuote> {
+      this.asked.push(request);
+      const answer = this.answers.get(request.quoteMint.toBase58());
+      if (!answer || answer instanceof Error) throw answer ?? new Error("TEST FIXTURE: no route found");
+      return { converter: this.name, quoteMint: request.quoteMint, spend: request.spend, expectedLamports: 30_000_000n, minLamports: 29_000_000n, priceImpactBps: 12n, fetchedAtMs: 0, instructions: [], lookupTables: [], venuePrograms: [], route: "TEST FIXTURE route", ...answer };
+    }
+    validate(quote: ConvertQuote) {
+      return this.breaks.has(quote.quoteMint.toBase58()) ? [{ index: 2, rule: "PROGRAM_NOT_ALLOWED", detail: "TEST FIXTURE" }] : [];
+    }
+  }
+  const NOT_A_MINT = "6z6GDdfb2AjR9ZhJmAUQ5cipJCVxQvLJhB2H8mCwTFBP";
+  const { USDC, PUMP, GLDX, ZCAT } = RECORDED_PAIRS;
+
+  /** The real recorded mints in the local chain, a central vault, and a scripted exchange. */
+  async function checked() {
+    const w = world();
+    w.ctx.recipientMode = "BURN";
+    w.ctx.refundsEnabled = false;
+    w.ctx.pairingEnabled = true;
+    const main = await registerCampaign(w.ctx, { mint: MINT, creatorWallet: w.creator.publicKey.toBase58(), settings: settings(), riskDisclosureVersion: "test" });
+    w.ctx.central = { mainMint: MINT, shareBps: 3000 };
+    for (const [address, account] of recordedPairAccounts()) w.reader.svm.setAccount(new PublicKey(address), { lamports: Number(account.lamports), data: account.data, owner: account.owner, executable: false });
+    const converter = new ScriptedConverter();
+    w.ctx.pairConverter = converter;
+    const pauses: number[] = [];
+    w.ctx.sleep = async (ms) => void pauses.push(ms);
+    const listed = [...recordedPairList(), { mint: NOT_A_MINT, source: "quoteControl" as const, initialVirtualQuoteReserves: 500n }];
+    const entry = (catalogue: PairCatalogue, mint: string) => catalogue.pairs.find((p) => p.mint === mint)!;
+    return { w, converter, pauses, listed, entry, centralVault: main.vaultAddress };
+  }
+
+  it("reads each pair's name and issuer powers from its real mint, and never asks for a route for one the rules already refuse", async () => {
+    const c = await checked();
+    c.converter.answers.set(USDC, {});
+    c.converter.answers.set(PUMP, {});
+    const catalogue = await checkPairs(c.w.ctx, c.listed, { pauseMs: 1500 });
+
+    expect(catalogue.pairs.map((p) => [p.symbol, p.name, p.decimals, p.status, p.reason, p.risks.join("+")])).toEqual([
+      ["USDC", "USD Coin", 6, "AVAILABLE", null, "FREEZE_AUTHORITY"],
+      ["PUMP", "Pump", 6, "AVAILABLE", null, "TRANSFER_HOOK"],
+      ["GLDx", "Gold xStock", 8, "BLOCKED", "ISSUER_CONTROL", "FREEZE_AUTHORITY+PERMANENT_DELEGATE+PAUSABLE+TRANSFER_HOOK"],
+      ["ZCAT", "Anonymous Cat", 9, "BLOCKED", "NOT_VERIFIED", "TRANSFER_FEE"],
+      ["6z6G…TFBP", "6z6G…TFBP", null, "BLOCKED", "NOT_A_TOKEN", ""],
+    ]);
+    expect(c.entry(catalogue, GLDX).detail).toBe("PERMANENT_DELEGATE, PAUSABLE");
+    expect(catalogue.builtAt).toBe(new Date(c.w.clock.ms).toISOString());
+
+    // Only the two candidates were priced: a thousandth of Pump.fun's starting reserves, for the central vault, never moving its own coin.
+    expect(c.converter.asked.map((r) => [r.quoteMint.toBase58(), r.spend, r.vault.toBase58(), r.mint.toBase58(), r.quoteTokenProgram.toBase58()])).toEqual([
+      [USDC, 4_292_000n, c.centralVault, MINT, TOKEN_PROGRAM_ID.toBase58()],
+      [PUMP, 1_312_979_781n, c.centralVault, MINT, "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"],
+    ]);
+    // One pause, between the two route questions.
+    expect(c.pauses).toEqual([1500]);
+  });
+
+  it("refuses a token with a program attached to its transfers, before any route is asked for", async () => {
+    const c = await checked();
+    c.converter.answers.set(PUMP, {});
+    // The real PUMP mint with a program written into its empty transfer-hook extension (a built case: no listed pair has one today).
+    const real = recordedPairAccounts().get(PUMP)!;
+    const bytes = Buffer.from(real.data);
+    let offset = 166;
+    while (bytes.readUInt16LE(offset) !== 14) offset += 4 + bytes.readUInt16LE(offset + 2);
+    const program = Keypair.generate().publicKey;
+    program.toBuffer().copy(bytes, offset + 4 + 32);
+    c.w.reader.svm.setAccount(new PublicKey(PUMP), { lamports: Number(real.lamports), data: bytes, owner: real.owner, executable: false });
+
+    const e = c.entry(await checkPairs(c.w.ctx, c.listed), PUMP);
+    expect([e.status, e.reason, e.detail]).toEqual(["BLOCKED", "NOT_VERIFIED", `transfer program ${program.toBase58()}`]);
+    expect(c.converter.asked.some((r) => r.quoteMint.toBase58() === PUMP)).toBe(false);
+  });
+
+  it("offers a pair only when a route to SOL exists, passes the exchange rules, pays enough and moves the price little", async () => {
+    const c = await checked();
+    const verdictOf = async (mint: string) => {
+      const e = c.entry(await checkPairs(c.w.ctx, c.listed), mint);
+      return [e.status, e.reason, e.detail];
+    };
+
+    // No route at all.
+    expect(await verdictOf(USDC)).toEqual(["BLOCKED", "NO_ROUTE_TO_SOL", "TEST FIXTURE: no route found"]);
+    // A route that breaks the exchange rules.
+    c.converter.answers.set(USDC, {});
+    c.converter.breaks.add(USDC);
+    expect(await verdictOf(USDC)).toEqual(["BLOCKED", "NO_ROUTE_TO_SOL", "the route breaks the exchange rules: PROGRAM_NOT_ALLOWED"]);
+    c.converter.breaks.clear();
+    // A route that pays less than an exchange is worth.
+    c.converter.answers.set(USDC, { expectedLamports: 999_999n });
+    expect((await verdictOf(USDC)).slice(0, 2)).toEqual(["BLOCKED", "NO_ROUTE_TO_SOL"]);
+    // A route that moves the price more than the limit.
+    c.converter.answers.set(USDC, { priceImpactBps: c.w.ctx.limits.maxPriceImpactBps + 1n });
+    expect((await verdictOf(USDC)).slice(0, 2)).toEqual(["BLOCKED", "NO_ROUTE_TO_SOL"]);
+    // Exactly at both limits: offered.
+    c.converter.answers.set(USDC, { expectedLamports: 1_000_000n, priceImpactBps: c.w.ctx.limits.maxPriceImpactBps });
+    expect(await verdictOf(USDC)).toEqual(["AVAILABLE", null, "TEST FIXTURE route: 4292000 base units -> 1000000 lamports"]);
+    // An exchange that does not report price impact is judged on the rest.
+    c.converter.answers.set(USDC, { priceImpactBps: null });
+    expect((await verdictOf(USDC))[0]).toBe("AVAILABLE");
+  });
+
+  it("keeps a pair through an exchange outage for a day after its route last passed, but never one whose route is answered and fails", async () => {
+    const c = await checked();
+    c.converter.answers.set(USDC, {});
+    c.converter.answers.set(PUMP, {});
+    const first = await checkPairs(c.w.ctx, c.listed);
+    const passedAt = new Date(c.w.clock.ms).toISOString();
+    expect([c.entry(first, USDC).routeCheckedAt, c.entry(first, GLDX).routeCheckedAt]).toEqual([passedAt, null]);
+
+    // An hour later the exchange cannot be asked about USDC, and answers that PUMP's route now breaks the rules.
+    c.w.clock.ms += 3_600_000;
+    c.converter.answers.set(USDC, new Error("TEST FIXTURE: exchange unreachable"));
+    c.converter.breaks.add(PUMP);
+    const second = await checkPairs(c.w.ctx, c.listed, { previous: first });
+    expect([c.entry(second, USDC).status, c.entry(second, USDC).routeCheckedAt]).toEqual(["AVAILABLE", passedAt]);
+    expect(c.entry(second, USDC).detail).toContain("exchange unreachable");
+    expect([c.entry(second, PUMP).status, c.entry(second, PUMP).reason]).toEqual(["BLOCKED", "NO_ROUTE_TO_SOL"]);
+    // Without the earlier list there is nothing to keep.
+    expect(c.entry(await checkPairs(c.w.ctx, c.listed), USDC).status).toBe("BLOCKED");
+
+    // Still unreachable a day after the route last passed: kept at exactly a day, dropped a moment later.
+    c.w.clock.ms = Date.parse(passedAt) + PAIR_CATALOGUE_MAX_AGE_MS;
+    const third = await checkPairs(c.w.ctx, c.listed, { previous: second });
+    expect(c.entry(third, USDC).status).toBe("AVAILABLE");
+    c.w.clock.ms += 1;
+    expect(c.entry(await checkPairs(c.w.ctx, c.listed, { previous: third }), USDC).status).toBe("BLOCKED");
+    // A pair that was refused before is never brought back by an outage.
+    c.w.clock.ms = Date.parse(passedAt) + 2 * 3_600_000;
+    c.converter.breaks.clear();
+    c.converter.answers.set(PUMP, new Error("TEST FIXTURE: exchange unreachable"));
+    expect(c.entry(await checkPairs(c.w.ctx, c.listed, { previous: second }), PUMP).status).toBe("BLOCKED");
+  });
+
+  it("offers nothing when there is no exchange, or no central vault to check a route for", async () => {
+    const c = await checked();
+    c.converter.answers.set(USDC, {});
+    c.w.ctx.central = { mainMint: null, shareBps: 3000 };
+    const noVault = await checkPairs(c.w.ctx, c.listed);
+    expect(noVault.pairs.filter((p) => p.status === "AVAILABLE")).toEqual([]);
+    expect([c.entry(noVault, USDC).reason, c.entry(noVault, GLDX).reason]).toEqual(["NO_EXCHANGE", "ISSUER_CONTROL"]);
+    expect(c.converter.asked).toEqual([]);
+
+    c.w.ctx.central = { mainMint: MINT, shareBps: 3000 };
+    delete c.w.ctx.pairConverter;
+    const noExchange = await checkPairs(c.w.ctx, c.listed);
+    expect(noExchange.pairs.filter((p) => p.status === "AVAILABLE")).toEqual([]);
+    expect(c.entry(noExchange, PUMP).reason).toBe("NO_EXCHANGE");
+  });
+
+  it("is used as stored for a day and not a moment longer, and anything unreadable counts as no list", async () => {
+    const c = await checked();
+    c.converter.answers.set(USDC, {});
+    const stored = JSON.stringify(await checkPairs(c.w.ctx, c.listed));
+    const built = c.w.clock.ms;
+    c.w.ctx.pairCatalogue = async () => parsePairCatalogue(stored, new Date(c.w.clock.ms));
+
+    expect(await pairVerdict(c.w.ctx, USDC)).toMatchObject({ allowed: true, pair: { symbol: "USDC" } });
+    expect(await pairVerdict(c.w.ctx, ZCAT)).toEqual({ allowed: false, message: "The pair token ZCAT is not supported here: it withholds a fee on transfers or runs an issuer's program on them, which has not been verified with this mechanism." });
+    expect(await pairVerdict(c.w.ctx, Keypair.generate().publicKey.toBase58())).toEqual({ allowed: false, message: "This pair is not on the checked list of Pump.fun pairs." });
+
+    c.w.clock.ms = built + PAIR_CATALOGUE_MAX_AGE_MS;
+    expect((await pairVerdict(c.w.ctx, USDC)).allowed).toBe(true);
+    c.w.clock.ms = built + PAIR_CATALOGUE_MAX_AGE_MS + 1;
+    expect(await pairVerdict(c.w.ctx, USDC)).toEqual({ allowed: false, message: "The pairs have not been checked yet. Until they are, only SOL-paired coins are supported." });
+
+    for (const raw of [null, "", "not json", "{}", JSON.stringify({ builtAt: "yesterday", pairs: [] }), JSON.stringify({ builtAt: new Date(built).toISOString(), pairs: "all" })]) expect(parsePairCatalogue(raw, new Date(built))).toBeNull();
+
+    // Switched off, an approved list changes nothing.
+    c.w.clock.ms = built;
+    c.w.ctx.pairingEnabled = false;
+    expect(await pairVerdict(c.w.ctx, USDC)).toEqual({ allowed: false, message: "Only SOL-paired Pump.fun coins are supported." });
   });
 });
