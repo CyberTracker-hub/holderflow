@@ -9,7 +9,7 @@ import { useState } from "react";
 import { VERIFY_RPC_URLS, api, solscanAccount } from "@/lib/api";
 import { fmtBps, fmtCompactToken, fmtCount, fmtPpm, fmtSol, fmtToken, iglooState, timeAgo } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
-import type { BoardKey, BurnFeed as BurnFeedData, CampaignDetail, CreatorCoins, IglooBoard } from "@/lib/types";
+import type { BoardKey, BurnFeed as BurnFeedData, CampaignDetail, CentralContributors as CentralContributorsData, CreatorCoins, IglooBoard } from "@/lib/types";
 
 const coinName = (c: { symbol: string | null; name: string | null }) => (c.symbol ? `$${c.symbol}` : (c.name ?? "Unnamed"));
 
@@ -520,6 +520,64 @@ export function CreatorCoinsView({ wallet }: { wallet: string }) {
         ))}
       </ul>
       <p className="max-w-[90ch] text-xs text-muted">{data.note} The lock is read from Pump.fun's fee-sharing account for each coin, not from this site's database.</p>
+    </div>
+  );
+}
+
+/* ─────────────────────────── central igloo: contributors ─────────────────────────── */
+
+/** Which igloos have sent SOL to the central vault, and how much. Read from the recorded fee payouts. */
+export function CentralContributors() {
+  const now = useNow(30_000);
+  const { data, isLoading, error, refetch } = useQuery({ queryKey: ["central", "contributors"], queryFn: () => api<CentralContributorsData>("/v1/central/contributors"), refetchInterval: 30_000, retry: false });
+  if (isLoading) return <Skeleton className="h-64 rounded-[22px]" />;
+  if (error) return <ErrorState detail={error.message} onRetry={() => void refetch()} />;
+  if (!data?.items.length) return <EmptyState title="No igloo has contributed yet">A coin appears here the first time its creator fees are paid out with a share to the central vault.</EmptyState>;
+  return (
+    <div className="grid gap-3">
+      <div className="overflow-x-auto rounded-[22px] border-2 border-line bg-surface">
+        <table className="w-full min-w-[560px] border-collapse">
+          <thead>
+            <tr className="border-b-2 border-line-soft text-left text-sm text-muted">
+              <th className="py-3 pr-2 pl-5 font-semibold">Rank</th>
+              <th className="px-3 py-3 font-semibold">Igloo</th>
+              <th className="px-3 py-3 text-right font-semibold">Sent to the Central Igloo</th>
+              <th className="px-3 py-3 font-semibold">Share of all contributions</th>
+              <th className="px-3 py-3 text-right font-semibold">Payouts</th>
+              <th className="px-5 py-3 text-right font-semibold">Latest</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.items.map((row) => {
+              const percent = row.sharePpm === null ? 0 : Number(BigInt(row.sharePpm) / 10_000n);
+              return (
+                <tr key={row.mint} className="border-b border-line-soft last:border-b-0">
+                  <td className="display tabular py-3 pr-2 pl-5 text-2xl">{row.rank}</td>
+                  <td className="px-3 py-3">
+                    <Link href={`/coin/${row.mint}`} className="display text-xl hover:text-sky">
+                      {coinName(row)}
+                    </Link>
+                  </td>
+                  <td className="tabular px-3 py-3 text-right font-bold whitespace-nowrap">{fmtSol(row.lamports, 4)}</td>
+                  <td className="px-3 py-3">
+                    <div className="flex items-center gap-3">
+                      <div className="h-3 w-full max-w-48 overflow-hidden rounded-full bg-line-soft" aria-hidden>
+                        <div className="h-full rounded-full bg-[var(--color-ice-edge)]" style={{ width: `${percent}%` }} />
+                      </div>
+                      <span className="tabular text-sm">{fmtPpm(row.sharePpm)}</span>
+                    </div>
+                  </td>
+                  <td className="tabular px-3 py-3 text-right text-muted">{fmtCount(row.payouts)}</td>
+                  <td className="px-5 py-3 text-right text-sm whitespace-nowrap text-muted">{timeAgo(row.lastAt, now)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p className="max-w-[90ch] text-xs text-muted">
+        {fmtSol(data.totalLamports, 4)} from {fmtCount(data.coins)} {data.coins === 1 ? "igloo" : "igloos"}. Counted from fee payouts that paid a coin&apos;s own vault and the central vault in the same transaction. The main token&apos;s own creator fees are not a contribution and are not included.
+      </p>
     </div>
   );
 }

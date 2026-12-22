@@ -627,6 +627,38 @@ describe("burn feed, igloo leaderboard and creator page", () => {
   });
 });
 
+describe("the last 24 hours, and who built the central igloo", () => {
+  it("counts only what was recorded in the last day, and attributes each shared payout to the coin it came from", async () => {
+    const { campaignId } = (await registerCampaign()).json() as { campaignId: string };
+    // No main token: there is no central vault to contribute to.
+    expect((await app.inject({ method: "GET", url: "/v1/central/contributors" })).statusCode).toBe(404);
+
+    const MAIN = Keypair.generate().publicKey.toBase58();
+    await database.db.token.create({ data: { mint: MAIN, name: "Main", symbol: "MAIN", decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", supply: "1000000000000000", venue: "PUMP_BONDING_CURVE", validatedAt: new Date() } });
+    const main = await database.db.campaign.create({ data: { mint: MAIN, creatorWallet: owner.publicKey.toBase58(), state: "READY", creatorEvidence: {}, riskDisclosureVersion: "test" } });
+    ctx.central = { mainMint: MAIN, shareBps: 3_000 };
+
+    const deposit = (id: string, signature: string, amountLamports: bigint, processedAt = new Date()) =>
+      database.db.feeDeposit.create({ data: { campaignId: id, signature, source: "VERIFIED_CREATOR_FEE", amountLamports, slot: 1n, commitment: "FINALIZED", processedAt } });
+    // Two payouts of the coin's fees, split 70/30 in one transaction each; and the main token's own fees, which are not a contribution.
+    await deposit(campaignId, "payout-1", 700n);
+    await deposit(main.id, "payout-1", 300n);
+    await deposit(campaignId, "payout-2", 1_400n);
+    await deposit(main.id, "payout-2", 600n);
+    await deposit(main.id, "own-fees", 5_000n);
+    // Older than a day: part of the totals, not of the last 24 hours.
+    await deposit(campaignId, "old", 100n, new Date(Date.now() - 2 * 86_400_000));
+
+    const contributors = (await app.inject({ method: "GET", url: "/v1/central/contributors" })).json();
+    expect(contributors).toMatchObject({ totalLamports: "900", coins: 1 });
+    expect(contributors.items).toEqual([expect.objectContaining({ rank: 1, mint: MINT, lamports: "900", payouts: 2, sharePpm: "1000000" })]);
+
+    const stats = (await app.inject({ method: "GET", url: "/v1/stats" })).json();
+    expect(stats.creatorFeesLamports).toBe("8100");
+    expect(stats.last24h).toEqual({ blocksBuilt: 0, confirmedBurns: 0, buybackLamports: "0", creatorFeesLamports: "8000" });
+  });
+});
+
 describe("live events (SSE)", () => {
   it("streams events with ids and replays missed ones on reconnect", async () => {
     const address = await app.listen({ port: 0, host: "127.0.0.1" });

@@ -120,6 +120,8 @@ export interface Stats {
   blocksBuilt?: number;
   creatorFeesLamports?: string;
   campaignsThatBurned?: number;
+  /** The same counts and sums for the 24 hours before `asOf`. */
+  last24h?: { blocksBuilt: number; confirmedBurns: number; buybackLamports: string; creatorFeesLamports: string };
   retainedRecipients: number;
   observedRecipients: number;
   distributionValueUsdMicros: string | null;
@@ -308,5 +310,12 @@ export interface CreatorCoins {
   coins: CreatorCoin[];
   totals: { coins: number; lockedToVault: number; blocksBuilt: number };
   note: string;
+  asOf: string;
+}
+
+export interface CentralContributors {
+  items: Array<{ rank: number; mint: string; symbol: string | null; name: string | null; lamports: string; sharePpm: string | null; payouts: number; lastAt: string }>;
+  totalLamports: string;
+  coins: number;
   asOf: string;
 }

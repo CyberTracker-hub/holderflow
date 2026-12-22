@@ -160,7 +160,8 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
 
   app.get("/v1/stats", async () =>
     cached(deps, "stats", 15, async () => {
-      const [reached, tokens, active, received, spent, rounds, campaigns, burns, creatorFees, blocksBuilt] = await Promise.all([
+      const dayAgo = new Date(deps.ctx.now().getTime() - 86_400_000);
+      const [reached, tokens, active, received, spent, rounds, campaigns, burns, creatorFees, blocksBuilt, dayBlocks, dayBurns, dayBuyback, dayFees] = await Promise.all([
         db.distributionRecipient.findMany({ where: { status: "CONFIRMED" }, distinct: ["wallet"], select: { wallet: true } }).then((r) => r.length),
         db.campaign.count({ where: { state: PUBLIC_STATES } }),
         db.campaign.count({ where: { state: { in: ["AWAITING_FUNDS", "READY", "QUOTING", "PURCHASING", "PURCHASE_CONFIRMED", "SELECTING_RECIPIENTS", "DISTRIBUTING", "RECONCILING", "COMPLETED"] } } }),
@@ -171,6 +172,10 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
         db.$queryRaw<Array<{ burns: number; campaigns: number }>>(Prisma.sql`SELECT COUNT(*)::int AS burns, COUNT(DISTINCT "campaignId")::int AS campaigns FROM "LedgerEntry" WHERE "type"::text = 'TOKEN_BURN'`),
         db.feeDeposit.aggregate({ where: { source: "VERIFIED_CREATOR_FEE" }, _sum: { amountLamports: true } }),
         db.distributionRound.count({ where: { selectionAlgorithm: { in: BLOCK_ALGORITHMS } } }),
+        db.distributionRound.count({ where: { selectionAlgorithm: { in: BLOCK_ALGORITHMS }, completedAt: { gte: dayAgo } } }),
+        db.$queryRaw<Array<{ burns: number }>>(Prisma.sql`SELECT COUNT(*)::int AS burns FROM "LedgerEntry" WHERE "type"::text = 'TOKEN_BURN' AND "createdAt" >= ${dayAgo}`),
+        db.ledgerEntry.aggregate({ where: { asset: "SOL", type: "SWAP_SOL_OUT", createdAt: { gte: dayAgo } }, _sum: { amount: true } }),
+        db.feeDeposit.aggregate({ where: { source: "VERIFIED_CREATOR_FEE", processedAt: { gte: dayAgo } }, _sum: { amountLamports: true } }),
       ]);
       const analytics = [...(await latestAnalytics(deps, campaigns.map((c) => c.id))).values()];
       const usdKnown = analytics.length > 0 && analytics.every((a) => a.distributionValueUsdMicros !== null || a.walletsReached === 0);
@@ -188,6 +193,13 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
         // Counts only: amounts of different tokens cannot be added together.
         confirmedBurns: burns[0]?.burns ?? 0,
         campaignsThatBurned: burns[0]?.campaigns ?? 0,
+        /** The same counts and sums for the 24 hours before `asOf`, by the time each was recorded here. */
+        last24h: {
+          blocksBuilt: dayBlocks,
+          confirmedBurns: dayBurns[0]?.burns ?? 0,
+          buybackLamports: (-(decToBig(dayBuyback._sum.amount) ?? 0n)).toString(),
+          creatorFeesLamports: (dayFees._sum.amountLamports ?? 0n).toString(),
+        },
         retainedRecipients: analytics.reduce((n, a) => n + a.retainedRecipients, 0),
         observedRecipients: analytics.reduce((n, a) => n + a.observedRecipients, 0),
         // Summed only when every campaign has timestamped price observations; otherwise unknown.
@@ -528,6 +540,44 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
       .slice(0, take)
       .map((item) => ({ ...item, solscan: item.signature ? solscanTx(item.signature, network) : null }));
     return { items, nextBefore: items.length === take ? items[items.length - 1]!.at.toISOString() : null };
+  });
+
+  /**
+   * What each coin has sent to the central vault: SOL the central vault received in a fee payout
+   * that paid that coin's own vault in the same transaction. A payout is one coin's fee collection,
+   * so each transaction is attributed to exactly one coin.
+   */
+  app.get("/v1/central/contributors", async () => {
+    const mainMint = deps.ctx.central?.mainMint;
+    const main = mainMint && (deps.ctx.central?.shareBps ?? 0) > 0 ? await db.campaign.findUnique({ where: { mint: mainMint }, select: { id: true } }) : null;
+    if (!main) throw notFound("Central vault");
+    return cached(deps, "central:contributors", 30, async () => {
+      const rows = await db.$queryRaw<Array<{ mint: string; symbol: string | null; name: string | null; total: string; payouts: number; last: Date }>>(
+        Prisma.sql`SELECT c."mint", t."symbol", t."name", SUM(a."amountLamports")::text AS total, COUNT(*)::int AS payouts, MAX(a."processedAt") AS last
+          FROM "FeeDeposit" a
+          JOIN "FeeDeposit" b ON b."signature" = a."signature" AND b."campaignId" <> a."campaignId"
+          JOIN "Campaign" c ON c."id" = b."campaignId" JOIN "Token" t ON t."mint" = c."mint"
+          WHERE a."campaignId" = ${main.id} AND c."state"::text <> 'DRAFT'
+          GROUP BY c."mint", t."symbol", t."name" ORDER BY SUM(a."amountLamports") DESC, c."mint" ASC LIMIT 200`,
+      );
+      const total = rows.reduce((sum, r) => sum + BigInt(r.total), 0n);
+      return {
+        items: rows.map((r, index) => ({
+          rank: index + 1,
+          mint: r.mint,
+          symbol: r.symbol,
+          name: r.name,
+          lamports: r.total,
+          /** This coin's part of everything the coins have sent, in millionths. */
+          sharePpm: partsPerMillion(BigInt(r.total), total),
+          payouts: r.payouts,
+          lastAt: r.last,
+        })),
+        totalLamports: total.toString(),
+        coins: rows.length,
+        asOf: deps.ctx.now().toISOString(),
+      };
+    });
   });
 
   /** The latest confirmed burns across every coin, newest first. Read from the ledger; nothing is estimated. */

@@ -294,15 +294,39 @@ export function HomeStats() {
     [frozen === null ? "—" : fmtBps(frozen), `${symbol} supply frozen`],
   ];
   if (stats.error) return <ErrorState title="The figures are unavailable" detail={stats.error.message} onRetry={() => void stats.refetch()} />;
+  const day = stats.data?.last24h;
+  const today: Array<[string, string]> = day
+    ? [
+        [fmtCount(day.blocksBuilt), day.blocksBuilt === 1 ? "block built" : "blocks built"],
+        [fmtCount(day.confirmedBurns), day.confirmedBurns === 1 ? "burn" : "burns"],
+        [fmtSol(day.buybackLamports, 2), "spent on buybacks"],
+        [fmtSol(day.creatorFeesLamports, 2), "creator fees collected"],
+      ]
+    : [];
   return (
-    <dl className="grid grid-cols-2 gap-y-8 md:grid-cols-4 md:divide-x-2 md:divide-line-soft">
-      {figures.map(([value, label]) => (
-        <div key={label} className="flex flex-col-reverse px-4 text-center">
-          <dt className="mt-2 text-xs font-semibold tracking-[0.16em] text-muted uppercase">{label}</dt>
-          <dd className="display tabular text-3xl md:text-4xl">{stats.isLoading ? <Skeleton className="mx-auto h-9 w-28" /> : value}</dd>
+    <>
+      <dl className="grid grid-cols-2 gap-y-8 md:grid-cols-4 md:divide-x-2 md:divide-line-soft">
+        {figures.map(([value, label]) => (
+          <div key={label} className="flex flex-col-reverse px-4 text-center">
+            <dt className="mt-2 text-xs font-semibold tracking-[0.16em] text-muted uppercase">{label}</dt>
+            <dd className="display tabular text-3xl md:text-4xl">{stats.isLoading ? <Skeleton className="mx-auto h-9 w-28" /> : value}</dd>
+          </div>
+        ))}
+      </dl>
+      {day && (
+        <div className="mx-auto mt-8 flex max-w-4xl flex-wrap items-center justify-center gap-x-6 gap-y-2 rounded-[26px] border-2 border-line bg-surface px-6 py-4" aria-label="The last 24 hours">
+          <span className="display rounded-full bg-flow-dim px-4 py-1 text-lg">Last 24 hours</span>
+          <dl className="flex flex-wrap items-baseline justify-center gap-x-6 gap-y-1">
+            {today.map(([value, label]) => (
+              <div key={label} className="flex items-baseline gap-2">
+                <dd className="display tabular text-2xl">{value}</dd>
+                <dt className="text-sm text-muted">{label}</dt>
+              </div>
+            ))}
+          </dl>
         </div>
-      ))}
-    </dl>
+      )}
+    </>
   );
 }
 
