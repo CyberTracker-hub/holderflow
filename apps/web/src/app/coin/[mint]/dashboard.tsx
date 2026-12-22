@@ -390,6 +390,7 @@ export function Dashboard({ mint }: { mint: string }) {
             {BURNS && c.isMain && <span className="rounded-full border border-sky px-2 py-0.5 text-xs text-sky">Central igloo</span>}
           </div>
           <Address value={c.mint} href={solscanAccount(c.mint)} full className="mt-2 text-muted" />
+          {c.listed === false && <p className="mt-2 text-sm text-muted">Not shown in the Village, the feeds or the leaderboards. This page and the coin's vault work as before.</p>}
           <p className="mt-2 text-sm text-muted">
             Creator verified on-chain: {c.creatorEvidence.detail}{" "}
             <Link href={`/creator/${c.creatorWallet}`} className="tabular text-sky hover:underline" title="Every coin this wallet registered here">

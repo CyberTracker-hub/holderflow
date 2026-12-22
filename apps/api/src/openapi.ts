@@ -60,6 +60,7 @@ const ROUTES: Route[] = [
   { method: "get", path: "/v1/admin/switches", tag: "Admin", summary: "Emergency switches.", auth: "admin" },
   { method: "post", path: "/v1/admin/switches", tag: "Admin", summary: "Set an emergency switch (audited).", auth: "admin" },
   { method: "post", path: "/v1/admin/campaigns/{id}/pause", tag: "Admin", summary: "Pause a campaign.", auth: "admin" },
+  { method: "post", path: "/v1/admin/campaigns/{id}/listing", tag: "Admin", summary: "Owner only: take a coin out of the site's lists, or put it back. Its page, its vault and the totals are unchanged.", auth: "admin" },
   { method: "post", path: "/v1/admin/wallets/{address}/review", tag: "Admin", summary: "Flag or clear a wallet after manual review.", auth: "admin" },
 ];
 

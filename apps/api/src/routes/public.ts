@@ -1,6 +1,6 @@
 import { METRIC_DEFINITIONS } from "@holderflow/analytics";
 import { describeQuoteMint, evaluateFeeRouting, solscanAccount, solscanTx, vaultStarter } from "@holderflow/blockchain";
-import { decToBig, decodeCursor, encodeCursor, getSwitches, ledgerBalance, Prisma } from "@holderflow/database";
+import { decToBig, decodeCursor, encodeCursor, getHiddenMints, getSwitches, ledgerBalance, Prisma } from "@holderflow/database";
 import { feePlanFor, walletEligibility, type CampaignAnalytics } from "@holderflow/engine";
 import { isValidAddress } from "@holderflow/security";
 import { CampaignStateSchema, CursorQuery, SolanaAddress } from "@holderflow/types";
@@ -12,6 +12,14 @@ import type { ApiDeps } from "../deps";
 import { cached, notFound, parse } from "../http";
 
 const PUBLIC_STATES = { not: "DRAFT" as const };
+
+/**
+ * Mints the owner has taken out of the site's lists (the Village, the feeds, the leaderboards).
+ * A hidden coin keeps its own page and its vault, and every total still counts it.
+ */
+const hiddenMints = (deps: ApiDeps): Promise<string[]> => cached(deps, "hidden-mints", 10, () => getHiddenMints(deps.ctx.db));
+const notHidden = (hidden: string[]): Prisma.CampaignWhereInput => (hidden.length ? { mint: { notIn: hidden } } : {});
+const notHiddenSql = (hidden: string[]): Prisma.Sql => (hidden.length ? Prisma.sql`AND c."mint" NOT IN (${Prisma.join(hidden)})` : Prisma.empty);
 
 const TokensQuery = CursorQuery.extend({
   status: CampaignStateSchema.optional(),
@@ -337,7 +345,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
   app.get("/v1/tokens", async (request) => {
     const query = parse(TokensQuery, request.query);
     const cursor = decodeCursor(query.cursor);
-    const conditions: Prisma.CampaignWhereInput[] = [{ state: query.status ?? PUBLIC_STATES }];
+    const conditions: Prisma.CampaignWhereInput[] = [{ state: query.status ?? PUBLIC_STATES }, notHidden(await hiddenMints(deps))];
     if (query.search) {
       conditions.push({ OR: [{ mint: query.search }, { token: { name: { contains: query.search, mode: "insensitive" } } }, { token: { symbol: { contains: query.search, mode: "insensitive" } } }] });
     }
@@ -360,6 +368,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
     const { mint } = parse(MintParams, request.params);
     const campaign = await db.campaign.findUnique({ where: { mint }, include: { token: true, vault: true, settings: true } });
     if (!campaign || campaign.state === "DRAFT") throw notFound("Campaign");
+    const listed = !(await hiddenMints(deps)).includes(mint);
     const creatorRefunds = deps.env.CREATOR_REFUNDS_ENABLED;
     // Asked of the signing service itself, so the page only says "refuses" when it does.
     const signerRefusesRefunds = await cached(deps, "signer:refuses-refunds", 60, async () => (await deps.ctx.signer.refusesRefunds?.()) === true).catch(() => false);
@@ -395,6 +404,8 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
        */
       /** For the central vault: what arrived from other coins' fee payouts, and from how many coins. */
       sharedPayouts: { lamports: shared[0]?.total ?? "0", coins: shared[0]?.coins ?? 0 },
+      /** False when the owner has taken this coin out of the site's lists. Nothing else about it changes. */
+      listed,
       /** The pair token this coin trades against, or null for a SOL-paired coin (and when the curve could not be read). */
       pair: ownPair ? pairInfo.get(ownPair)! : null,
       /**
@@ -572,6 +583,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
     return cached(deps, `leaderboard:${query.window}:${query.limit}`, 20, async () => {
       const since = query.window === "all" ? null : new Date(deps.ctx.now().getTime() - WINDOW_MS[query.window]);
       const sinceFilter = since ? Prisma.sql`AND r."confirmedAt" >= ${since}` : Prisma.empty;
+      const hiddenFilter = notHiddenSql(await hiddenMints(deps));
       const rows = await db.$queryRaw<Array<{ id: string; mint: string; state: string; name: string | null; symbol: string | null; logoUri: string | null; reached: number; observed: number; retained: number }>>(Prisma.sql`
         WITH latest AS (
           SELECT DISTINCT ON (s."mint", s."wallet") s."mint", s."wallet", s."balance", s."observedAt"
@@ -585,7 +597,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
         JOIN "Token" t ON t."mint" = c."mint"
         LEFT JOIN "DistributionRecipient" r ON r."campaignId" = c."id" AND r."status" = 'CONFIRMED' ${sinceFilter}
         LEFT JOIN latest l ON l."mint" = c."mint" AND l."wallet" = r."wallet"
-        WHERE c."state" <> 'DRAFT'
+        WHERE c."state" <> 'DRAFT' ${hiddenFilter}
         GROUP BY c."id", t."mint"
       `);
       const ids = rows.map((r) => r.id);
@@ -627,7 +639,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
 
   app.get("/v1/network", async (request) => {
     const query = parse(NetworkQuery, request.query);
-    const campaigns = await db.campaign.findMany({ where: { state: PUBLIC_STATES, ...(query.mint ? { mint: query.mint } : {}) }, include: { token: true }, orderBy: { createdAt: "desc" }, take: 50 });
+    const campaigns = await db.campaign.findMany({ where: { state: PUBLIC_STATES, ...(query.mint ? { mint: query.mint } : notHidden(await hiddenMints(deps))) }, include: { token: true }, orderBy: { createdAt: "desc" }, take: 50 });
     const ids = campaigns.map((c) => c.id);
     const where = { campaignId: { in: ids }, status: "CONFIRMED" as const, ...(query.since ? { confirmedAt: { gte: new Date(query.since) } } : {}) };
     const [total, recipients] = await Promise.all([
@@ -662,6 +674,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
     const query = parse(ActivityQuery, request.query);
     const before = query.before ? new Date(query.before) : deps.ctx.now();
     const take = query.limit;
+    const hidden = new Set(await hiddenMints(deps));
     const [deposits, swaps, batches, registrations, refunds] = await Promise.all([
       db.feeDeposit.findMany({ where: { processedAt: { lt: before } }, orderBy: { processedAt: "desc" }, take, include: { campaign: { include: { token: true } } } }),
       db.blockchainTransaction.findMany({ where: { kind: "SWAP", status: "CONFIRMED", confirmedAt: { lt: before } }, orderBy: { confirmedAt: "desc" }, take, include: { campaign: { include: { token: true } }, round: { select: { solSpentLamports: true, swap: { select: { adapter: true } } } } } }),
@@ -687,6 +700,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
       ...registrations.map((c) => ({ type: "campaign.registered", at: c.createdAt, ...token(c), amount: null, amountKind: null, signature: null, status: "RECORDED", detail: null })),
       ...refunds.map((r) => ({ type: "refund.confirmed", at: r.createdAt, ...token(r.campaign), amount: r.amount.abs().toFixed(0), amountKind: "LAMPORTS", signature: r.signature, status: "CONFIRMED", detail: "returned to creator" })),
     ]
+      .filter((item) => !hidden.has(item.mint))
       .sort((a, b) => b.at.getTime() - a.at.getTime())
       .slice(0, take)
       .map((item) => ({ ...item, solscan: item.signature ? solscanTx(item.signature, network) : null }));
@@ -757,11 +771,13 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
   app.get("/v1/burns", async (request) => {
     const query = parse(BurnsQuery, request.query);
     return cached(deps, `burns:${query.limit}`, 10, async () => {
+      // Hidden coins are left out of the feed. The totals below still count their burns.
+      const hiddenFilter = notHiddenSql(await hiddenMints(deps));
       const [rows, totals] = await Promise.all([
         db.$queryRaw<Array<{ signature: string | null; at: Date; amount: string; mint: string; symbol: string | null; name: string | null; decimals: number; supply: string; algorithm: string | null; round: number | null }>>(
           Prisma.sql`SELECT l."signature", l."createdAt" AS at, (-l."amount")::text AS amount, c."mint", t."symbol", t."name", t."decimals", t."supply"::text AS supply, r."selectionAlgorithm" AS algorithm, r."number" AS round
             FROM "LedgerEntry" l JOIN "Campaign" c ON c."id" = l."campaignId" JOIN "Token" t ON t."mint" = c."mint" LEFT JOIN "DistributionRound" r ON r."id" = l."roundId"
-            WHERE l."type"::text = 'TOKEN_BURN' AND c."state"::text <> 'DRAFT' ORDER BY l."createdAt" DESC LIMIT ${query.limit}`,
+            WHERE l."type"::text = 'TOKEN_BURN' AND c."state"::text <> 'DRAFT' ${hiddenFilter} ORDER BY l."createdAt" DESC LIMIT ${query.limit}`,
         ),
         db.$queryRaw<Array<{ burns: number; coins: number }>>(
           Prisma.sql`SELECT COUNT(*)::int AS burns, COUNT(DISTINCT l."campaignId")::int AS coins FROM "LedgerEntry" l JOIN "Campaign" c ON c."id" = l."campaignId" WHERE l."type"::text = 'TOKEN_BURN' AND c."state"::text <> 'DRAFT'`,
@@ -792,7 +808,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
   app.get("/v1/igloos/leaderboard", async (request) => {
     const query = parse(IglooBoardQuery, request.query);
     return cached(deps, `igloo-board:${query.by}:${query.limit}`, 20, async () => {
-      const campaigns = await db.campaign.findMany({ where: { state: PUBLIC_STATES }, include: { token: true, vault: true, settings: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 1_000 });
+      const campaigns = await db.campaign.findMany({ where: { state: PUBLIC_STATES, ...notHidden(await hiddenMints(deps)) }, include: { token: true, vault: true, settings: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 1_000 });
       const ids = campaigns.map((c) => c.id);
       const [burned, blocks, supplies, spend] = await Promise.all([
         burnTotals(deps, ids),

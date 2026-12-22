@@ -136,6 +136,8 @@ export interface CampaignDetail extends CampaignSummary {
   pairTokens?: PairHolding[];
   /** What the lock sends to the vault when it holds less than `below`, in lamports. */
   vaultStarter?: { lamports: string; below: string };
+  /** False when the site owner has taken this coin out of the Village, the feeds and the leaderboards. */
+  listed?: boolean;
   /** SOL the vault got by exchanging pair tokens. Not part of any fee figure. */
   exchangedSol?: { lamports: string; exchanges: number };
   feeRouting: { status: string; vaultShareBps: number; locked: boolean; targetShareBps: number | null; shareholders: Array<{ address: string; shareBps: number }> } | null;

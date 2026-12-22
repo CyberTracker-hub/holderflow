@@ -36,6 +36,8 @@ interface AdminCampaign {
   mint: string;
   state: string;
   pauseRequested: boolean;
+  /** Taken out of the public site's lists by the owner. Its page and its vault are unaffected. */
+  hidden: boolean;
   creatorWallet: string;
   lastDeferReason: string | null;
   updatedAt: string;
@@ -206,6 +208,7 @@ function CampaignsTab({ canAct, isOwner }: { canAct: boolean; isOwner: boolean }
   const pause = useMutation({ mutationFn: (id: string) => api(`/v1/admin/campaigns/${id}/pause`, { method: "POST" }), onSuccess: () => client.invalidateQueries({ queryKey: ["admin-campaigns"] }) });
   // Shares the overview query: closing only exists where vault funds are refundable.
   const overview = useQuery({ queryKey: ["overview"], queryFn: () => api<Overview>("/v1/admin/overview"), refetchInterval: 10_000 });
+  const listing = useMutation({ mutationFn: (input: { id: string; hidden: boolean }) => api(`/v1/admin/campaigns/${input.id}/listing`, { method: "POST", body: { hidden: input.hidden } }), onSuccess: () => client.invalidateQueries({ queryKey: ["admin-campaigns"] }) });
   const closeCampaign = useMutation({ mutationFn: (id: string) => api(`/v1/admin/campaigns/${id}/close`, { method: "POST" }), onSuccess: () => client.invalidateQueries({ queryKey: ["admin-campaigns"] }) });
   if (isLoading) return <Skeleton className="h-80" />;
   if (error || !data) return <ErrorState detail={error?.message} onRetry={() => void refetch()} />;
@@ -230,6 +233,7 @@ function CampaignsTab({ canAct, isOwner }: { canAct: boolean; isOwner: boolean }
               <Td>
                 <span className="font-medium">{c.token.symbol ? `$${c.token.symbol}` : shortAddress(c.mint)}</span>
                 <span className="tabular block text-xs text-muted">{c.id}</span>
+                {c.hidden && <span className="mt-1 block text-xs text-warn">hidden from the site's lists</span>}
               </Td>
               <Td>
                 <StatusBadge status={c.state} />
@@ -259,6 +263,22 @@ function CampaignsTab({ canAct, isOwner }: { canAct: boolean; isOwner: boolean }
                   <Button size="sm" variant="danger" disabled={!canAct || c.state === "PAUSED" || c.state === "CLOSED" || pause.isPending} onClick={() => window.confirm(`Pause campaign ${c.id}? Only its creator can resume it.`) && pause.mutate(c.id)}>
                     Pause
                   </Button>
+                  {isOwner && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={listing.isPending}
+                      onClick={() =>
+                        window.confirm(
+                          c.hidden
+                            ? `Show ${c.token.symbol ? `$${c.token.symbol}` : c.mint} in the Village, the feeds and the leaderboards again?`
+                            : `Hide ${c.token.symbol ? `$${c.token.symbol}` : c.mint} from the Village, the feeds and the leaderboards? Its own page still opens with its link, its vault keeps running and the site's totals still count it.`,
+                        ) && listing.mutate({ id: c.id, hidden: !c.hidden })
+                      }
+                    >
+                      {c.hidden ? "Show on site" : "Hide from site"}
+                    </Button>
+                  )}
                   {isOwner && overview.data?.creatorRefunds && (
                     <Button
                       size="sm"
@@ -314,7 +334,7 @@ function CampaignsTab({ canAct, isOwner }: { canAct: boolean; isOwner: boolean }
           )}
         </Panel>
       )}
-      <p className="text-xs text-muted">This console can inspect and pause, and the owner can close a campaign, which returns its vault to the campaign's own creator. It has no function that sends funds anywhere else, changes a vault or edits the ledger.</p>
+      <p className="text-xs text-muted">This console can inspect and pause, the owner can hide a coin from the public site's lists, and the owner can close a campaign, which returns its vault to the campaign's own creator. It has no function that sends funds anywhere else, changes a vault or edits the ledger.</p>
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { SYSTEM_KEYS, getSwitches, ledgerBalance, writeAudit } from "@holderflow/database";
+import { HIDDEN_MINTS_KEY, SYSTEM_KEYS, getHiddenMints, getSwitches, ledgerBalance, writeAudit } from "@holderflow/database";
 import { CampaignActionError, applyCampaignAction } from "@holderflow/engine";
 import { CampaignStateSchema, SolanaAddress } from "@holderflow/types";
 import { PublicKey } from "@solana/web3.js";
@@ -63,7 +63,29 @@ export function registerAdminRoutes(app: FastifyInstance, deps: ApiDeps): void {
       orderBy: { updatedAt: "desc" },
       take: query.limit,
     });
-    return { items: campaigns };
+    const hidden = new Set(await getHiddenMints(db));
+    return { items: campaigns.map((c) => ({ ...c, hidden: hidden.has(c.mint) })) };
+  });
+
+  /**
+   * Takes a coin out of the site's lists (the Village, the feeds, the leaderboards), or puts it back.
+   * Owner only. It changes what the lists show and nothing else: the coin's own page still opens,
+   * its vault keeps collecting, buying and burning, and every site-wide total still counts it.
+   */
+  app.post("/v1/admin/campaigns/:id/listing", async (request) => {
+    const admin = await requireAdmin(deps, request, "OWNER");
+    const { id } = parse(z.object({ id: z.string().min(1).max(40) }), request.params);
+    const body = parse(z.object({ hidden: z.boolean(), reason: z.string().min(3).max(300).optional() }), request.body);
+    const campaign = await db.campaign.findUnique({ where: { id }, select: { id: true, mint: true } });
+    if (!campaign) throw notFound("Campaign");
+    if (body.hidden && campaign.mint === deps.ctx.central?.mainMint) throw new HttpError(409, "MAIN_TOKEN", "The main token cannot be hidden: every other coin's central share goes to it.");
+    await db.$transaction(async (tx) => {
+      const before = await getHiddenMints(tx);
+      const after = body.hidden ? [...new Set([...before, campaign.mint])] : before.filter((m) => m !== campaign.mint);
+      await tx.systemConfiguration.upsert({ where: { key: HIDDEN_MINTS_KEY }, create: { key: HIDDEN_MINTS_KEY, value: after, updatedBy: admin.wallet }, update: { value: after, updatedBy: admin.wallet } });
+      await writeAudit(tx, { actorWallet: admin.wallet, actorRole: admin.role, action: body.hidden ? "CAMPAIGN_HIDE" : "CAMPAIGN_SHOW", targetType: "Campaign", targetId: id, before: { hidden: before.includes(campaign.mint) }, after: { hidden: body.hidden, reason: body.reason ?? null }, ip: request.ip });
+    });
+    return { campaignId: id, mint: campaign.mint, hidden: body.hidden };
   });
 
   /** Campaign accounting: the books next to what the chain holds right now. */

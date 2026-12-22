@@ -252,6 +252,17 @@ export const SYSTEM_KEYS = {
   mainnetAuthorizedBy: "execution.mainnetAuthorizedBy",
 } as const;
 
+/**
+ * Coins the owner has taken out of the site's lists, as a list of mints. Hiding changes nothing
+ * else: the coin keeps its own page, its vault keeps running and every site-wide total still counts it.
+ */
+export const HIDDEN_MINTS_KEY = "listing.hiddenMints";
+
+export async function getHiddenMints(db: Db | DbTx): Promise<string[]> {
+  const row = await db.systemConfiguration.findUnique({ where: { key: HIDDEN_MINTS_KEY } });
+  return Array.isArray(row?.value) ? row.value.filter((v): v is string => typeof v === "string") : [];
+}
+
 export interface Switches {
   globalPause: boolean;
   swapsDisabled: boolean;

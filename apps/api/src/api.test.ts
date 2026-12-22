@@ -747,6 +747,47 @@ describe("operator console", () => {
     const audit = await database.db.auditLog.findFirstOrThrow({ where: { action: "CAMPAIGN_CLOSE", targetId: campaignId } });
     expect(audit).toMatchObject({ actorWallet: owner.publicKey.toBase58(), actorRole: "OWNER" });
   });
+
+  it("lets only the owner hide a coin from the lists, and leaves its page and the totals alone", async () => {
+    const { campaignId } = (await registerCampaign()).json() as { campaignId: string };
+    const get = async (url: string) => (await app.inject({ method: "GET", url })).json();
+    const fresh = () => void (cacheClock.ms += 60_000);
+    const listing = (headers: Record<string, string>, hidden: boolean) => app.inject({ method: "POST", url: `/v1/admin/campaigns/${campaignId}/listing`, headers, payload: { hidden } });
+    fresh();
+    expect((await get("/v1/tokens")).items.map((i: { mint: string }) => i.mint)).toEqual([MINT]);
+    expect(await get(`/v1/tokens/${MINT}`)).toMatchObject({ listed: true });
+    const registered = (await get("/v1/stats")).registeredTokens;
+
+    // Not without the owner's session, and not as an operator.
+    expect((await app.inject({ method: "POST", url: `/v1/admin/campaigns/${campaignId}/listing`, payload: { hidden: true } })).statusCode).toBe(401);
+    expect((await listing(await signIn(operator, "ADMIN_SIGN_IN"), true)).statusCode).toBe(403);
+    const own = await signIn(owner, "ADMIN_SIGN_IN");
+    expect((await listing(own, true)).json()).toEqual({ campaignId, mint: MINT, hidden: true });
+    expect((await listing(own, true)).json()).toMatchObject({ hidden: true }); // hiding twice keeps one entry
+    expect((await database.db.systemConfiguration.findUniqueOrThrow({ where: { key: "listing.hiddenMints" } })).value).toEqual([MINT]);
+    fresh();
+
+    // Gone from every list...
+    expect((await get("/v1/tokens")).items).toEqual([]);
+    expect((await get(`/v1/tokens?search=${MINT}`)).items).toEqual([]);
+    expect((await get("/v1/igloos/leaderboard")).items).toEqual([]);
+    expect((await get("/v1/leaderboard")).items).toEqual([]);
+    expect((await get("/v1/activity")).items.filter((i: { mint: string }) => i.mint === MINT)).toEqual([]);
+    // ...while its own page, its rounds and the totals are as before.
+    expect(await get(`/v1/tokens/${MINT}`)).toMatchObject({ mint: MINT, listed: false });
+    expect((await app.inject({ method: "GET", url: `/v1/tokens/${MINT}/rounds` })).statusCode).toBe(200);
+    expect((await get("/v1/stats")).registeredTokens).toBe(registered);
+    const consoleList = (await app.inject({ method: "GET", url: "/v1/admin/campaigns", headers: own })).json();
+    expect(consoleList.items.find((c: { id: string }) => c.id === campaignId)).toMatchObject({ hidden: true });
+    expect(await database.db.auditLog.findFirstOrThrow({ where: { action: "CAMPAIGN_HIDE", targetId: campaignId } })).toMatchObject({ actorWallet: owner.publicKey.toBase58(), actorRole: "OWNER" });
+
+    // And back again.
+    expect((await listing(own, false)).json()).toMatchObject({ hidden: false });
+    fresh();
+    expect((await get("/v1/tokens")).items.map((i: { mint: string }) => i.mint)).toEqual([MINT]);
+    expect(await get(`/v1/tokens/${MINT}`)).toMatchObject({ listed: true });
+    expect(await database.db.auditLog.count({ where: { action: "CAMPAIGN_SHOW", targetId: campaignId } })).toBe(1);
+  });
 });
 
 describe("public data after a real round", () => {
@@ -857,6 +898,16 @@ describe("burn feed, igloo leaderboard and creator page", () => {
     expect(burns.totals).toEqual({ burns: 1, coins: 1 });
     // The first purchase has no earlier price to compare with, so it is sealed: everything bought is burned.
     expect(burns.items).toEqual([expect.objectContaining({ mint: MINT, amount: ledger[0]!.total, decision: "SEAL", block: 1, signature: ledger[0]!.signature })]);
+    // Hidden by the owner: its burn leaves the feed and the leaderboard, and the totals still count it.
+    await database.db.systemConfiguration.create({ data: { key: "listing.hiddenMints", value: [MINT], updatedBy: "test" } });
+    cacheClock.ms += 60_000;
+    const whileHidden = (await app.inject({ method: "GET", url: "/v1/burns?limit=5" })).json();
+    expect(whileHidden.items).toEqual([]);
+    expect(whileHidden.totals).toEqual({ burns: 1, coins: 1 });
+    expect((await app.inject({ method: "GET", url: "/v1/igloos/leaderboard" })).json().items).toEqual([]);
+    expect((await app.inject({ method: "GET", url: "/v1/stats" })).json()).toMatchObject({ confirmedBurns: 1 });
+    await database.db.systemConfiguration.delete({ where: { key: "listing.hiddenMints" } });
+    cacheClock.ms += 60_000;
     expect(supply).toBe("1000000000");
     // 2,000,000 of 1,000,000,000 is 0.2%: 2,000 millionths.
     expect(burns.items[0].supplyPpm).toBe("2000");

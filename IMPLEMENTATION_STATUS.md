@@ -435,11 +435,19 @@ switched on, in which order, is in `docs/PAIRING.md` under "Switching it on".
   route goes through a third token (USDC had dropped off the list for that reason).
 - **On mainnet so far**: the pair list built against real Jupiter (with the route fix: 109
   approved); two paired coins launched, registered and locked from the site; a 70/30 fee payout
-  in a pair token; two exchanges of a pair token for SOL. Not yet: a purchase paid with a pair
-  token and its burn.
+  in a pair token; two exchanges of a pair token for SOL; and, on 2026-12-22, purchases paid
+  with a pair token (STONK) followed by their burns, the supply on Solana falling by the amount
+  burned. Not yet on mainnet: a paired coin after it has bonded.
 - **Starter for a paired vault**: 0.03 SOL (0.01 SOL for SOL coins), so its first fees buy the
   coin instead of refilling its SOL.
-- **Tests**: 363 automated tests, all passing (blockchain 121, engine 93, API 36, security 37,
+- **Hiding a coin from the lists**: the owner can take a coin out of the Village, the feeds, the
+  leaderboards and search from the operator console ("Hide from site"), and put it back. It is a
+  list of mints in `SystemConfiguration` (`listing.hiddenMints`), written with an audit entry.
+  It changes the lists only: the coin's own page still opens (and says it is not listed), its
+  vault keeps collecting, buying and burning, and every site-wide total, the creator's page and
+  the central igloo's contributor list still count it. The main token cannot be hidden. Tested in
+  the API suite; not yet used on mainnet.
+- **Tests**: 364 automated tests, all passing (blockchain 121, engine 93, API 37, security 37,
   core 35, signer 16, database 13, config 7, analytics 5); `pnpm lint` 16/16; web build OK.
 - **Not verified**: real exchange routes (needs the server's Jupiter key; first checked when the
   worker builds the list on the server), a paired launch with a wallet, anything sent on mainnet.
