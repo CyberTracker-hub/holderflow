@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Check, Copy, ExternalLink, Minus, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
-import { RPC_URL, api, solscanAccount } from "@/lib/api";
+import { VERIFY_RPC_URLS, api, solscanAccount } from "@/lib/api";
 import { fmtBps, fmtCompactToken, fmtCount, fmtPpm, fmtSol, fmtToken, iglooState, timeAgo } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
 import type { BoardKey, BurnFeed as BurnFeedData, CampaignDetail, CreatorCoins, IglooBoard } from "@/lib/types";
@@ -159,8 +159,8 @@ interface RpcAccount {
 }
 
 /** One JSON-RPC call from this browser straight to Solana. Finalized state, like the site's books. */
-async function rpc<T>(method: string, params: unknown[]): Promise<T> {
-  const response = await fetch(RPC_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+async function rpcAt<T>(url: string, method: string, params: unknown[]): Promise<T> {
+  const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
   const body = (await response.json()) as { result?: T; error?: { message: string } };
   if (!response.ok || body.error) throw new Error(body.error?.message ?? `The RPC answered ${response.status}.`);
   return body.result as T;
@@ -178,9 +178,25 @@ interface ChainReading {
   feeShareBps: number | null;
   feeAccountIsPumps: boolean | null;
   at: number;
+  /** The RPC endpoint that answered, as a host name. */
+  via: string;
 }
 
+/** Reads from the first endpoint that answers. Every figure of one reading comes from the same endpoint. */
 async function readChain(c: CampaignDetail): Promise<ChainReading> {
+  let last: unknown = new Error("No RPC endpoint is configured.");
+  for (const url of VERIFY_RPC_URLS) {
+    try {
+      return await readChainFrom(c, url);
+    } catch (error) {
+      last = error;
+    }
+  }
+  throw last;
+}
+
+async function readChainFrom(c: CampaignDetail, url: string): Promise<ChainReading> {
+  const rpc = <T,>(method: string, params: unknown[]) => rpcAt<T>(url, method, params);
   const vault = c.vault!;
   const finalized = { commitment: "finalized" };
   // Plain account reads only: every RPC provider answers these, including the ones that refuse indexed queries.
@@ -219,7 +235,7 @@ async function readChain(c: CampaignDetail): Promise<ChainReading> {
       }
     }
   }
-  return { vaultLamports: BigInt(balance.value), vaultTokens, supply, feeShareBps, feeAccountIsPumps, at: Date.now() };
+  return { vaultLamports: BigInt(balance.value), vaultTokens, supply, feeShareBps, feeAccountIsPumps, at: Date.now(), via: new URL(url).host };
 }
 
 type Verdict = "match" | "ahead" | "consistent" | "problem" | "unknown";
@@ -329,7 +345,7 @@ export function VerifyBox({ c }: { c: CampaignDetail }) {
           <h2 id="verify-title" className="text-2xl">
             Check it yourself
           </h2>
-          <p className="mt-2 text-muted">Do not take this page's word for it. The button asks Solana directly from your browser and puts the answers next to what the site says. Nothing on the right passes through our servers.</p>
+          <p className="mt-2 text-muted">Do not take this page's word for it. The button asks a public Solana RPC node directly from your browser and puts the answers next to what the site says. Nothing on the right passes through our servers.</p>
         </div>
         <Button onClick={() => void check()} loading={busy}>
           {reading ? "Check again" : "Check against Solana"}
@@ -346,7 +362,7 @@ export function VerifyBox({ c }: { c: CampaignDetail }) {
         <div className="hidden border-b-2 border-line-soft py-2 font-semibold text-muted md:grid md:grid-cols-[1.25fr_1.3fr_1.5fr_8rem] md:gap-x-6" aria-hidden>
           <span />
           <span>This site says</span>
-          <span>Solana says{reading ? `, read ${new Date(reading.at).toLocaleTimeString("en-GB")}` : ""}</span>
+          <span>Solana says{reading ? `, read ${new Date(reading.at).toLocaleTimeString("en-GB")} from ${reading.via}` : ""}</span>
           <span />
         </div>
         <dl>
@@ -366,7 +382,7 @@ export function VerifyBox({ c }: { c: CampaignDetail }) {
             </div>
           ))}
         </dl>
-        {reading && <p className="mt-2 text-xs text-muted md:hidden">Solana was read at {new Date(reading.at).toLocaleTimeString("en-GB")}.</p>}
+        {reading && <p className="mt-2 text-xs text-muted md:hidden">Solana was read at {new Date(reading.at).toLocaleTimeString("en-GB")} from {reading.via}.</p>}
       </div>
 
       <p className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">

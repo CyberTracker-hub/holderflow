@@ -308,3 +308,12 @@ computed for coins that had paid a recipient, so with buy-lock-burn every coin e
 "0 SOL" for what its vault had received and spent. The indexer now computes them for every coin
 that has received or done anything, the ledger sums no longer depend on the build's Prisma client
 knowing the burn entry type, and the page shows a dash instead of a zero when no total exists.
+
+After the first deployment (2026-12-22): "Check it yourself" failed on the live site with
+"Access forbidden". The site's browser RPC is Solana's public mainnet endpoint, which answers
+servers but refuses browsers (HTTP 403; confirmed from two origins). The box now asks a list of
+endpoints in order and uses the first that answers, starting on mainnet with
+`https://solana-rpc.publicnode.com` (confirmed to answer a browser on an unrelated origin), and
+says which host answered. The list is `NEXT_PUBLIC_VERIFY_RPC_URLS`; the content policy allows
+the same hosts. Everything else in the update was confirmed on the live site: burn feed,
+leaderboard, creator page, share card image and link-preview tags, and analytics for every coin.
