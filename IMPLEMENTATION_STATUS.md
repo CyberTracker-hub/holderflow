@@ -317,3 +317,13 @@ endpoints in order and uses the first that answers, starting on mainnet with
 says which host answered. The list is `NEXT_PUBLIC_VERIFY_RPC_URLS`; the content policy allows
 the same hosts. Everything else in the update was confirmed on the live site: burn feed,
 leaderboard, creator page, share card image and link-preview tags, and analytics for every coin.
+
+## Last 24 hours and central contributors (2026-12-22)
+
+- `GET /v1/stats` carries `last24h`: blocks built, burns, SOL spent on purchases and creator fees
+  collected in the 24 hours before the answer. The home page shows them under the totals.
+- `GET /v1/central/contributors`: what each coin has sent to the central vault, counted from fee
+  payouts that paid the coin's own vault and the central vault in one transaction. The Central
+  Igloo page lists them under "Who built it". Checked against live data read through the browser:
+  the per-coin sums add up to the "Ecosystem contributions" figure the site already showed.
+- One API test covers both. Not yet seen on the live site.
