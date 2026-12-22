@@ -1,5 +1,5 @@
 import { MINT_SIZE, MintLayout, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { Keypair, PublicKey, VersionedTransaction } from "@solana/web3.js";
+import { Keypair, PublicKey, SystemProgram, VersionedTransaction } from "@solana/web3.js";
 import { validateFeeCollectionInstructions } from "@holderflow/security";
 import { describe, expect, it } from "vitest";
 import { PUMP_AMM_PROGRAM, PUMP_PROGRAM } from "./constants";
@@ -11,6 +11,7 @@ import { describeQuoteMint, supportedQuotesFrom } from "./quote";
 import type { AccountData, ChainReader } from "./reader";
 import { JupiterAdapter } from "./swap/jupiter";
 import { PumpCurveAdapter } from "./swap/pumpCurve";
+import { PumpPairCurveVenue } from "./swap/pairSwap";
 import { BUY_EXACT_QUOTE_IN_V3, buildQuoteCurveBuy } from "./swap/quoteCurve";
 import { offlineConnection, type TrimmedAccount } from "./testing/offlineConnection";
 import recorded from "./testing/pairedCoin.mainnet.json";
@@ -161,6 +162,21 @@ describe("a coin paired with the PUMP token (recorded mainnet state)", () => {
     expect(purchase.keys).toHaveLength(17);
     // Nobody but the buyer signs anything.
     for (const ix of buy.instructions) expect(ix.keys.filter((k) => k.isSigner).every((k) => k.pubkey.equals(HOLDER))).toBe(true);
+  });
+
+  it("as a venue: the real purchase passes the pair purchase rules, and its price impact is measured against the curve", async () => {
+    const venue = new PumpPairCurveVenue(offlineConnection(accounts), () => 1_000);
+    const request = { vault: HOLDER, mint: COIN, tokenProgram: TOKEN_2022_PROGRAM_ID, quoteMint: PUMP_TOKEN, spend: 10_000_000n, slippageBps: 100n, maxPriorityFeeMicroLamports: 100_000n, maxComputeUnits: 400_000 };
+    expect(venue.supports(await readPumpState(reader, COIN.toBase58()))).toBe(true);
+    const quote = await venue.quote(request);
+    expect(quote).toMatchObject({ venue: "pump-bonding-curve-pair", spend: 10_000_000n, expectedOut: 16_242_453_410n, minOut: 16_080_028_876n, fetchedAtMs: 1_000, venuePrograms: [PUMP_PROGRAM.toBase58()] });
+    expect(quote.quoteMint.equals(PUMP_TOKEN)).toBe(true);
+    // Pump.fun's trading fees are part of the price paid, so a small purchase sits a little over 1%.
+    expect(quote.priceImpactBps).toBe(126n);
+    expect(venue.validate(quote, request)).toEqual([]);
+    // One instruction that is not the purchase, and the same rules refuse it.
+    const tampered = { ...quote, instructions: [...quote.instructions, SystemProgram.transfer({ fromPubkey: HOLDER, toPubkey: Keypair.generate().publicKey, lamports: 1 })] };
+    expect(venue.validate(tampered, request).length).toBeGreaterThan(0);
   });
 
   it("refuses a zero purchase", async () => {

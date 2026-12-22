@@ -7,8 +7,8 @@
  *   - Pump program state (returned by a stub; the Pump program cannot run in the local VM).
  */
 import { SigningCore, readTokenBalances, type PumpState, type SigningAuditEntry } from "@holderflow/blockchain";
-import { FixtureFeeSource, LiteSvmChainReader, MEMO_PROGRAM_ID, MemoryKeyStore, MemorySpendLog, PUMP_STATE_NOT_PUMP, WrapFixtureAdapter, createTestMint, sendTestTransaction, withFixtureFeeCollection } from "@holderflow/blockchain/testing";
-import { appendLedger, bigToDec, decToBig, ledgerBalance, quoteBalance, quoteBalances, tokensBurned } from "@holderflow/database";
+import { FixtureFeeSource, FixturePairVenue, LiteSvmChainReader, MEMO_PROGRAM_ID, MemoryKeyStore, MemorySpendLog, PUMP_STATE_NOT_PUMP, WrapFixtureAdapter, createTestMint, sendTestTransaction, withFixtureFeeCollection, withFixturePairSwap } from "@holderflow/blockchain/testing";
+import { appendLedger, appendQuoteLedger, bigToDec, decToBig, ledgerBalance, quoteBalance, quoteBalances, quoteTotals, tokensBurned } from "@holderflow/database";
 import { startTestDatabase, type TestDatabase } from "@holderflow/database/testing";
 import { DEFAULT_CAMPAIGN_SETTINGS, type CampaignSettingsInput } from "@holderflow/types";
 import { ACCOUNT_SIZE, NATIVE_MINT, TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, createInitializeAccount3Instruction, createSyncNativeInstruction, createTransferCheckedInstruction, createTransferInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
@@ -1055,6 +1055,248 @@ describe("pair tokens: fees that arrive in something other than SOL", () => {
     expect(asked).toBe(1);
     // Nothing was signed for any of this.
     expect(w.audit.filter((a) => a.kind === "COLLECT_FEES")).toEqual([]);
+  });
+});
+
+describe("pair rounds: a coin bought with its pair token, then sealed or fractured (TEST FIXTURE venue)", () => {
+  interface Paired {
+    w: World;
+    campaignId: string;
+    vault: PublicKey;
+    coin: PublicKey;
+    pair: PublicKey;
+    payer: Keypair;
+    venue: FixturePairVenue;
+  }
+  /** A burn-mode campaign whose coin is paired with a test token, with a stock of the coin standing in for the curve. */
+  async function paired(vaultSol = SOL / 20n): Promise<Paired> {
+    const w = world();
+    w.ctx.recipientMode = "BURN";
+    w.ctx.refundsEnabled = false;
+    w.ctx.pairingEnabled = true;
+    const stock = Keypair.generate();
+    const payer = Keypair.generate();
+    w.reader.svm.airdrop(stock.publicKey, 10n * SOL);
+    w.reader.svm.airdrop(payer.publicKey, 10n * SOL);
+    const { mint: coin } = await createTestMint(w.reader, { supplyTo: stock.publicKey, supply: 10n ** 15n });
+    const { mint: pair } = await createTestMint(w.reader, { supplyTo: payer.publicKey, supply: 10n ** 15n });
+    w.pump.quoteIsSol = false;
+    w.pump.quoteMint = pair.toBase58();
+    const result = await registerCampaign(w.ctx, { mint: coin.toBase58(), creatorWallet: w.creator.publicKey.toBase58(), settings: settings(), riskDisclosureVersion: "test" });
+    const vault = new PublicKey(result.vaultAddress);
+    const venue = new FixturePairVenue(w.reader, pair, 6, () => w.clock.ms);
+    await venue.open(stock, coin, vault);
+    w.ctx.pairVenue = venue;
+    w.ctx.signer = withFixturePairSwap(w.ctx.signer, w.keys);
+    if (vaultSol > 0n) await ingestSignature(w.ctx, await fund(w, vault, vaultSol));
+    return { w, campaignId: result.campaignId, vault, coin, pair, payer, venue };
+  }
+  /** Real pair tokens into the vault's own token account. */
+  async function send(p: Paired, amount: bigint): Promise<string> {
+    const from = getAssociatedTokenAddressSync(p.pair, p.payer.publicKey);
+    const to = getAssociatedTokenAddressSync(p.pair, p.vault, true);
+    return sendTestTransaction(p.w.reader, p.payer, [createAssociatedTokenAccountIdempotentInstruction(p.payer.publicKey, to, p.vault, p.pair), createTransferCheckedInstruction(from, p.pair, to, p.payer.publicKey, amount, 6)]);
+  }
+  /** A payout in the pair token, read and booked from the transaction as the engine does. */
+  const payIn = async (p: Paired, amount: bigint) => void (await ingestSignature(p.w.ctx, await send(p, amount)));
+  const go = (p: Paired, jobId?: string) => run(p.w, p.campaignId, jobId);
+  const held = async (p: Paired, mint: PublicKey) => (await readTokenBalances(p.w.reader, mint, TOKEN_PROGRAM_ID, [p.vault.toBase58()])).get(p.vault.toBase58()) ?? 0n;
+  const supply = async (p: Paired) => (await p.w.reader.getAccount(p.coin))!.data.readBigUInt64LE(36);
+  const roundOf = (p: Paired, number: number) => database.db.distributionRound.findFirstOrThrow({ where: { campaignId: p.campaignId, number } });
+  const booked = (p: Paired) => quoteBalance(database.db, p.campaignId, p.pair.toBase58());
+  /** All three books must equal the chain: SOL, the coin, and the pair token. */
+  async function expectBooks(p: Paired) {
+    const book = await ledgerBalance(database.db, p.campaignId);
+    expect(await p.w.reader.getBalance(p.vault)).toBe(book.sol);
+    expect(await held(p, p.coin)).toBe(book.token);
+    expect(await held(p, p.pair)).toBe(await booked(p));
+  }
+
+  it("buys with the pair token, seals the first block and burns it; no SOL goes to the purchase", async () => {
+    const p = await paired();
+    const supplyBefore = await supply(p);
+    await payIn(p, 4_000_000n);
+    expect(await booked(p)).toBe(4_000_000n);
+    expect(await go(p)).toMatchObject({ outcome: "COMPLETED", recipients: 0 });
+
+    const round = await roundOf(p, 1);
+    expect(round).toMatchObject({ status: "COMPLETED", selectionAlgorithm: "igloo-seal-v1", purchaseLamports: 0n, solSpentLamports: 0n });
+    expect(decToBig(round.tokensPurchased)).toBe(2_000_000n);
+    expect(round.eligibleSnapshot).toMatchObject({
+      mode: "BURN",
+      decision: "SEAL",
+      pair: { quoteMint: p.pair.toBase58(), spend: "4000000" },
+      pairLine: null,
+      pairPrice: { quote: "4000000", tokens: "2000000" },
+      burnAmount: "2000000",
+    });
+    // Pair-token amounts are never written under the lamport fields.
+    expect(round.eligibleSnapshot).not.toHaveProperty("price");
+    expect(round.eligibleSnapshot).not.toHaveProperty("line");
+
+    // The pair token left the vault and its books; the coins were bought and destroyed.
+    expect(await quoteTotals(database.db, p.campaignId, p.pair.toBase58())).toMatchObject({ deposited: 4_000_000n, spentOnPurchases: 4_000_000n, converted: 0n });
+    expect(await held(p, p.pair)).toBe(0n);
+    expect(await held(p, p.coin)).toBe(0n);
+    expect(await tokensBurned(database.db, p.campaignId)).toBe(2_000_000n);
+    expect(await supply(p)).toBe(supplyBefore - 2_000_000n);
+
+    // SOL paid the network fees and the rent of the vault's coin account, and nothing else.
+    const sol = await database.db.$queryRaw<Array<{ type: string; total: string }>>`SELECT "type"::text AS type, SUM("amount")::text AS total FROM "LedgerEntry" WHERE "campaignId" = ${p.campaignId} AND "asset"::text = 'SOL' GROUP BY "type" ORDER BY 1`;
+    expect(sol.map((r) => r.type)).toEqual(["ACCOUNT_RENT", "DEPOSIT", "NETWORK_FEE"]);
+    const swap = await database.db.swapExecution.findUniqueOrThrow({ where: { roundId: round.id } });
+    expect(swap).toMatchObject({ adapter: "TEST-FIXTURE-pair-stock", inputLamports: 0n, status: "CONFIRMED", routeSummary: { quoteMint: p.pair.toBase58(), quoteSpend: "4000000" } });
+    await expectBooks(p);
+  });
+
+  it("fractures when the pair token buys more coins than last time, and the next seal burns the locked half too", async () => {
+    const p = await paired();
+    await payIn(p, 4_000_000n);
+    await go(p); // 4,000,000 of the pair token for 2,000,000 coins: the line
+
+    // The coin got cheaper in the pair token: 3,000,000 now buys 3,000,000.
+    p.venue.coinsPer1000 = 1_000n;
+    p.w.clock.ms += 120_000;
+    await payIn(p, 3_000_000n);
+    expect(await go(p)).toMatchObject({ outcome: "COMPLETED" });
+    const second = await roundOf(p, 2);
+    expect(second.selectionAlgorithm).toBe("igloo-fracture-v1");
+    expect(second.eligibleSnapshot).toMatchObject({ decision: "FRACTURE", pairLine: { round: 1, quote: "4000000", tokens: "2000000" }, pairPrice: { quote: "3000000", tokens: "3000000" }, burnAmount: "1500000" });
+    expect(await held(p, p.coin)).toBe(1_500_000n);
+    await expectBooks(p);
+
+    // Same price as the fractured purchase: at the line, so sealed. The new block and the locked half burn.
+    p.w.clock.ms += 120_000;
+    await payIn(p, 1_000_000n);
+    expect(await go(p)).toMatchObject({ outcome: "COMPLETED" });
+    const third = await roundOf(p, 3);
+    expect(third.selectionAlgorithm).toBe("igloo-seal-v1");
+    expect(third.eligibleSnapshot).toMatchObject({ decision: "SEAL", pairLine: { round: 2, quote: "3000000", tokens: "3000000" }, burnAmount: "2500000" });
+    expect(await held(p, p.coin)).toBe(0n);
+    expect(await tokensBurned(database.db, p.campaignId)).toBe(6_000_000n);
+    expect(await quoteTotals(database.db, p.campaignId, p.pair.toBase58())).toMatchObject({ deposited: 8_000_000n, spentOnPurchases: 8_000_000n });
+    await expectBooks(p);
+  });
+
+  it("spends only pair tokens that are on the books, and waits when there are none", async () => {
+    const p = await paired();
+    expect(await go(p)).toEqual({ outcome: "DEFERRED", reason: "NO_PAIR_TOKENS_TO_SPEND" });
+
+    // Tokens that reached the vault but were never read from a transaction are not spent.
+    await send(p, 9_000_000n);
+    p.w.clock.ms += 120_000;
+    expect(await go(p)).toEqual({ outcome: "DEFERRED", reason: "NO_PAIR_TOKENS_TO_SPEND" });
+    expect(await stateOf(p.campaignId)).toBe("AWAITING_FUNDS");
+
+    // A booked payout wakes the campaign, and exactly that much is spent.
+    await payIn(p, 1_000_000n);
+    expect(await stateOf(p.campaignId)).toBe("READY");
+    p.w.clock.ms += 120_000;
+    expect(await go(p)).toMatchObject({ outcome: "COMPLETED" });
+    expect(decToBig((await roundOf(p, 1)).tokensPurchased)).toBe(500_000n);
+    expect(await held(p, p.pair)).toBe(9_000_000n);
+    expect(await booked(p)).toBe(0n);
+  });
+
+  it("refuses the purchase and leaves everything in place: pairing off, no SOL for fees, price impact, a quote that overpromises", async () => {
+    const p = await paired(0n);
+    await payIn(p, 4_000_000n);
+    const untouched = async () => {
+      expect(await held(p, p.pair)).toBe(4_000_000n);
+      expect(await booked(p)).toBe(4_000_000n);
+      expect(await held(p, p.coin)).toBe(0n);
+    };
+    const next = async () => {
+      p.w.clock.ms += 120_000;
+      return go(p);
+    };
+
+    expect(await go(p)).toEqual({ outcome: "DEFERRED", reason: "PAIR_VAULT_NEEDS_SOL" });
+    await ingestSignature(p.w.ctx, await fund(p.w, p.vault, SOL / 20n));
+
+    p.w.ctx.pairingEnabled = false;
+    expect(await next()).toEqual({ outcome: "DEFERRED", reason: "PAIRING_SWITCHED_OFF" });
+    p.w.ctx.pairingEnabled = true;
+
+    const sentBefore = p.w.reader.sent.length;
+    p.venue.priceImpactBps = 900n;
+    expect(await next()).toMatchObject({ outcome: "DEFERRED", reason: expect.stringContaining("price impact 900 bps is over the limit") });
+    p.venue.priceImpactBps = null;
+    expect(await next()).toMatchObject({ outcome: "DEFERRED", reason: expect.stringContaining("price impact is unknown") });
+    p.venue.priceImpactBps = 10n;
+    p.venue.overstateOutputBy = 1n;
+    expect(await next()).toMatchObject({ outcome: "DEFERRED", reason: expect.stringContaining("below the minimum") });
+    p.venue.overstateOutputBy = 0n;
+    p.venue.quoteAgeMs = 60_000;
+    expect(await next()).toMatchObject({ outcome: "DEFERRED", reason: expect.stringContaining("stale") });
+    p.venue.quoteAgeMs = 0;
+    // Nothing was sent for any of these, and nothing moved.
+    expect(p.w.reader.sent.length).toBe(sentBefore);
+    await untouched();
+    const failed = await database.db.distributionRound.findMany({ where: { campaignId: p.campaignId }, orderBy: { number: "asc" } });
+    expect(failed.map((r) => r.status)).toEqual(["FAILED", "FAILED", "FAILED", "FAILED"]);
+
+    expect(await next()).toMatchObject({ outcome: "COMPLETED" });
+    await expectBooks(p);
+  });
+
+  it("a purchase that landed before the worker died is recorded once and never sent again", async () => {
+    const p = await paired();
+    await payIn(p, 4_000_000n);
+    p.w.crashAt.name = "purchase:broadcast";
+    await expect(go(p)).rejects.toBeInstanceOf(SimulatedCrash);
+    expect(await stateOf(p.campaignId)).toBe("PURCHASING");
+    expect(await held(p, p.pair)).toBe(0n); // the purchase did land
+    expect(await booked(p)).toBe(4_000_000n); // and is not on the books yet
+
+    expect(await go(p, "recovery")).toMatchObject({ outcome: "COMPLETED" });
+    expect(await database.db.blockchainTransaction.count({ where: { campaignId: p.campaignId, kind: "SWAP" } })).toBe(1);
+    expect(await database.db.distributionRound.count({ where: { campaignId: p.campaignId } })).toBe(1);
+    expect(await quoteTotals(database.db, p.campaignId, p.pair.toBase58())).toMatchObject({ spentOnPurchases: 4_000_000n });
+    expect(await tokensBurned(database.db, p.campaignId)).toBe(2_000_000n);
+    await expectBooks(p);
+  });
+
+  it("a purchase that was signed but never sent is proven dead before a new one is made", async () => {
+    const p = await paired();
+    await payIn(p, 4_000_000n);
+    p.w.crashAt.name = "purchase:signed";
+    await expect(go(p)).rejects.toBeInstanceOf(SimulatedCrash);
+    expect(await stateOf(p.campaignId)).toBe("PURCHASING");
+    expect(await held(p, p.pair)).toBe(4_000_000n);
+
+    expect(await go(p, "recovery")).toMatchObject({ outcome: "DEFERRED" });
+    expect(await held(p, p.pair)).toBe(4_000_000n);
+    p.w.clock.ms += 120_000;
+    expect(await go(p, "next")).toMatchObject({ outcome: "COMPLETED" });
+    const rounds = await database.db.distributionRound.findMany({ where: { campaignId: p.campaignId }, orderBy: { number: "asc" } });
+    expect(rounds.map((r) => r.status)).toEqual(["FAILED", "COMPLETED"]);
+    expect(await quoteTotals(database.db, p.campaignId, p.pair.toBase58())).toMatchObject({ spentOnPurchases: 4_000_000n });
+    await expectBooks(p);
+  });
+
+  it("stops with a discrepancy when the books claim more of the pair token than the vault holds", async () => {
+    const p = await paired();
+    await payIn(p, 4_000_000n);
+    // An entry with nothing behind it on chain: the books now say 5,000,000, the vault holds 4,000,000.
+    await appendQuoteLedger(database.db, [{ campaignId: p.campaignId, type: "DEPOSIT", mint: p.pair.toBase58(), amount: 1_000_000n, idempotencyKey: `phantom:${p.campaignId}`, source: "TEST" }]);
+
+    // Only what is really there is spent, and the round then refuses to call itself reconciled.
+    expect(await go(p)).toMatchObject({ outcome: "FAILED", error: expect.stringContaining(`pair token ${p.pair.toBase58()} but its books expect at least 1000000`) });
+    expect(await stateOf(p.campaignId)).toBe("FAILED");
+    expect(await quoteTotals(database.db, p.campaignId, p.pair.toBase58())).toMatchObject({ spentOnPurchases: 4_000_000n });
+  });
+
+  it("leaves a SOL-paired coin on the SOL path, untouched by any of this", async () => {
+    const w = world();
+    w.ctx.pairingEnabled = true;
+    const { campaignId, vault } = await register(w);
+    await enroll(w, 3);
+    await ingestSignature(w.ctx, await fund(w, vault, SOL));
+    expect(await run(w, campaignId)).toMatchObject({ outcome: "COMPLETED", recipients: 3 });
+    const round = await database.db.distributionRound.findFirstOrThrow({ where: { campaignId } });
+    expect(round.solSpentLamports).toBeGreaterThan(0n);
+    expect(round.eligibleSnapshot).not.toHaveProperty("pair");
   });
 });
 

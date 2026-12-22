@@ -139,7 +139,17 @@ export async function recordQuoteDeposits(ctx: EngineContext, tx: TxFacts, signa
       const written = await appendQuoteLedger(ctx.db, [
         { campaignId: vault.campaignId, type: "DEPOSIT", mint: deposit.mint, amount: deposit.amount, signature, idempotencyKey: `qdeposit:${vault.campaignId}:${signature}:${deposit.mint}`, source: deposit.source },
       ]);
-      if (written > 0) booked.push({ campaignId: vault.campaignId, mint: deposit.mint, amount: deposit.amount, source: deposit.source });
+      if (written === 0) continue;
+      booked.push({ campaignId: vault.campaignId, mint: deposit.mint, amount: deposit.amount, source: deposit.source });
+      // A waiting campaign whose own pair token just arrived has something to buy with.
+      if (vault.campaign.state === "AWAITING_FUNDS" && !vault.campaign.pauseRequested) {
+        const pump = await ctx.readPumpState(vault.campaign.mint);
+        if (pump.venue !== "NOT_PUMP" && !pump.quoteIsSol && pump.quoteMint === deposit.mint) {
+          await ctx.db
+            .$transaction((db) => transitionCampaign(db, { campaignId: vault.campaignId, from: "AWAITING_FUNDS", to: "READY", trigger: "pair-token deposit" }))
+            .catch(() => undefined); // another worker advanced it first
+        }
+      }
     }
   }
   return booked;

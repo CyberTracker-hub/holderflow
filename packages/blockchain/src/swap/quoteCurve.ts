@@ -27,6 +27,8 @@ export interface QuoteCurveBuy {
   expectedOut: bigint;
   /** The minimum the purchase instruction itself enforces on chain. */
   minOut: bigint;
+  /** How far the price paid is above the curve's price before the purchase, Pump's trading fees included. */
+  priceImpactBps: bigint | null;
 }
 
 /**
@@ -86,5 +88,11 @@ export async function buildQuoteCurveBuy(connection: Connection, input: QuoteCur
   if (encodedSpend !== input.spend) throw new Error(`The purchase instruction would spend ${encodedSpend}, not the ${input.spend} that was asked for`);
   if (minOut > expectedOut) throw new Error("The purchase instruction asks for more tokens than the quote");
 
-  return { instructions, quoteMint, quoteTokenProgram: state.quoteTokenProgram, expectedOut, minOut };
+  // Against the curve's own price before the purchase, the same way the SOL purchase measures it.
+  const vToken = BigInt(bondingCurve.virtualTokenReserves.toString());
+  const vQuote = BigInt(bondingCurve.virtualQuoteReserves.toString());
+  const spotCost = expectedOut * vQuote;
+  const priceImpactBps = spotCost === 0n ? null : ((input.spend * vToken - spotCost) * 10_000n + spotCost - 1n) / spotCost;
+
+  return { instructions, quoteMint, quoteTokenProgram: state.quoteTokenProgram, expectedOut, minOut, priceImpactBps };
 }

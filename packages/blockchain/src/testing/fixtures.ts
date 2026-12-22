@@ -6,12 +6,15 @@ import {
   MINT_SIZE,
   NATIVE_MINT,
   TOKEN_PROGRAM_ID,
+  createApproveInstruction,
   createAssociatedTokenAccountIdempotentInstruction,
+  createBurnCheckedInstruction,
   createCloseAccountInstruction,
   createInitializeAccount3Instruction,
   createInitializeMint2Instruction,
   createMintToInstruction,
   createSyncNativeInstruction,
+  createTransferCheckedInstruction,
   getAssociatedTokenAddressSync,
 } from "@solana/spl-token";
 import { Keypair, PublicKey, SystemProgram, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
@@ -21,6 +24,7 @@ import type { CreatorFeeSource, PendingCreatorFees } from "../feeCollection";
 import type { PumpState } from "../pump";
 import type { KeyStore, SpendLog, VaultKey, VaultSigner } from "../signer";
 import { BaseSwapAdapter, type AdapterRuntime, type SwapQuote, type SwapRequest } from "../swap/adapter";
+import type { PairQuote, PairSwapRequest, PairVenue } from "../swap/pairSwap";
 import type { LiteSvmChainReader } from "./litesvmReader";
 
 export const MEMO_PROGRAM_ID = new PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
@@ -211,6 +215,91 @@ export function withFixtureFeeCollection(core: VaultSigner, keys: KeyStore): Vau
     supports: async () => true,
     sign: async (request) => {
       if (request.intent.kind !== "COLLECT_FEES") return core.sign(request);
+      const key = await keys.load(request.keyId);
+      if (!key) throw new Error("unknown key");
+      const message = VersionedTransaction.deserialize(Buffer.from(request.transaction, "base64")).message;
+      return bs58.encode(nacl.sign.detached(message.serialize(), key.secretKey));
+    },
+  };
+}
+
+/**
+ * TEST FIXTURE — a venue for a coin paired with a token other than SOL. Pump.fun's program
+ * cannot run in the local VM, so a stock of the coin held by someone else, which the vault may
+ * draw on, stands in for the bonding curve: a purchase moves coins from the stock into the
+ * vault's own token account and destroys the pair tokens spent, in a transaction only the vault
+ * signs. Pair tokens really leave the vault and coins really arrive, so quoting, simulation,
+ * the limits, signing order, confirmation, settlement and the books run as in production.
+ * The instruction rules of a real purchase are tested on their own (packages/security).
+ */
+export class FixturePairVenue implements PairVenue {
+  readonly name = "TEST-FIXTURE-pair-stock";
+  priceImpactBps: bigint | null = 10n;
+  /** Coins handed over per 1,000 base units of the pair token: the fixture's price. */
+  coinsPer1000 = 500n;
+  /** When set, the quote promises more than the transaction delivers. */
+  overstateOutputBy = 0n;
+  quoteAgeMs = 0;
+  private stock: PublicKey | null = null;
+
+  constructor(
+    private readonly reader: LiteSvmChainReader,
+    readonly quoteMint: PublicKey,
+    private readonly decimals = 6,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  supports(pump: PumpState): boolean {
+    return !pump.quoteIsSol;
+  }
+
+  /** Lets `vault` draw coins from `holder`'s account of `mint`. */
+  async open(holder: Keypair, mint: PublicKey, vault: PublicKey): Promise<void> {
+    this.stock = getAssociatedTokenAddressSync(mint, holder.publicKey, true);
+    await sendTestTransaction(this.reader, holder, [createApproveInstruction(this.stock, vault, holder.publicKey, 2n ** 63n)]);
+  }
+
+  async quote(request: PairSwapRequest): Promise<PairQuote> {
+    if (!this.stock) throw new Error("the fixture venue has no stock");
+    const out = (request.spend * this.coinsPer1000) / 1_000n;
+    const vaultAta = getAssociatedTokenAddressSync(request.mint, request.vault, true, request.tokenProgram);
+    const quoteAta = getAssociatedTokenAddressSync(this.quoteMint, request.vault, true);
+    return {
+      venue: this.name,
+      quoteMint: this.quoteMint,
+      quoteTokenProgram: TOKEN_PROGRAM_ID,
+      spend: request.spend,
+      expectedOut: out + this.overstateOutputBy,
+      minOut: out + this.overstateOutputBy,
+      priceImpactBps: this.priceImpactBps,
+      fetchedAtMs: this.now() - this.quoteAgeMs,
+      instructions: [
+        createAssociatedTokenAccountIdempotentInstruction(request.vault, vaultAta, request.vault, request.mint),
+        createTransferCheckedInstruction(this.stock, request.mint, vaultAta, request.vault, out, this.decimals),
+        createBurnCheckedInstruction(quoteAta, this.quoteMint, request.vault, request.spend, this.decimals),
+        new TransactionInstruction({ programId: MEMO_PROGRAM_ID, keys: [], data: Buffer.from("holderflow test pair venue") }),
+      ],
+      venuePrograms: [MEMO_PROGRAM_ID.toBase58()],
+    };
+  }
+
+  /** The fixture's own instructions are not a real venue's; the production rules are tested separately. */
+  validate(): [] {
+    return [];
+  }
+}
+
+/**
+ * TEST FIXTURE — a signer that signs pair purchases without the production policy, because the
+ * fixture venue above is not a venue program. Everything else goes to the signer it wraps. The
+ * production policy and effect limits for pair purchases are tested on their own.
+ */
+export function withFixturePairSwap(core: VaultSigner, keys: KeyStore): VaultSigner {
+  return {
+    createVault: (label, refundAddress) => core.createVault(label, refundAddress),
+    supports: async () => true,
+    sign: async (request) => {
+      if (request.intent.kind !== "QUOTE_SWAP") return core.sign(request);
       const key = await keys.load(request.keyId);
       if (!key) throw new Error("unknown key");
       const message = VersionedTransaction.deserialize(Buffer.from(request.transaction, "base64")).message;

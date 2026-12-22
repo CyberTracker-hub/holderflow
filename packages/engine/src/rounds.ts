@@ -1,15 +1,21 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  MAX_PAIR_TX_COST_LAMPORTS,
   amountFor,
   estimateFeeLamports,
   sendBurn,
   packBatches,
   readTokenBalances,
+  reconcilePairSettlement,
   reconcileSwapSettlement,
+  runPairSwap,
   runSwap,
   sendDistributionBatch,
   waitForConfirmation,
   type DistributionParams,
+  type PairSettlement,
+  type PairVenue,
+  type PumpState,
   type Settlement,
   type SwapAdapter,
   type SwapRequest,
@@ -29,18 +35,20 @@ import {
 import {
   acquireCampaignLock,
   appendLedger,
+  appendQuoteLedger,
   appendTokenBurn,
   bigToDec,
   decToBig,
   lamportsSpentSince,
   ledgerBalance,
+  quoteBalance,
   releaseCampaignLock,
   transitionCampaign,
   writeAudit,
   type DbTx,
   Prisma,
 } from "@holderflow/database";
-import { TOKEN_2022_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { PublicKey } from "@solana/web3.js";
 import type { EngineContext } from "./context";
 import { buildEligibleSet, buildHolderSet, optedOutWallets, type EligibleSet, type HolderSet } from "./eligibility";
@@ -79,6 +87,25 @@ export interface BurnSnapshot {
   /** Tokens in the vault after the purchase, before the burn. */
   lockedBefore?: string;
   burnAmount?: string;
+  /**
+   * Set on a round of a coin paired with something other than SOL: the pair token and how much
+   * of it the round set out to spend. Such a round spends no SOL on the purchase, so `line` and
+   * `price` (which are in lamports) stay unset and the two fields below carry the same facts in
+   * the pair token's base units.
+   */
+  pair?: { quoteMint: string; quoteTokenProgram: string; spend: string };
+  pairLine?: { round: number; quote: string; tokens: string } | null;
+  pairPrice?: { quote: string; tokens: string };
+}
+
+/** What a pair round decided at its start and needs for the purchase. Lives only in the worker that started the round. */
+interface PairPlan {
+  venue: PairVenue;
+  quoteMint: PublicKey;
+  quoteTokenProgram: PublicKey;
+  spend: bigint;
+  /** SOL the purchase transaction may cost the vault: network fee and account rent. */
+  maxLamportsOut: bigint;
 }
 
 /** Recorded as the round's selection algorithm when holders are paid in proportion to their balance. */
@@ -94,7 +121,8 @@ type LoadedRound = Prisma.DistributionRoundGetPayload<{ include: { swap: true } 
 type PurchaseResolution =
   | { status: "REJECTED"; reason: string; adapter: string | null }
   | { status: "EXPIRED" | "FAILED" | "AMBIGUOUS"; signature: string }
-  | { status: "CONFIRMED"; settlement: Settlement };
+  | { status: "CONFIRMED"; settlement: Settlement }
+  | { status: "CONFIRMED_PAIR"; settlement: PairSettlement };
 
 /**
  * Runs — or resumes — one distribution round for a campaign.
@@ -122,6 +150,7 @@ class RoundRunner {
   private freshRoundId: string | null = null;
   private plan: Extract<RoundPlan, { kind: "EXECUTE" }> | null = null;
   private adapter: SwapAdapter | null = null;
+  private pairPlan: PairPlan | null = null;
   private finished: RoundResult | null = null;
   private readonly isolate = new Set<string>();
   private expiredBatches = 0;
@@ -269,6 +298,10 @@ class RoundRunner {
       }
     }
 
+    // A coin paired with something other than SOL is bought with that token, not with SOL.
+    const pump = await ctx.readPumpState(c.mint);
+    if (pump.venue !== "NOT_PUMP" && !pump.quoteIsSol) return this.startPairRound(c, pump);
+
     const { vault, tokenProgram, vaultAta } = this.keys(c);
     const balance = await ctx.reader.getBalance(vault);
     await ctx.db.campaignVault.update({ where: { campaignId: c.id }, data: { confirmedBalanceLamports: balance, balanceObservedAt: now } });
@@ -293,7 +326,6 @@ class RoundRunner {
       return this.defer(c, daily ? "DAILY_LIMIT_REACHED" : "BELOW_MINIMUM_BALANCE", !daily);
     }
 
-    const pump = await ctx.readPumpState(c.mint);
     const adapter = ctx.adapters.find((a) => a.supports(pump));
     if (!adapter) return this.defer(c, "NO_SUPPORTED_ROUTE", false);
 
@@ -388,11 +420,150 @@ class RoundRunner {
     return null;
   }
 
+  // ───────────────────────────── paired coins ─────────────────────────────
+
+  /**
+   * Starts a round for a coin paired with something other than SOL. The round spends the pair
+   * token the vault holds and has on its books, all of it, on the vault's own coin; SOL only
+   * pays the network fees and the rent of token accounts. What follows the purchase (Seal or
+   * Fracture, the burn, reconciliation) is the same path every round takes.
+   *
+   * The per-round and per-day SOL limits do not apply: they are in SOL and the purchase is not.
+   * The price-impact and slippage limits apply as they do to a SOL purchase.
+   */
+  private async startPairRound(c: LoadedCampaign, pump: PumpState): Promise<RoundResult | null> {
+    const { ctx } = this;
+    const now = ctx.now();
+    if (!ctx.pairingEnabled) return this.defer(c, "PAIRING_SWITCHED_OFF", false);
+    if (ctx.recipientMode !== "BURN") return this.defer(c, "PAIR_NEEDS_BURN_MODE", false);
+    if (!(await ctx.signer.supports?.("pair-tokens")) || !(await ctx.signer.supports?.("burn"))) return this.defer(c, "SIGNER_NEEDS_UPDATE", false);
+    const venue = ctx.pairVenue;
+    if (!pump.quoteMint || !venue || !venue.supports(pump)) return this.defer(c, "NO_SUPPORTED_ROUTE", false);
+
+    const { vault, tokenProgram, vaultAta } = this.keys(c);
+    const quoteMint = new PublicKey(pump.quoteMint);
+    const quoteMintAccount = await ctx.reader.getAccount(quoteMint);
+    if (!quoteMintAccount || !(quoteMintAccount.owner.equals(TOKEN_PROGRAM_ID) || quoteMintAccount.owner.equals(TOKEN_2022_PROGRAM_ID))) return this.defer(c, "PAIR_TOKEN_NOT_READABLE", false);
+    const quoteTokenProgram = quoteMintAccount.owner;
+
+    const balance = await ctx.reader.getBalance(vault);
+    await ctx.db.campaignVault.update({ where: { campaignId: c.id }, data: { confirmedBalanceLamports: balance, balanceObservedAt: now } });
+
+    // Only what is both in the vault and on the books is spent: never a token that has not been booked.
+    const held = (await readTokenBalances(ctx.reader, quoteMint, quoteTokenProgram, [vault.toBase58()])).get(vault.toBase58()) ?? 0n;
+    const booked = await quoteBalance(ctx.db, c.id, quoteMint.toBase58());
+    const spend = minBig(held, booked);
+    if (spend <= 0n) return this.defer(c, "NO_PAIR_TOKENS_TO_SPEND", true);
+
+    // SOL: the purchase's fee, the vault's own coin account if it is not open yet, two burns'
+    // fees, and what the vault must keep to stay a live account.
+    const accountSize = tokenProgram.equals(TOKEN_2022_PROGRAM_ID) ? 170 : 165;
+    const [rent, vaultAtaAccount, keepAlive] = await Promise.all([ctx.reader.getMinimumBalanceForRentExemption(accountSize), ctx.reader.getAccount(vaultAta), ctx.reader.getMinimumBalanceForRentExemption(0)]);
+    const purchaseFee = estimateFeeLamports(SWAP_CU_ESTIMATE, ctx.limits.maxPriorityFeeMicroLamports);
+    const burnFeeReserve = 2n * estimateFeeLamports(BURN_CU_ESTIMATE, ctx.limits.maxPriorityFeeMicroLamports);
+    const free = balance - burnFeeReserve - keepAlive;
+    if (free < purchaseFee + (vaultAtaAccount ? 0n : rent)) return this.defer(c, "PAIR_VAULT_NEEDS_SOL", false);
+    // The purchase may also have to open a pair-token account for Pump.fun's fee recipient. Whether
+    // it does is seen in the simulation, which is held to this ceiling; the signer has its own.
+    const maxLamportsOut = minBig(free, MAX_PAIR_TX_COST_LAMPORTS);
+
+    const snapshot: BurnSnapshot = {
+      mode: "BURN",
+      takenAt: now.toISOString(),
+      candidatesExamined: 0,
+      eligible: [],
+      excluded: {},
+      pair: { quoteMint: quoteMint.toBase58(), quoteTokenProgram: quoteTokenProgram.toBase58(), spend: spend.toString() },
+    };
+    const round = await ctx.db.$transaction(async (db) => {
+      if (c.state === "AWAITING_FUNDS") await transitionCampaign(db, { campaignId: c.id, from: "AWAITING_FUNDS", to: "READY", trigger: "pair tokens available", jobId: this.options.jobId });
+      const updated = await db.campaign.update({ where: { id: c.id }, data: { roundCount: { increment: 1 }, lastEvaluatedAt: now, lastDeferReason: null } });
+      const created = await db.distributionRound.create({
+        data: {
+          campaignId: c.id,
+          number: updated.roundCount,
+          status: "PLANNED",
+          trigger: this.options.trigger,
+          // SOL figures of this round: what the vault can pay costs with. No SOL goes to the purchase.
+          availableLamports: free,
+          budgetLamports: maxLamportsOut + burnFeeReserve,
+          purchaseLamports: 0n,
+          eligibleCount: 0,
+          plannedRecipients: 0,
+          eligibleSnapshot: snapshot as unknown as Prisma.InputJsonValue,
+          startedAt: now,
+        },
+      });
+      await transitionCampaign(db, { campaignId: c.id, from: "READY", to: "QUOTING", trigger: this.options.trigger, jobId: this.options.jobId, roundId: created.id });
+      return created;
+    });
+
+    this.freshRoundId = round.id;
+    this.pairPlan = { venue, quoteMint, quoteTokenProgram, spend, maxLamportsOut };
+    await ctx.events.publish({ type: "round.started", campaignId: c.id, mint: c.mint, symbol: c.token.symbol, data: { round: round.number, plannedRecipients: 0 } });
+    return null;
+  }
+
+  /** The purchase of a pair round. Same order as the SOL purchase: the signature is stored before anything is sent. */
+  private async purchasePair(c: LoadedCampaign, round: LoadedRound, plan: PairPlan): Promise<RoundResult | null> {
+    const { ctx } = this;
+    const settings = c.settings!;
+    const { vault, mint, tokenProgram } = this.keys(c);
+    const maxSlippageBps = minBig(BigInt(settings.slippageBps), ctx.limits.maxSlippageBps);
+
+    const outcome = await runPairSwap({
+      runtime: { reader: ctx.reader, signer: ctx.signer, ...(ctx.sleep ? { sleep: ctx.sleep } : {}) },
+      venue: plan.venue,
+      request: { vault, mint, tokenProgram, quoteMint: plan.quoteMint, spend: plan.spend, slippageBps: maxSlippageBps, maxPriorityFeeMicroLamports: ctx.limits.maxPriorityFeeMicroLamports, maxComputeUnits: ctx.limits.maxComputeUnits },
+      policy: { maxPriceImpactBps: minBig(BigInt(settings.maxPriceImpactBps), ctx.limits.maxPriceImpactBps), maxSlippageBps, maxQuoteAgeMs: ctx.limits.maxQuoteAgeMs },
+      keyId: c.vault!.signerKeyId,
+      campaignId: c.id,
+      roundId: round.id,
+      maxLamportsOut: plan.maxLamportsOut,
+      now: () => ctx.now().getTime(),
+      onQuoted: async (quote) => {
+        await ctx.db.swapExecution.create({
+          data: {
+            campaignId: c.id,
+            roundId: round.id,
+            adapter: quote.venue,
+            // No SOL is spent on this purchase; what it spends is in routeSummary and, once it lands, in the pair-token books.
+            inputLamports: 0n,
+            expectedOut: bigToDec(quote.expectedOut),
+            minOut: bigToDec(quote.minOut),
+            priceImpactBps: quote.priceImpactBps === null ? null : Number(quote.priceImpactBps),
+            slippageBps: Number(maxSlippageBps),
+            quoteFetchedAt: new Date(quote.fetchedAtMs),
+            routeSummary: { hops: 1, venues: quote.venue, quoteMint: quote.quoteMint.toBase58(), quoteSpend: quote.spend.toString() },
+            status: "QUOTED",
+          },
+        });
+      },
+      onSigned: async (signature, lastValidBlockHeight) => {
+        await this.transition("QUOTING", "PURCHASING", "purchase signed", async (db) => {
+          await db.swapExecution.update({ where: { roundId: round.id }, data: { status: "SUBMITTED", signature } });
+          await db.blockchainTransaction.create({
+            data: { signature, campaignId: c.id, roundId: round.id, kind: "SWAP", status: "SUBMITTED", lastValidBlockHeight: BigInt(lastValidBlockHeight), submittedAt: ctx.now() },
+          });
+          await db.distributionRound.update({ where: { id: round.id }, data: { status: "PURCHASING" } });
+        }, round.id);
+        await ctx.checkpoint?.("purchase:signed");
+      },
+    });
+    await ctx.checkpoint?.("purchase:broadcast");
+
+    if (outcome.status === "REJECTED") return this.resolvePurchase(c, round, { status: "REJECTED", reason: outcome.reason, adapter: plan.venue.name });
+    if (outcome.status === "CONFIRMED") return this.resolvePurchase(c, round, { status: "CONFIRMED_PAIR", settlement: outcome.settlement });
+    return this.resolvePurchase(c, round, { status: outcome.status, signature: outcome.signature });
+  }
+
   // ───────────────────────────── stage 2: purchase ─────────────────────────────
 
   private async purchase(c: LoadedCampaign): Promise<RoundResult | null> {
     const { ctx } = this;
     const round = await this.currentRound();
+
+    if (round.id === this.freshRoundId && this.pairPlan) return this.purchasePair(c, round, this.pairPlan);
 
     if (round.id !== this.freshRoundId || !this.plan || !this.adapter) {
       // A previous worker died while quoting. The signature is persisted in the same
@@ -470,6 +641,11 @@ class RoundRunner {
     const confirmation = await waitForConfirmation({ reader: ctx.reader, sleep: ctx.sleep, confirmTimeoutMs: 20_000 }, signature, Number(txRow.lastValidBlockHeight ?? 0n));
     if (confirmation === "UNKNOWN") return this.resolvePurchase(c, round, { status: "AMBIGUOUS", signature });
     if (confirmation !== "CONFIRMED") return this.resolvePurchase(c, round, { status: confirmation, signature });
+    const pair = (round.eligibleSnapshot as unknown as BurnSnapshot | null)?.pair;
+    if (pair) {
+      const paid = await reconcilePairSettlement(ctx.reader, signature, { ...this.keys(c), quoteMint: new PublicKey(pair.quoteMint), quoteTokenProgram: new PublicKey(pair.quoteTokenProgram) });
+      return this.resolvePurchase(c, round, paid ? { status: "CONFIRMED_PAIR", settlement: paid } : { status: "AMBIGUOUS", signature });
+    }
     const settlement = await reconcileSwapSettlement(ctx.reader, signature, this.keys(c));
     return this.resolvePurchase(c, round, settlement ? { status: "CONFIRMED", settlement } : { status: "AMBIGUOUS", signature });
   }
@@ -516,6 +692,32 @@ class RoundRunner {
         await db.campaign.update({ where: { id: c.id }, data: { nextEligibleAt: retryAt } });
       }, round.id);
       return { outcome: "FAILED", roundId: round.id, error: "purchase transaction failed on-chain" };
+    }
+
+    if (resolution.status === "CONFIRMED_PAIR") {
+      // Paid with the pair token: no SOL went to the purchase. The pair token leaves the pair-token
+      // books, the coins enter the token books, and SOL is booked only for the fee and for rent.
+      const p = resolution.settlement;
+      await this.transition("PURCHASING", "PURCHASE_CONFIRMED", "purchase confirmed", async (db) => {
+        await appendLedger(db, [
+          { campaignId: c.id, roundId: round.id, type: "SWAP_TOKEN_IN", asset: "TOKEN", amount: p.tokensReceived, signature: p.signature, idempotencyKey: `swap:${p.signature}:token` },
+          { campaignId: c.id, roundId: round.id, type: "NETWORK_FEE", asset: "SOL", amount: -p.feeLamports, signature: p.signature, idempotencyKey: `fee:${p.signature}` },
+          { campaignId: c.id, roundId: round.id, type: "ACCOUNT_RENT", asset: "SOL", amount: -p.rentLamports, signature: p.signature, idempotencyKey: `rent:${p.signature}`, memo: "token accounts opened by the purchase" },
+        ]);
+        await appendQuoteLedger(db, [{ campaignId: c.id, roundId: round.id, type: "SWAP_OUT", mint: p.quoteMint, amount: -p.quoteSpent, signature: p.signature, idempotencyKey: `qswap:${p.signature}` }]);
+        await db.swapExecution.update({ where: { roundId: round.id }, data: { status: "CONFIRMED", actualOut: bigToDec(p.tokensReceived) } });
+        await db.blockchainTransaction.update({
+          where: { signature: p.signature },
+          data: { status: "CONFIRMED", slot: BigInt(p.slot), blockTime: p.blockTime ? new Date(p.blockTime * 1000) : null, feeLamports: p.feeLamports, confirmedAt: now },
+        });
+        await db.distributionRound.update({
+          where: { id: round.id },
+          data: { status: "PURCHASED", solSpentLamports: 0n, tokensPurchased: bigToDec(p.tokensReceived), feesLamports: { increment: p.feeLamports }, rentLamports: { increment: p.rentLamports } },
+        });
+      }, round.id);
+      // No event: the site does not show pair-token amounts yet (see docs/PAIRING.md, step 7).
+      await ctx.checkpoint?.("purchase:settled");
+      return null;
     }
 
     if (resolution.status !== "CONFIRMED") throw new Error(`Unhandled purchase resolution ${resolution.status}`);
@@ -658,13 +860,32 @@ class RoundRunner {
   private async decideFreeze(c: LoadedCampaign, round: LoadedRound, snapshot: BurnSnapshot, available: bigint): Promise<RoundResult | null> {
     const { ctx } = this;
     const bought = decToBig(round.tokensPurchased) ?? 0n;
-    const spent = round.solSpentLamports ?? 0n;
-    const previous = await ctx.db.distributionRound.findFirst({
-      where: { campaignId: c.id, number: { lt: round.number }, status: "COMPLETED", tokensPurchased: { gt: 0 }, solSpentLamports: { gt: 0n } },
-      orderBy: { number: "desc" },
-      select: { number: true, solSpentLamports: true, tokensPurchased: true },
-    });
-    const line = previous ? { round: previous.number, lamports: previous.solSpentLamports!, tokens: decToBig(previous.tokensPurchased)! } : null;
+    // What this purchase cost and what the previous one cost, in the same unit: lamports for a
+    // SOL-paired coin, the pair token's base units for a paired one. A coin's pair never changes.
+    let spent: bigint;
+    let line: { round: number; lamports: bigint; tokens: bigint } | null;
+    if (snapshot.pair) {
+      const mint = snapshot.pair.quoteMint;
+      const [mine] = await ctx.db.$queryRaw<Array<{ spent: string | null }>>(
+        Prisma.sql`SELECT SUM(-"amount")::text AS spent FROM "QuoteLedgerEntry" WHERE "roundId" = ${round.id} AND "type" = 'SWAP_OUT' AND "mint" = ${mint}`,
+      );
+      spent = BigInt(mine?.spent ?? "0");
+      const [before] = await ctx.db.$queryRaw<Array<{ number: number; spent: string; tokens: string }>>(
+        Prisma.sql`SELECT r."number", SUM(-q."amount")::text AS spent, r."tokensPurchased"::text AS tokens
+                   FROM "DistributionRound" r JOIN "QuoteLedgerEntry" q ON q."roundId" = r."id" AND q."type" = 'SWAP_OUT' AND q."mint" = ${mint}
+                   WHERE r."campaignId" = ${c.id} AND r."number" < ${round.number} AND r."status"::text = 'COMPLETED' AND r."tokensPurchased" > 0
+                   GROUP BY r."id" HAVING SUM(-q."amount") > 0 ORDER BY r."number" DESC LIMIT 1`,
+      );
+      line = before ? { round: before.number, lamports: BigInt(before.spent), tokens: BigInt(before.tokens) } : null;
+    } else {
+      spent = round.solSpentLamports ?? 0n;
+      const previous = await ctx.db.distributionRound.findFirst({
+        where: { campaignId: c.id, number: { lt: round.number }, status: "COMPLETED", tokensPurchased: { gt: 0 }, solSpentLamports: { gt: 0n } },
+        orderBy: { number: "desc" },
+        select: { number: true, solSpentLamports: true, tokensPurchased: true },
+      });
+      line = previous ? { round: previous.number, lamports: previous.solSpentLamports!, tokens: decToBig(previous.tokensPurchased)! } : null;
+    }
     // price now >= line  <=>  spent / bought >= line.lamports / line.tokens
     const sealed = !line || spent * line.tokens >= line.lamports * bought;
     const burnAmount = minBig(available, sealed ? available : bought / 2n);
@@ -672,8 +893,9 @@ class RoundRunner {
     const decision = {
       ...snapshot,
       decision: sealed ? "SEAL" : "FRACTURE",
-      line: line ? { round: line.round, lamports: line.lamports.toString(), tokens: line.tokens.toString() } : null,
-      price: { lamports: spent.toString(), tokens: bought.toString() },
+      ...(snapshot.pair
+        ? { pairLine: line ? { round: line.round, quote: line.lamports.toString(), tokens: line.tokens.toString() } : null, pairPrice: { quote: spent.toString(), tokens: bought.toString() } }
+        : { line: line ? { round: line.round, lamports: line.lamports.toString(), tokens: line.tokens.toString() } : null, price: { lamports: spent.toString(), tokens: bought.toString() } }),
       lockedBefore: available.toString(),
       burnAmount: burnAmount.toString(),
     } satisfies BurnSnapshot;
@@ -994,6 +1216,15 @@ class RoundRunner {
     const problems: string[] = [];
     if (lamports < book.sol) problems.push(`vault holds ${lamports} lamports but the ledger expects at least ${book.sol}`);
     if (tokens < book.token) problems.push(`vault holds ${tokens} token units but the ledger expects at least ${book.token}`);
+    // A pair round also answers for the pair token: the vault must hold at least what its books say.
+    const pair = (round.eligibleSnapshot as unknown as BurnSnapshot | null)?.pair;
+    if (pair) {
+      const [heldPair, bookedPair] = await Promise.all([
+        readTokenBalances(ctx.reader, new PublicKey(pair.quoteMint), new PublicKey(pair.quoteTokenProgram), [vault.toBase58()]).then((m) => m.get(vault.toBase58()) ?? 0n),
+        quoteBalance(ctx.db, c.id, pair.quoteMint),
+      ]);
+      if (heldPair < bookedPair) problems.push(`vault holds ${heldPair} units of pair token ${pair.quoteMint} but its books expect at least ${bookedPair}`);
+    }
 
     if (problems.length) {
       const error = `Reconciliation discrepancy: ${problems.join("; ")}`;

@@ -103,9 +103,55 @@ it is the most liquid and the easiest to convert to $igloo. In the order it shou
      Tested: booking from a real token transfer in the local VM; the decisions for a paired coin.
      **Not tested end to end**: a real Pump.fun payout in a pair token through our signer (Pump's
      program cannot run in the local VM). The site publishes no event for these deposits yet.
-   - 4b. Purchase: buy the coin with the pair token through the signer's `QUOTE_SWAP`, with the
-     same recovery of unconfirmed transactions the SOL purchase has. Not built.
-   - 4c. Seal or fracture with the price measured in the pair token, burn, finish the round. Not built.
+   - ~~4b. Purchase.~~ Done. A round of a paired coin (`startPairRound`, `purchasePair` in
+     `packages/engine/src/rounds.ts`; the pipeline is `runPairSwap` in
+     `packages/blockchain/src/swap/pairSwap.ts`) spends the pair token the vault both holds and
+     has on its books, all of it, on the vault's own coin, through the signer's `QUOTE_SWAP`.
+     Same order as the SOL purchase: quote, instruction rules, simulation, limits (pair token out
+     at most what was asked, coins in at least the minimum, SOL cost within what is set aside),
+     signature stored before broadcast, confirmation, settlement read from the landed
+     transaction. An unconfirmed purchase is resolved from its stored signature and never sent
+     again. On the books: the coins enter the token books, the pair token leaves the pair-token
+     books (`SWAP_OUT`, tied to the round), and SOL is booked only for the network fee and rent.
+     The round's SOL columns stay true: `purchaseLamports` and `solSpentLamports` are 0.
+   - ~~4c. Seal or fracture.~~ Done. The price is this round's pair tokens spent per coin bought,
+     against the previous completed round's, both from the pair-token books. The decision, the
+     burn and the reconciliation are the existing code; reconciliation now also requires the
+     vault to hold at least the pair tokens its books say. The round's snapshot records
+     `pair`, `pairLine` and `pairPrice`; the lamport fields `line` and `price` are left unset.
+
+   What a pair round does **not** have:
+   - The per-round and per-day SOL limits (`maxRoundLamports`, the 0.5 SOL cap on $igloo, daily
+     limits) do not apply: they are in SOL. Price impact and slippage limits apply.
+   - A purchase refused for price impact is not made smaller and retried (same as the SOL path).
+   - No `swap.confirmed` event and no pair figures on the site or in the API: step 7. Until then
+     the API reports `line: null, price: null` for a pair round's decision.
+   - The vault needs SOL for fees and rent and earns none: it must be funded at launch, and
+     refilled by converting a little of the pair token (step 5). Without SOL the round waits
+     (`PAIR_VAULT_NEEDS_SOL`).
+   - After bond: no route yet (`NO_SUPPORTED_ROUTE`), step 6.
+
+   Tested (local VM, `TEST FIXTURE` venue: a stock of the coin stands in for the curve; the
+   fixture signer signs the purchase without the production rules, which are tested in
+   `packages/security` and `packages/blockchain/src/pairSigner.test.ts`):
+   first block sealed and burned with no SOL on the purchase; fracture then seal by the
+   pair-token price; only booked pair tokens are spent; refusals for pairing off, no SOL, price
+   impact (over and unknown), an overpromising quote and a stale quote leave everything in
+   place; a landed purchase is recorded once after a crash; a signed-but-unsent purchase is
+   proven dead first; a books/chain discrepancy in the pair token fails the round; a SOL-paired
+   coin stays on the SOL path. All three books (SOL, coin, pair token) equal the chain after
+   every completed round.
+
+   Tested against real Pump.fun state: the purchase built from the recorded mainnet accounts
+   passes the pair purchase rules (`pairing.test.ts`). **Simulated on mainnet 2026-12-22**
+   (slot 484607044, read-only, nothing sent): the transaction exactly as the pipeline builds it
+   (compute-unit limit + Pump's three instructions, version 0), with a PUMP holder as the buyer:
+   no error, 93,710 compute units, the buyer's PUMP fell by exactly 10.000000, 16,242.453410
+   coins arrived (equal to the quote), and it cost 772,350 lamports of SOL in fee and rent.
+
+   **Not tested**: a real purchase signed by our signer and sent (nothing has been sent on
+   mainnet); a pair token with a transfer fee or transfer hook other than PUMP; a full round
+   on mainnet.
 5. **The central 30%.** It arrives in the pair token. It has to be converted to $igloo before it can be burned:
    a new, narrowly bounded signer intent, and a route that exists for every pair (thin pairs may have none).
 6. **After the curve.** A paired coin's pool is paired with the same token. Collection and purchases there are
