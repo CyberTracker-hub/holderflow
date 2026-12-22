@@ -1,4 +1,4 @@
-import { JupiterAdapter, PumpCreatorFeeSource, PumpCurveAdapter, PumpPairCurveVenue, RemoteSigner, Web3ChainReader, readPumpState, type SignRequest, type SwapAdapter, type VaultSigner } from "@holderflow/blockchain";
+import { JupiterAdapter, JupiterPairConverter, PumpCreatorFeeSource, PumpCurveAdapter, PumpPairCurveVenue, RemoteSigner, Web3ChainReader, readPumpState, readSupportedQuotes, type SignRequest, type SwapAdapter, type VaultSigner } from "@holderflow/blockchain";
 import { executionBlocks, type Env } from "@holderflow/config";
 import { createDb, getSwitches, type Db } from "@holderflow/database";
 import { Redis } from "ioredis";
@@ -40,6 +40,14 @@ export function createRuntime(env: Env, logger: Logger): Runtime {
   const adapters: SwapAdapter[] = [new PumpCurveAdapter(adapterRuntime, reader.connection)];
   if (env.JUPITER_API_KEY) adapters.push(new JupiterAdapter(adapterRuntime, { baseUrl: env.JUPITER_API_URL, apiKey: env.JUPITER_API_KEY }));
   else inactive.push("Jupiter (JUPITER_API_KEY missing): migrated tokens have no purchase route");
+  if (env.PAIRING_ENABLED && !env.JUPITER_API_KEY) inactive.push("Jupiter (JUPITER_API_KEY missing): pair tokens cannot be exchanged for SOL");
+  // Pump.fun's own list of pair tokens, read from chain and kept for ten minutes.
+  let pairListCache: { at: number; mints: ReadonlySet<string> } | null = null;
+  const pairList = async (): Promise<ReadonlySet<string>> => {
+    if (pairListCache && Date.now() - pairListCache.at < 600_000) return pairListCache.mints;
+    pairListCache = { at: Date.now(), mints: new Set((await readSupportedQuotes(reader)).map((q) => q.mint)) };
+    return pairListCache.mints;
+  };
   if (!env.HELIUS_WEBHOOK_SECRET) inactive.push("Helius webhooks (HELIUS_WEBHOOK_SECRET missing): deposits are found by RPC polling only");
 
   const ctx: EngineContext = {
@@ -62,7 +70,8 @@ export function createRuntime(env: Env, logger: Logger): Runtime {
     feeSource: new PumpCreatorFeeSource(reader.connection, { pairing: env.PAIRING_ENABLED }),
     refundsEnabled: env.CREATOR_REFUNDS_ENABLED,
     pairingEnabled: env.PAIRING_ENABLED,
-    ...(env.PAIRING_ENABLED ? { pairVenue: new PumpPairCurveVenue(reader.connection) } : {}),
+    ...(env.PAIRING_ENABLED ? { pairVenue: new PumpPairCurveVenue(reader.connection), pairList } : {}),
+    ...(env.PAIRING_ENABLED && env.JUPITER_API_KEY ? { pairConverter: new JupiterPairConverter({ baseUrl: env.JUPITER_API_URL, apiKey: env.JUPITER_API_KEY }) } : {}),
     central: { mainMint: env.MAIN_TOKEN_MINT ?? null, shareBps: env.CENTRAL_FEE_SHARE_BPS },
     network: env.NEXT_PUBLIC_SOLANA_NETWORK,
     executionBlocks: async () => executionBlocks(env, await getSwitches(db)),

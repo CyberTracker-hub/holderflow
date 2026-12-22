@@ -1,6 +1,6 @@
 import { loadEnv } from "@holderflow/config";
 import type { Prisma } from "@holderflow/database";
-import { MIN_AUTO_REFUND_LAMPORTS, collectCreatorFees, createRuntime, ingestSignature, refundToCreator, runCampaignRound } from "@holderflow/engine";
+import { MIN_AUTO_REFUND_LAMPORTS, collectCreatorFees, convertPairTokens, createRuntime, ingestSignature, refundToCreator, runCampaignRound } from "@holderflow/engine";
 import { QUEUES, type RefundJob, type RoundJob, type VerifySignatureJob } from "@holderflow/types";
 import { Queue, Worker, type Job } from "bullmq";
 import pino from "pino";
@@ -163,6 +163,17 @@ async function collectFees(): Promise<void> {
         }
       } catch (error) {
         logger.warn({ campaignId: campaign.id, error: String(error) }, "fee collection failed");
+      }
+      // Pair tokens a vault holds and does not buy its coin with (or needs as SOL for fees) are exchanged. Off unless pairing is on.
+      if (ctx.pairingEnabled) {
+        try {
+          const converted = await convertPairTokens(ctx, campaign.id, { jobId: `convert-${campaign.id}-${Date.now()}` });
+          if (converted.outcome === "CONVERTED" || converted.outcome === "FAILED" || converted.outcome === "PENDING" || converted.outcome === "REJECTED") {
+            logger.info({ campaignId: campaign.id, result: JSON.parse(JSON.stringify(converted, (_k, v: unknown) => (typeof v === "bigint" ? v.toString() : v))) as unknown }, "pair-token exchange");
+          }
+        } catch (error) {
+          logger.warn({ campaignId: campaign.id, error: String(error) }, "pair-token exchange failed");
+        }
       }
     }
   } finally {

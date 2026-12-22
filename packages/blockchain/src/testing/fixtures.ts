@@ -24,6 +24,7 @@ import type { CreatorFeeSource, PendingCreatorFees } from "../feeCollection";
 import type { PumpState } from "../pump";
 import type { KeyStore, SpendLog, VaultKey, VaultSigner } from "../signer";
 import { BaseSwapAdapter, type AdapterRuntime, type SwapQuote, type SwapRequest } from "../swap/adapter";
+import type { ConvertQuote, PairConvertRequest, PairConverter } from "../swap/pairConvert";
 import type { PairQuote, PairSwapRequest, PairVenue } from "../swap/pairSwap";
 import type { LiteSvmChainReader } from "./litesvmReader";
 
@@ -290,8 +291,81 @@ export class FixturePairVenue implements PairVenue {
 }
 
 /**
- * TEST FIXTURE — a signer that signs pair purchases without the production policy, because the
- * fixture venue above is not a venue program. Everything else goes to the signer it wraps. The
+ * TEST FIXTURE — an exchange of a pair token for SOL. No exchange program runs in the local VM,
+ * so each quote puts the SOL it promises into a wrapped-SOL account the vault owns, and the
+ * exchange moves it to the vault's own wrapped-SOL account, destroys the pair tokens spent and
+ * unwraps, in a transaction only the vault signs. That is the shape of a real exchange for the
+ * vault: it opens a wrapped-SOL account, receives into it, and closes it. Pair tokens really
+ * leave and SOL really arrives, so quoting, simulation, the limits, signing order, confirmation,
+ * settlement and the books run as in production.
+ */
+export class FixturePairConverter implements PairConverter {
+  readonly name = "TEST-FIXTURE-pair-to-sol";
+  priceImpactBps: bigint | null = 10n;
+  /** Lamports paid per 1,000 base units of the pair token: the fixture's price. */
+  lamportsPer1000 = 5_000n;
+  /** When set, the quote promises more than the transaction pays out. */
+  overstateBy = 0n;
+  quoteAgeMs = 0;
+  quotes = 0;
+  private readonly bank = Keypair.generate();
+
+  constructor(
+    private readonly reader: LiteSvmChainReader,
+    private readonly decimals = 6,
+    private readonly now: () => number = Date.now,
+  ) {
+    reader.svm.airdrop(this.bank.publicKey, 1_000_000_000_000n);
+  }
+
+  async quote(request: PairConvertRequest): Promise<ConvertQuote> {
+    this.quotes++;
+    const out = (request.spend * this.lamportsPer1000) / 1_000n;
+    if (out <= 0n) throw new Error("the fixture exchange pays out nothing for this amount");
+    // The SOL this quote promises, wrapped, in an account the vault owns.
+    const source = Keypair.generate();
+    const rent = await this.reader.getMinimumBalanceForRentExemption(ACCOUNT_SIZE);
+    await sendTestTransaction(
+      this.reader,
+      this.bank,
+      [
+        SystemProgram.createAccount({ fromPubkey: this.bank.publicKey, newAccountPubkey: source.publicKey, lamports: Number(rent + out), space: ACCOUNT_SIZE, programId: TOKEN_PROGRAM_ID }),
+        createInitializeAccount3Instruction(source.publicKey, NATIVE_MINT, request.vault),
+      ],
+      [source],
+    );
+    const wsol = getAssociatedTokenAddressSync(NATIVE_MINT, request.vault, true);
+    const quoteAta = getAssociatedTokenAddressSync(request.quoteMint, request.vault, true, request.quoteTokenProgram);
+    return {
+      converter: this.name,
+      quoteMint: request.quoteMint,
+      spend: request.spend,
+      expectedLamports: out + this.overstateBy,
+      minLamports: out + this.overstateBy,
+      priceImpactBps: this.priceImpactBps,
+      fetchedAtMs: this.now() - this.quoteAgeMs,
+      instructions: [
+        createAssociatedTokenAccountIdempotentInstruction(request.vault, wsol, request.vault, NATIVE_MINT),
+        createTransferCheckedInstruction(source.publicKey, NATIVE_MINT, wsol, request.vault, out, 9),
+        createBurnCheckedInstruction(quoteAta, request.quoteMint, request.vault, request.spend, this.decimals),
+        createCloseAccountInstruction(wsol, request.vault, request.vault),
+        new TransactionInstruction({ programId: MEMO_PROGRAM_ID, keys: [], data: Buffer.from("holderflow test exchange") }),
+      ],
+      lookupTables: [],
+      venuePrograms: [MEMO_PROGRAM_ID.toBase58()],
+      route: "TEST FIXTURE",
+    };
+  }
+
+  /** The fixture's own instructions are not a real exchange's; the production rules are tested separately. */
+  validate(): [] {
+    return [];
+  }
+}
+
+/**
+ * TEST FIXTURE — a signer that signs pair purchases and exchanges without the production policy, because the
+ * fixtures above are not venue programs. Everything else goes to the signer it wraps. The
  * production policy and effect limits for pair purchases are tested on their own.
  */
 export function withFixturePairSwap(core: VaultSigner, keys: KeyStore): VaultSigner {
@@ -299,7 +373,7 @@ export function withFixturePairSwap(core: VaultSigner, keys: KeyStore): VaultSig
     createVault: (label, refundAddress) => core.createVault(label, refundAddress),
     supports: async () => true,
     sign: async (request) => {
-      if (request.intent.kind !== "QUOTE_SWAP") return core.sign(request);
+      if (request.intent.kind !== "QUOTE_SWAP" && request.intent.kind !== "QUOTE_CONVERT") return core.sign(request);
       const key = await keys.load(request.keyId);
       if (!key) throw new Error("unknown key");
       const message = VersionedTransaction.deserialize(Buffer.from(request.transaction, "base64")).message;

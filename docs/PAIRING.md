@@ -152,8 +152,40 @@ it is the most liquid and the easiest to convert to $igloo. In the order it shou
    **Not tested**: a real purchase signed by our signer and sent (nothing has been sent on
    mainnet); a pair token with a transfer fee or transfer hook other than PUMP; a full round
    on mainnet.
-5. **The central 30%.** It arrives in the pair token. It has to be converted to $igloo before it can be burned:
-   a new, narrowly bounded signer intent, and a route that exists for every pair (thin pairs may have none).
+5. ~~**Pair token to SOL.**~~ Done (`packages/blockchain/src/swap/pairConvert.ts`,
+   `packages/engine/src/pairConversion.ts`, called from the worker's five-minute loop when
+   pairing is on).
+   - **Which tokens.** Only pair tokens Pump.fun lists (read from chain, kept ten minutes), and
+     only what is both in the vault and on its pair-token books. Anything else sent to a vault is
+     left where it is. A vault's own coin is never exchanged.
+   - **A token the vault's coin is not paired with** (the central vault's 30% of a paired coin's
+     fees): all of it is exchanged. The SOL then runs the vault's ordinary mechanism.
+   - **A coin's own pair token**: exchanged only when the vault's SOL is under 0.01, and only
+     enough to bring it to 0.03 (a tenth more than the quoted price says). The rest buys the coin.
+   - **How.** Jupiter `GET /build`, pair token in, SOL out. Same order as a purchase: quote,
+     checks (right token and amount, slippage, price impact, age), the exchange rules from step 3,
+     simulation, limits (no more of the pair token out than asked, the vault's own coin untouched,
+     the vault at least the floor richer), the signer's `QUOTE_CONVERT`, signature stored before
+     broadcast, settlement read from the landed transaction. An exchange that would leave the
+     vault less than 0.001 SOL richer is not sent. One exchange per vault per pass.
+   - **Books.** Pair-token books: `CONVERT_OUT`. SOL books: `DEPOSIT` (memo `PAIR_CONVERSION:<mint>`)
+     and `NETWORK_FEE`. New transaction kind `PAIR_CONVERSION` (migration
+     `20261222000200_pair_conversion`). No `FeeDeposit` row and no event are written, so the
+     site's "SOL received" and "creator fees" do not include exchanged SOL: that is step 7.
+   - **Tested.** Local VM with a `TEST FIXTURE` exchange that really moves the token out and SOL
+     in: whole balance exchanged and booked; unlisted token untouched; refill only under the floor
+     and only the part needed; refusals (pairing off, price impact, stale quote, overpromising
+     quote, not worth sending, too little SOL) send nothing; a landed exchange is booked once
+     after a crash; a signed-but-unsent one is proven dead first. The Jupiter request and
+     response handling, the quote checks, and reading a landed exchange back have unit tests. One
+     test runs the real pipeline against the **real signing core and the real exchange rules**,
+     with the chain's answers under the test's control.
+   - **Not tested.** Nothing here has touched Jupiter or mainnet. Jupiter's `/build` needs the
+     API key that only the app server holds, so no real response for a pair-token-to-SOL route
+     has been seen: whether Jupiter's routes for each pair token fit the exchange rules (a route
+     through a third token is refused, by design) is unknown until it is tried with the key.
+     Before pairing is switched on this must be checked on the server, read-only: fetch a real
+     route for each pair token in use, run it through the rules, simulate it.
 6. **After the curve.** A paired coin's pool is paired with the same token. Collection and purchases there are
    not looked at yet.
 7. **Launch form and site.** The API field for the pair (the builder underneath is done), the pair selector, the issuer-power warning per pair, amounts shown in the right asset.

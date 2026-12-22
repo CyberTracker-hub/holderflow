@@ -1,4 +1,4 @@
-import type { ChainReader, CreatorFeeSource, PairVenue, PumpState, SwapAdapter, VaultSigner } from "@holderflow/blockchain";
+import type { ChainReader, CreatorFeeSource, PairConverter, PairVenue, PumpState, SwapAdapter, VaultSigner } from "@holderflow/blockchain";
 import type { ExecutionBlock } from "@holderflow/config";
 import type { Db } from "@holderflow/database";
 import type { RealtimeEvent } from "@holderflow/types";
@@ -57,6 +57,10 @@ export interface EngineContext {
   pairingEnabled?: boolean;
   /** Where a coin paired with something other than SOL is bought with its pair token. Absent: such coins are not bought. */
   pairVenue?: PairVenue;
+  /** How a pair token is exchanged for SOL. Absent: pair tokens are never exchanged. */
+  pairConverter?: PairConverter;
+  /** The pair tokens Pump.fun lists, by mint. Only these are ever exchanged; anything else sent to a vault is left alone. */
+  pairList?: () => Promise<ReadonlySet<string>>;
   /**
    * The central vault arrangement (see MAIN_TOKEN_MINT and CENTRAL_FEE_SHARE_BPS). Absent or
    * shareBps 0: every coin routes 100% of its creator fees to its own vault.

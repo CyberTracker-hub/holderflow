@@ -17,3 +17,4 @@ export * from "./burn";
 export * from "./quote";
 export * from "./swap/quoteCurve";
 export * from "./swap/pairSwap";
+export * from "./swap/pairConvert";

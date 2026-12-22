@@ -43,7 +43,7 @@ export class JupiterError extends Error {
   }
 }
 
-const toInstruction = (ix: JupInstruction): TransactionInstruction =>
+export const toInstruction = (ix: JupInstruction): TransactionInstruction =>
   new TransactionInstruction({
     programId: new PublicKey(ix.programId),
     keys: ix.accounts.map((a) => ({ pubkey: new PublicKey(a.pubkey), isSigner: a.isSigner, isWritable: a.isWritable })),

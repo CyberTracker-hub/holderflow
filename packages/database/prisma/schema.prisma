@@ -69,6 +69,8 @@ enum TxKind {
   FEE_COLLECTION
   /// The vault burned tokens it had bought back.
   BURN
+  /// The vault exchanged a pair token it held for SOL, which stayed in the vault.
+  PAIR_CONVERSION
 }
 
 enum TxStatus {

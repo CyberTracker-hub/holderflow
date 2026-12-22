@@ -5,6 +5,7 @@ export * from "./rounds";
 export * from "./registration";
 export * from "./refunds";
 export * from "./feeCollection";
+export * from "./pairConversion";
 export * from "./feePlan";
 export * from "./recipients";
 export * from "./analytics";

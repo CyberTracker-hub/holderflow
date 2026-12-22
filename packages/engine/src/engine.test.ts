@@ -7,7 +7,7 @@
  *   - Pump program state (returned by a stub; the Pump program cannot run in the local VM).
  */
 import { SigningCore, readTokenBalances, type PumpState, type SigningAuditEntry } from "@holderflow/blockchain";
-import { FixtureFeeSource, FixturePairVenue, LiteSvmChainReader, MEMO_PROGRAM_ID, MemoryKeyStore, MemorySpendLog, PUMP_STATE_NOT_PUMP, WrapFixtureAdapter, createTestMint, sendTestTransaction, withFixtureFeeCollection, withFixturePairSwap } from "@holderflow/blockchain/testing";
+import { FixtureFeeSource, FixturePairConverter, FixturePairVenue, LiteSvmChainReader, MEMO_PROGRAM_ID, MemoryKeyStore, MemorySpendLog, PUMP_STATE_NOT_PUMP, WrapFixtureAdapter, createTestMint, sendTestTransaction, withFixtureFeeCollection, withFixturePairSwap } from "@holderflow/blockchain/testing";
 import { appendLedger, appendQuoteLedger, bigToDec, decToBig, ledgerBalance, quoteBalance, quoteBalances, quoteTotals, tokensBurned } from "@holderflow/database";
 import { startTestDatabase, type TestDatabase } from "@holderflow/database/testing";
 import { DEFAULT_CAMPAIGN_SETTINGS, type CampaignSettingsInput } from "@holderflow/types";
@@ -17,10 +17,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_LIMITS,
   MIN_FEE_COLLECTION_LAMPORTS,
+  PAIR_SOL_FLOOR_LAMPORTS,
+  PAIR_SOL_TARGET_LAMPORTS,
   MemoryEventPublisher,
   RegistrationError,
   applyCampaignAction,
   collectCreatorFees,
+  convertPairTokens,
   computeCampaignAnalytics,
   enrollRecipient,
   ingestSignature,
@@ -1298,6 +1301,190 @@ describe("pair rounds: a coin bought with its pair token, then sealed or fractur
     const round = await database.db.distributionRound.findFirstOrThrow({ where: { campaignId } });
     expect(round.solSpentLamports).toBeGreaterThan(0n);
     expect(round.eligibleSnapshot).not.toHaveProperty("pair");
+  });
+});
+
+describe("pair tokens exchanged for SOL (TEST FIXTURE exchange)", () => {
+  interface Exchange {
+    w: World;
+    campaignId: string;
+    vault: PublicKey;
+    coin: PublicKey;
+    /** A pair token Pump.fun lists, and one it does not. */
+    listed: PublicKey;
+    unlisted: PublicKey;
+    payer: Keypair;
+    converter: FixturePairConverter;
+  }
+  /** A burn-mode campaign whose coin is paired with SOL (as the central vault's is), holding `vaultSol`. */
+  async function exchange(vaultSol = SOL / 20n): Promise<Exchange> {
+    const w = world();
+    w.ctx.recipientMode = "BURN";
+    w.ctx.refundsEnabled = false;
+    w.ctx.pairingEnabled = true;
+    const payer = Keypair.generate();
+    w.reader.svm.airdrop(payer.publicKey, 10n * SOL);
+    const { mint: coin } = await createTestMint(w.reader, { supplyTo: payer.publicKey, supply: 10n ** 15n });
+    const { mint: listed } = await createTestMint(w.reader, { supplyTo: payer.publicKey, supply: 10n ** 15n });
+    const { mint: unlisted } = await createTestMint(w.reader, { supplyTo: payer.publicKey, supply: 10n ** 15n });
+    const result = await registerCampaign(w.ctx, { mint: coin.toBase58(), creatorWallet: w.creator.publicKey.toBase58(), settings: settings(), riskDisclosureVersion: "test" });
+    const vault = new PublicKey(result.vaultAddress);
+    const converter = new FixturePairConverter(w.reader, 6, () => w.clock.ms);
+    w.ctx.pairConverter = converter;
+    w.ctx.pairList = async () => new Set([listed.toBase58()]);
+    w.ctx.signer = withFixturePairSwap(w.ctx.signer, w.keys);
+    if (vaultSol > 0n) await ingestSignature(w.ctx, await fund(w, vault, vaultSol));
+    return { w, campaignId: result.campaignId, vault, coin, listed, unlisted, payer, converter };
+  }
+  /** A payout in a token, read and booked from the transaction as the engine does. */
+  async function payIn(x: Exchange, mint: PublicKey, amount: bigint) {
+    const from = getAssociatedTokenAddressSync(mint, x.payer.publicKey);
+    const to = getAssociatedTokenAddressSync(mint, x.vault, true);
+    const signature = await sendTestTransaction(x.w.reader, x.payer, [createAssociatedTokenAccountIdempotentInstruction(x.payer.publicKey, to, x.vault, mint), createTransferCheckedInstruction(from, mint, to, x.payer.publicKey, amount, 6)]);
+    await ingestSignature(x.w.ctx, signature);
+  }
+  const go = (x: Exchange, jobId = `convert-${Math.random()}`) => convertPairTokens(x.w.ctx, x.campaignId, { jobId });
+  const held = async (x: Exchange, mint: PublicKey) => (await readTokenBalances(x.w.reader, mint, TOKEN_PROGRAM_ID, [x.vault.toBase58()])).get(x.vault.toBase58()) ?? 0n;
+  const booked = (x: Exchange, mint: PublicKey) => quoteBalance(database.db, x.campaignId, mint.toBase58());
+  const sent = (x: Exchange) => database.db.$queryRaw<Array<{ status: string }>>`SELECT "status"::text AS status FROM "BlockchainTransaction" WHERE "campaignId" = ${x.campaignId} AND "kind"::text = 'PAIR_CONVERSION' ORDER BY "createdAt" ASC`;
+  /** SOL, the coin and both tokens: the books must equal the chain. */
+  async function expectBooks(x: Exchange) {
+    const book = await ledgerBalance(database.db, x.campaignId);
+    expect(await x.w.reader.getBalance(x.vault)).toBe(book.sol);
+    expect(await held(x, x.coin)).toBe(book.token);
+    expect(await held(x, x.listed)).toBe(await booked(x, x.listed));
+    expect(await held(x, x.unlisted)).toBe(await booked(x, x.unlisted));
+  }
+
+  it("exchanges all of a listed pair token the coin is not paired with, and books the token out and the SOL in", async () => {
+    const x = await exchange();
+    await payIn(x, x.listed, 2_000_000n);
+    const before = await x.w.reader.getBalance(x.vault);
+
+    const result = await go(x);
+    // 2,000,000 units at 5 lamports each.
+    expect(result).toMatchObject({ outcome: "CONVERTED", lamports: 10_000_000n, spent: [{ mint: x.listed.toBase58(), amount: 2_000_000n }] });
+    expect(await held(x, x.listed)).toBe(0n);
+    expect(await quoteTotals(database.db, x.campaignId, x.listed.toBase58())).toMatchObject({ deposited: 2_000_000n, converted: 2_000_000n, spentOnPurchases: 0n });
+
+    const rows = await database.db.$queryRaw<Array<{ type: string; amount: string; memo: string | null }>>`SELECT "type"::text AS type, "amount"::text AS amount, "memo" FROM "LedgerEntry" WHERE "campaignId" = ${x.campaignId} AND "signature" = ${(result as { signature: string }).signature} ORDER BY 1`;
+    expect(rows.map((r) => r.type)).toEqual(["DEPOSIT", "NETWORK_FEE"]);
+    expect(rows[0]).toMatchObject({ amount: "10000000", memo: `PAIR_CONVERSION:${x.listed.toBase58()}` });
+    // The vault is richer by what the exchange paid, less the fee it paid to send it. Nothing else moved.
+    expect(await x.w.reader.getBalance(x.vault)).toBe(before + 10_000_000n + BigInt(rows[1]!.amount));
+    expect(await held(x, x.coin)).toBe(0n);
+    expect(await sent(x)).toEqual([{ status: "CONFIRMED" }]);
+    // It is not presented as a creator-fee payout: no deposit row is written for it.
+    expect(await database.db.feeDeposit.count({ where: { campaignId: x.campaignId, signature: (result as { signature: string }).signature } })).toBe(0);
+    await expectBooks(x);
+
+    expect(await go(x)).toEqual({ outcome: "NOTHING_TO_CONVERT" });
+  });
+
+  it("leaves a token Pump.fun does not list where it is", async () => {
+    const x = await exchange();
+    await payIn(x, x.unlisted, 3_000_000n);
+    expect(await go(x)).toEqual({ outcome: "NOTHING_TO_CONVERT" });
+    expect(x.converter.quotes).toBe(0);
+    expect(await held(x, x.unlisted)).toBe(3_000_000n);
+    expect(await sent(x)).toEqual([]);
+    await expectBooks(x);
+  });
+
+  it("for a coin's own pair token, exchanges only a refill of SOL, and only when the vault is under the floor", async () => {
+    // Enough SOL: the coin's own pair token is kept to buy the coin with.
+    const rich = await exchange();
+    rich.w.pump.quoteIsSol = false;
+    rich.w.pump.quoteMint = rich.listed.toBase58();
+    await payIn(rich, rich.listed, 100_000_000n);
+    expect(await rich.w.reader.getBalance(rich.vault)).toBeGreaterThanOrEqual(PAIR_SOL_FLOOR_LAMPORTS);
+    expect(await go(rich)).toEqual({ outcome: "NOTHING_TO_CONVERT" });
+    expect(rich.converter.quotes).toBe(0);
+
+    // 0.006 SOL: under the 0.01 floor. 24,000,000 lamports are missing up to the 0.03 target.
+    const poor = await exchange(6_000_000n);
+    poor.w.pump.quoteIsSol = false;
+    poor.w.pump.quoteMint = poor.listed.toBase58();
+    await payIn(poor, poor.listed, 100_000_000n);
+    const result = await go(poor);
+    // A tenth more than the price says: 24,000,000 × 1.1 ÷ 5 lamports a unit, plus one unit.
+    expect(result).toMatchObject({ outcome: "CONVERTED", spent: [{ mint: poor.listed.toBase58(), amount: 5_280_001n }], lamports: 26_400_005n });
+    expect(await held(poor, poor.listed)).toBe(94_719_999n);
+    expect(await poor.w.reader.getBalance(poor.vault)).toBeGreaterThanOrEqual(PAIR_SOL_TARGET_LAMPORTS);
+    await expectBooks(poor);
+    // Refilled: the rest is left to buy the coin with.
+    expect(await go(poor)).toEqual({ outcome: "NOTHING_TO_CONVERT" });
+    expect(await held(poor, poor.listed)).toBe(94_719_999n);
+  });
+
+  it("refuses and leaves everything in place: pairing off, price impact, a stale quote, a quote that overpromises, too little to be worth it", async () => {
+    const x = await exchange();
+    await payIn(x, x.listed, 2_000_000n);
+    const untouched = async () => {
+      expect(await held(x, x.listed)).toBe(2_000_000n);
+      expect(await booked(x, x.listed)).toBe(2_000_000n);
+      expect(await sent(x)).toEqual([]);
+    };
+    x.w.ctx.pairingEnabled = false;
+    expect(await go(x)).toEqual({ outcome: "SKIPPED", reason: "pairing is switched off" });
+    x.w.ctx.pairingEnabled = true;
+
+    x.converter.priceImpactBps = 900n;
+    expect(await go(x)).toMatchObject({ outcome: "REJECTED", reason: expect.stringContaining("price impact 900 bps is over the limit") });
+    x.converter.priceImpactBps = null;
+    expect(await go(x)).toMatchObject({ outcome: "REJECTED", reason: expect.stringContaining("price impact is unknown") });
+    x.converter.priceImpactBps = 10n;
+    x.converter.quoteAgeMs = 60_000;
+    expect(await go(x)).toMatchObject({ outcome: "REJECTED", reason: expect.stringContaining("stale") });
+    x.converter.quoteAgeMs = 0;
+    x.converter.overstateBy = 50_000n;
+    expect(await go(x)).toMatchObject({ outcome: "REJECTED", reason: expect.stringContaining("below the minimum") });
+    x.converter.overstateBy = 0n;
+    // The same tokens at a thousandth of the price would pay 10,000 lamports: not worth a transaction.
+    x.converter.lamportsPer1000 = 5n;
+    expect(await go(x)).toMatchObject({ outcome: "REJECTED", reason: expect.stringContaining("that makes it worth sending") });
+    x.converter.lamportsPer1000 = 5_000n;
+    await untouched();
+    await expectBooks(x);
+
+    expect(await go(x)).toMatchObject({ outcome: "CONVERTED" });
+    await expectBooks(x);
+  });
+
+  it("an exchange that landed before the worker died is booked once and never sent again", async () => {
+    const x = await exchange();
+    await payIn(x, x.listed, 2_000_000n);
+    x.w.crashAt.name = "pair-conversion:broadcast";
+    await expect(go(x)).rejects.toBeInstanceOf(SimulatedCrash);
+    expect(await held(x, x.listed)).toBe(0n); // it did land
+    expect(await booked(x, x.listed)).toBe(2_000_000n); // and is not on the books yet
+    expect(await sent(x)).toEqual([{ status: "SUBMITTED" }]);
+
+    const quotesBefore = x.converter.quotes;
+    expect(await go(x, "recovery")).toMatchObject({ outcome: "CONVERTED", lamports: 10_000_000n, spent: [{ mint: x.listed.toBase58(), amount: 2_000_000n }] });
+    expect(x.converter.quotes).toBe(quotesBefore); // resolved from the stored signature: no new quote, nothing new sent
+    expect(await sent(x)).toEqual([{ status: "CONFIRMED" }]);
+    await expectBooks(x);
+  });
+
+  it("an exchange that was signed but never sent is proven dead before a new one is made", async () => {
+    const x = await exchange();
+    await payIn(x, x.listed, 2_000_000n);
+    x.w.crashAt.name = "pair-conversion:signed";
+    await expect(go(x)).rejects.toBeInstanceOf(SimulatedCrash);
+    expect(await held(x, x.listed)).toBe(2_000_000n);
+
+    expect(await go(x, "recovery")).toMatchObject({ outcome: "CONVERTED", lamports: 10_000_000n });
+    expect(await sent(x)).toEqual([{ status: "EXPIRED" }, { status: "CONFIRMED" }]);
+    expect(await quoteTotals(database.db, x.campaignId, x.listed.toBase58())).toMatchObject({ converted: 2_000_000n });
+    await expectBooks(x);
+  });
+
+  it("does nothing for a vault with too little SOL to send an exchange", async () => {
+    const x = await exchange(3_000_000n);
+    await payIn(x, x.listed, 2_000_000n);
+    expect(await go(x)).toEqual({ outcome: "SKIPPED", reason: "the vault holds too little SOL to pay for an exchange" });
+    expect(await sent(x)).toEqual([]);
   });
 });
 
