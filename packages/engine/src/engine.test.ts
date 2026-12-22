@@ -16,6 +16,7 @@ import { Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_LIMITS,
+  MIN_FEE_COLLECTION_LAMPORTS,
   MemoryEventPublisher,
   RegistrationError,
   applyCampaignAction,
@@ -1006,7 +1007,11 @@ describe("collecting creator fees into the vault (TEST FIXTURE fee source)", () 
   it("sends nothing when too little is waiting, when fees are not routed to the vault, or while execution is blocked", async () => {
     const { w, campaignId, vault } = await scenario(3_000_000n);
     const sentBefore = w.reader.sent.length;
-    expect(await collect(w, campaignId)).toMatchObject({ outcome: "NOTHING_TO_COLLECT", pendingLamports: 3_000_000n });
+    // 30% of 0.003 SOL is 0.0009 SOL for the vault: under the 0.001 SOL floor.
+    const everything = w.pump.feeSharing!.shareholders;
+    w.pump.feeSharing!.shareholders = [{ address: everything[0]!.address, shareBps: 3_000 }, { address: Keypair.generate().publicKey.toBase58(), shareBps: 7_000 }];
+    expect(await collect(w, campaignId)).toMatchObject({ outcome: "NOTHING_TO_COLLECT", pendingLamports: 900_000n });
+    expect(w.reader.sent.length).toBe(sentBefore);
 
     w.pump.feeSharing = null;
     expect(await collect(w, campaignId)).toMatchObject({ outcome: "SKIPPED" });
@@ -1018,10 +1023,26 @@ describe("collecting creator fees into the vault (TEST FIXTURE fee source)", () 
   });
 
   it("books only the vault's own share when it is one of several shareholders", async () => {
-    const { w, campaignId } = await scenario(SOL / 100n);
+    const { w, campaignId } = await scenario(3_000_000n);
     w.pump.feeSharing!.shareholders = [{ address: w.pump.feeSharing!.shareholders[0]!.address, shareBps: 2_500 }, { address: Keypair.generate().publicKey.toBase58(), shareBps: 7_500 }];
-    // A quarter of 0.01 SOL is below the collection minimum: not worth a transaction yet.
-    expect(await collect(w, campaignId)).toMatchObject({ outcome: "NOTHING_TO_COLLECT", pendingLamports: SOL / 400n });
+    // A quarter of 0.003 SOL is below the collection minimum: not worth a transaction yet.
+    expect(await collect(w, campaignId)).toMatchObject({ outcome: "NOTHING_TO_COLLECT", pendingLamports: 750_000n });
+  });
+
+  it("collects as soon as the vault's share reaches 0.001 SOL, and not one lamport earlier", async () => {
+    expect(MIN_FEE_COLLECTION_LAMPORTS).toBe(1_000_000n);
+    const { w, campaignId, vault } = await scenario(3_000_000n);
+    const all = w.pump.feeSharing!.shareholders[0]!.address;
+    const other = Keypair.generate().publicKey.toBase58();
+    // 33.33% of 0.003 SOL is 999,900 lamports: one step under the floor.
+    w.pump.feeSharing!.shareholders = [{ address: all, shareBps: 3_333 }, { address: other, shareBps: 6_667 }];
+    expect(await collect(w, campaignId)).toEqual({ outcome: "NOTHING_TO_COLLECT", pendingLamports: 999_900n });
+    // The whole 0.003 SOL is the vault's: collected.
+    w.pump.feeSharing!.shareholders = [{ address: all, shareBps: 10_000 }];
+    const before = await w.reader.getBalance(vault);
+    expect(await collect(w, campaignId)).toMatchObject({ outcome: "COLLECTED" });
+    expect(await w.reader.getBalance(vault)).toBeGreaterThan(before);
+    await expectBooksMatchChain(w, campaignId, vault);
   });
 
   it("never collects twice when the worker dies after the collection landed", async () => {

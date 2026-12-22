@@ -360,3 +360,21 @@ by others, a cached reading, a reading behind the books, a grown supply, and an 
 the four figures are the same on all four endpoints. The pages were looked at in a local build
 fed with the day's real readings, on desktop and phone width. **Not tested**: against the live
 API before deployment.
+
+## Claim floor lowered to 0.001 SOL; first 70/30 coin off the curve (2026-12-22)
+
+**Seen on mainnet.** Pingu, the first coin with a 70/30 lock, left the bonding curve between
+12:40 and 13:43 local time. Read from Solana afterwards: the payout at 14:08:22 gave Pingu's vault
+60,600,370 lamports and the central vault 25,971,587 (exactly 70/30); the vault bought and burned
+at 13:49 and 14:08, both after the bond; none of the vault's last 40 transactions failed.
+
+**Why claims looked stopped.** They were not. Fees of a bonded coin collect in the pool's
+creator-fee account in small pieces. At the 13:58 and 14:03 checks 0.0013 and 0.0025 SOL were
+waiting, the vault's share was under the 0.005 SOL floor, and both checks did nothing; the 14:08
+check collected 0.084 SOL after one large trade. Nothing was lost.
+
+**Change.** `MIN_FEE_COLLECTION_LAMPORTS` is 0.001 SOL instead of 0.005, so a vault collects more
+often. The total collected is the same; more collections means more network fees in sum. Pump.fun's
+own minimum for a payout still applies, and the vault must still hold 0.002 SOL to pay for one.
+Tested in the engine suite (collects at 0.001 SOL, not at 999,900 lamports). **Not yet seen on
+mainnet** with the new floor.

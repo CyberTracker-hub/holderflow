@@ -37,7 +37,7 @@ export const IGLOO_DOCS: IglooDocPage[] = [
         <pre>{FLOW}</pre>
         <h2>The cycle</h2>
         <ol>
-          <li><strong>Gather.</strong> Each trade of the coin on Pump.fun pays a creator fee in SOL. Once the creator has locked the fees, they belong to the receivers set in the lock. About every five minutes the vault collects what has built up, as soon as its share is at least 0.005 SOL.</li>
+          <li><strong>Gather.</strong> Each trade of the coin on Pump.fun pays a creator fee in SOL. Once the creator has locked the fees, they belong to the receivers set in the lock. About every five minutes the vault collects what has built up, as soon as its share is at least 0.001 SOL.</li>
           <li><strong>Stockpile.</strong> The SOL waits in the vault until there is at least the campaign's minimum for a purchase. Smaller amounts carry over.</li>
           <li><strong>Build.</strong> The vault buys the coin, within the campaign's limits for size, slippage and price impact. The tokens it receives are one block.</li>
           <li><strong>Fracture or seal.</strong> The price of that purchase is compared with the line.</li>
