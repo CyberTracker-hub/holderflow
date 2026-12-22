@@ -56,6 +56,7 @@ All of it is inert while `PAIRING_ENABLED=false`.
 | What a pair token's issuer can do (freeze, pause, take back, hook, transfer fee) | `blockchain/quote.ts` | test on the real PUMP mint and built mints |
 | Purchase of a paired coin with its pair token | `blockchain/swap/quoteCurve.ts` | test reproduces the mainnet-simulated quote to the unit |
 | Fee collection passes the pair token to the SDK | `blockchain/feeCollection.ts` | test on recorded mainnet state; today's policy accepts it |
+| Waiting fees of a paired coin, read in the pair token (curve counter, curve-side and pool-side vault accounts) | `blockchain/feeCollection.ts` (`pendingPair`) | derived account equals the one the real mainnet payout named |
 | The SOL purchase routes refuse paired coins | `swap/pumpCurve.ts`, `swap/jupiter.ts` | unit test |
 | Launch builder accepts a pair token from Pump.fun's own lists (not reachable from the API yet) | `blockchain/launch.ts` | test against Pump.fun's recorded global account |
 | Registration: refused with the switch off; with it on, refused until a purchase route exists | `engine/registration.ts` | engine test |
@@ -64,10 +65,10 @@ All of it is inert while `PAIRING_ENABLED=false`.
 
 ## What is not built
 
-The mechanism does not run for a paired coin yet. In the order it should be built:
+The mechanism does not run for a paired coin yet. **USDC is the first pair to be finished** (decided 2026-12-22):
+it is the most liquid and the easiest to convert to $igloo. In the order it should be built:
 
-1. **Waiting fees of a paired coin.** Pump's "minimum distributable fee" view only knows SOL. The amount has to be
-   read from the creator vault's pair-token account and the curve's unswept fee.
+1. ~~Waiting fees of a paired coin.~~ Done: `pendingPair`.
 2. **Books in two assets.** The ledger, the round budget, the limits in campaign settings and the signer's caps
    are all in lamports. A paired coin's purchase is budgeted in the pair token, with SOL only for fees and rent.
 3. **The signer.** A `SWAP` that spends the pair token (cap in pair-token units, plus a small SOL cap), the

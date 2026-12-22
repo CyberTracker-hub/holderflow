@@ -197,7 +197,33 @@ describe("a coin paired with the PUMP token (recorded mainnet state)", () => {
     expect(instructions[0]!.keys.some((k) => k.pubkey.equals(PUMP_TOKEN))).toBe(false);
   });
 
-  it("does not pretend to know the waiting fees of a paired coin", async () => {
-    await expect(new PumpCreatorFeeSource(offlineConnection(accounts), { pairing: true }).pending(COIN, HOLDER)).rejects.toThrow(/cannot be read yet/);
+  it("reads waiting fees in the pair token, from the accounts the real payout named", async () => {
+    const source = new PumpCreatorFeeSource(offlineConnection(accounts), { pairing: true });
+    const pending = await source.pendingPair(COIN);
+    expect(pending).not.toBeNull();
+    expect(pending!.quoteMint.equals(PUMP_TOKEN)).toBe(true);
+    expect(pending!.quoteTokenProgram.equals(TOKEN_2022_PROGRAM_ID)).toBe(true);
+    // The creator vault's PUMP account in the mainnet payout 2m7TL48g… was exactly this address.
+    expect(pending!.accounts.curveSide.toBase58()).toBe("DfgHD8gxNX8SaSAyFeC8iGj57wRUJhvEFVaUnu7J6k47");
+    // Recorded right after that payout: nothing waiting anywhere.
+    expect({ unswept: pending!.unswept, curveSide: pending!.curveSide, poolSide: pending!.poolSide }).toEqual({ unswept: 0n, curveSide: 0n, poolSide: 0n });
+    // The SOL view refuses a paired coin instead of answering in the wrong asset.
+    await expect(source.pending(COIN, HOLDER)).rejects.toThrow(/pendingPair/);
+  });
+
+  it("counts what sits in the creator vault's pair-token account", async () => {
+    const vaultAccount = "DfgHD8gxNX8SaSAyFeC8iGj57wRUJhvEFVaUnu7J6k47";
+    const funded = { ...accounts };
+    const original = accounts[vaultAccount]!;
+    const bytes = Buffer.alloc(original.len);
+    Buffer.from(original.head, "base64").copy(bytes);
+    bytes.writeBigUInt64LE(7_250_000n, 64); // a token account's amount field
+    funded[vaultAccount] = { ...original, head: bytes.toString("base64") };
+    const pending = await new PumpCreatorFeeSource(offlineConnection(funded), { pairing: true }).pendingPair(COIN);
+    expect(pending!.curveSide).toBe(7_250_000n);
+  });
+
+  it("answers nothing about pair fees while pairing is off, or for a coin that is not Pump's", async () => {
+    expect(await new PumpCreatorFeeSource(offlineConnection(accounts)).pendingPair(COIN)).toBeNull();
   });
 });

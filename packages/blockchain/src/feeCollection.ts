@@ -1,5 +1,6 @@
 import { assertNoViolations, validateFeeCollectionInstructions } from "@holderflow/security";
-import { ComputeBudgetProgram, TransactionMessage, VersionedTransaction, type Connection, type PublicKey, type TransactionInstruction } from "@solana/web3.js";
+import { unpackAccount } from "@solana/spl-token";
+import { ComputeBudgetProgram, TransactionMessage, VersionedTransaction, type AccountInfo, type Connection, type PublicKey, type TransactionInstruction } from "@solana/web3.js";
 import { PUMP_AMM_PROGRAM, PUMP_PROGRAM } from "./constants";
 import { pumpSdk, pumpSwapSdk } from "./pumpSdk";
 import type { ChainReader } from "./reader";
@@ -12,6 +13,19 @@ export interface PendingCreatorFees {
   distributableLamports: bigint;
   /** Whether Pump's program would accept a distribution right now. */
   canDistribute: boolean;
+}
+
+/** Creator fees of a paired coin waiting to be paid out, all in the pair token's base units. */
+export interface PendingPairFees {
+  quoteMint: PublicKey;
+  quoteTokenProgram: PublicKey;
+  /** Fees the bonding curve has counted but not yet moved to the creator vault. */
+  unswept: bigint;
+  /** Balance of the creator vault's pair-token account on the bonding-curve side. */
+  curveSide: bigint;
+  /** Balance of the creator vault's pair-token account on the PumpSwap side (after the coin has migrated). */
+  poolSide: bigint;
+  accounts: { curveSide: PublicKey; poolSide: PublicKey };
 }
 
 /**
@@ -63,10 +77,49 @@ export class PumpCreatorFeeSource implements CreatorFeeSource {
     return quoteMint && !pumpSdk.isLegacyQuoteMint(quoteMint) ? quoteMint : null;
   }
 
+  /**
+   * Creator fees of a paired coin that have not been paid out yet, in the pair token's base units.
+   * Null for a SOL-paired coin (use `pending`) and when pairing is off.
+   *
+   * Pump's "minimum distributable fee" view only knows SOL, so this reads the three places the
+   * fees sit: the curve's own counter of fees not yet swept, the creator vault's pair-token
+   * account on the curve side, and the one on the PumpSwap side. The vault belongs to the
+   * curve's creator of record, which for a coin with fee sharing is the sharing config.
+   */
+  async pendingPair(mint: PublicKey): Promise<PendingPairFees | null> {
+    if (!this.options.pairing) return null;
+    const curveAccount = await this.connection.getAccountInfo(pumpSdk.bondingCurvePda(mint));
+    if (!curveAccount || !curveAccount.owner.equals(PUMP_PROGRAM)) return null;
+    const curve = pumpSdk.PUMP_SDK.decodeBondingCurve(curveAccount);
+    const quoteMint = curve.quoteMint;
+    if (!quoteMint || pumpSdk.isLegacyQuoteMint(quoteMint)) return null;
+
+    const mintAccount = await this.connection.getAccountInfo(quoteMint);
+    if (!mintAccount) throw new Error("The pair token's mint was not found");
+    const quoteTokenProgram = mintAccount.owner;
+    const curveSideAccount = pumpSdk.quoteAta(pumpSdk.creatorVaultPda(curve.creator), quoteMint, quoteTokenProgram);
+    const poolSideAccount = pumpSwapSdk.coinCreatorVaultAtaPda(pumpSwapSdk.coinCreatorVaultAuthorityPda(curve.creator), quoteMint, quoteTokenProgram);
+    const [curveSide, poolSide] = await this.connection.getMultipleAccountsInfo([curveSideAccount, poolSideAccount]);
+    const amount = (account: AccountInfo<Buffer> | null, address: PublicKey): bigint => {
+      if (!account) return 0n;
+      const token = unpackAccount(address, account, quoteTokenProgram);
+      if (!token.mint.equals(quoteMint)) throw new Error("A creator-vault account holds a different token than the coin's pair");
+      return token.amount;
+    };
+    return {
+      quoteMint,
+      quoteTokenProgram,
+      unswept: BigInt(curve.creatorFee?.toString() ?? "0"),
+      curveSide: amount(curveSide ?? null, curveSideAccount),
+      poolSide: amount(poolSide ?? null, poolSideAccount),
+      accounts: { curveSide: curveSideAccount, poolSide: poolSideAccount },
+    };
+  }
+
   async pending(mint: PublicKey, vault: PublicKey): Promise<PendingCreatorFees> {
     if (await this.pairMint(mint)) {
-      // Pump's view of what can be paid out only knows SOL. Reading a paired coin's waiting fees is not built yet.
-      throw new Error("Pending fees of a coin paired with something other than SOL cannot be read yet");
+      // Pump's view of what can be paid out only knows SOL. A paired coin's waiting fees are read with `pendingPair`.
+      throw new Error("Pending fees of a coin paired with something other than SOL are read with pendingPair, in the pair token");
     }
     // The view is simulated with the vault as fee payer: it exists and holds SOL.
     const result = await this.sdk.getMinimumDistributableFee(mint, vault);
