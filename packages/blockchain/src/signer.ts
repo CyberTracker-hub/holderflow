@@ -4,9 +4,10 @@ import {
   validateDistributionInstructions,
   validateFeeCollectionInstructions,
   validateRefundInstructions,
+  validatePairSwapInstructions,
   validateSwapInstructions,
 } from "@holderflow/security";
-import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { NATIVE_MINT, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { Keypair, PublicKey, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import bs58 from "bs58";
 import nacl from "tweetnacl";
@@ -24,6 +25,41 @@ export type SigningIntent =
       /** Hard ceiling on lamports leaving the vault in this transaction, fees and rent included. */
       maxLamportsOut: string;
       minTokensIn: string;
+      venuePrograms: string[];
+    }
+  | {
+      /**
+       * Buys the campaign's own coin with its pair token (a coin paired with something other
+       * than SOL). The pair token can only leave the vault's own account into the venue, and
+       * the coin must arrive in the vault.
+       */
+      kind: "QUOTE_SWAP";
+      campaignId: string;
+      roundId: string;
+      mint: string;
+      tokenProgram: string;
+      quoteMint: string;
+      quoteTokenProgram: string;
+      /** Hard ceiling on pair-token base units leaving the vault in this transaction. */
+      maxQuoteOut: string;
+      minTokensIn: string;
+      venuePrograms: string[];
+    }
+  | {
+      /**
+       * Exchanges a pair token the vault holds for SOL, which stays in the vault. It cannot be
+       * used on the campaign's own coin: the pair token must be a different mint, and the
+       * vault's coin balance must come out unchanged.
+       */
+      kind: "QUOTE_CONVERT";
+      campaignId: string;
+      mint: string;
+      tokenProgram: string;
+      quoteMint: string;
+      quoteTokenProgram: string;
+      maxQuoteOut: string;
+      /** Lamports the vault must gain, after the network fee. */
+      minLamportsIn: string;
       venuePrograms: string[];
     }
   | {
@@ -58,6 +94,13 @@ export type SigningIntent =
       campaignId: string;
       mint: string;
       tokenProgram: string;
+      /**
+       * Set for a coin paired with something other than SOL: its fees arrive in this token.
+       * The vault may then also pay the rent of the token accounts the payout needs, and its
+       * balance of the pair token must not fall.
+       */
+      quoteMint?: string;
+      quoteTokenProgram?: string;
     }
   | {
       /**
@@ -83,7 +126,7 @@ export interface SignRequest {
  * recipient. `collect-fees`: it signs Pump.fun creator-fee collection for a vault. `burn`: it
  * signs the destruction of tokens a vault holds.
  */
-export const SIGNER_FEATURES = ["planned-amounts", "collect-fees", "burn"] as const;
+export const SIGNER_FEATURES = ["planned-amounts", "collect-fees", "burn", "pair-tokens"] as const;
 /** Reported by a signer that refuses refunds, so the application can say so truthfully. */
 export const SIGNER_NO_REFUNDS = "no-refunds";
 /** Reported by a signer that refuses every transfer of a vault's tokens: what a vault buys can only be burned. */
@@ -185,6 +228,12 @@ function plannedAmounts(recipients: readonly string[], amounts: readonly string[
  * rent floor Pump's sweep can ask its payer to put under an empty creator vault.
  */
 export const MAX_FEE_COLLECTION_COST_LAMPORTS = 1_000_000n;
+/**
+ * The most SOL a pair-token transaction may cost the vault: the network fee plus the rent of the
+ * token accounts it has to open (the vault's own, and at most one more that the venue requires).
+ * A token account's rent is about 0.002 SOL; accounts of tokens with extensions cost a little more.
+ */
+export const MAX_PAIR_TX_COST_LAMPORTS = 6_000_000n;
 
 const tokenAmount = (data: Buffer | undefined): bigint => (data && data.length >= 72 ? data.readBigUInt64LE(64) : 0n);
 
@@ -216,7 +265,7 @@ export class SigningCore implements VaultSigner {
 
   async sign(request: SignRequest): Promise<string> {
     const { intent, keyId } = request;
-    const base = { at: new Date(this.now()).toISOString(), keyId, kind: intent.kind, campaignId: intent.campaignId, roundId: intent.kind === "REFUND" || intent.kind === "COLLECT_FEES" ? null : intent.roundId };
+    const base = { at: new Date(this.now()).toISOString(), keyId, kind: intent.kind, campaignId: intent.campaignId, roundId: intent.kind === "REFUND" || intent.kind === "COLLECT_FEES" || intent.kind === "QUOTE_CONVERT" ? null : intent.roundId };
     try {
       const result = await this.authorize(request);
       await this.deps.audit({ ...base, outcome: "SIGNED", signature: result.signature, lamportsOut: result.lamportsOut.toString() });
@@ -258,6 +307,15 @@ export class SigningCore implements VaultSigner {
     }
     const vaultAta = getAssociatedTokenAddressSync(mint, vault, true, tokenProgram);
 
+    // The pair token of this request, when it has one, and the vault's own account of it.
+    const pair = "quoteMint" in intent && intent.quoteMint ? { mint: new PublicKey(intent.quoteMint), program: new PublicKey(intent.quoteTokenProgram ?? "") } : null;
+    if (pair) {
+      if (!pair.program.equals(TOKEN_PROGRAM_ID) && !pair.program.equals(TOKEN_2022_PROGRAM_ID)) throw new SigningRejectedError("unsupported token program for the pair token");
+      if (pair.mint.equals(mint)) throw new SigningRejectedError("the pair token cannot be the campaign's own coin");
+      if (pair.mint.equals(NATIVE_MINT)) throw new SigningRejectedError("a coin paired with SOL uses the ordinary purchase");
+    }
+    const quoteAta = pair ? getAssociatedTokenAddressSync(pair.mint, vault, true, pair.program) : null;
+
     if (intent.kind === "DISTRIBUTION" && this.deps.transfersDisabled) {
       throw new SigningRejectedError("transfers are disabled on this signer: what a vault buys can only be burned");
     }
@@ -271,6 +329,21 @@ export class SigningCore implements VaultSigner {
           tokenProgram,
           venuePrograms: new Set(intent.venuePrograms),
           maxWrapLamports: BigInt(intent.maxLamportsOut),
+          maxPriorityFeeMicroLamports: limits.maxPriorityFeeMicroLamports,
+          maxComputeUnits: limits.maxComputeUnits,
+        }),
+      );
+    } else if (intent.kind === "QUOTE_SWAP" || intent.kind === "QUOTE_CONVERT") {
+      if (!pair) throw new SigningRejectedError("a pair-token request must name the pair token");
+      const unknown = intent.venuePrograms.filter((p) => !limits.allowedVenuePrograms.has(p));
+      if (unknown.length) throw new SigningRejectedError(`venue program not approved by the signer: ${unknown.join(", ")}`);
+      assertNoViolations(
+        validatePairSwapInstructions(instructions, {
+          vault,
+          mint,
+          quoteMint: pair.mint,
+          direction: intent.kind === "QUOTE_SWAP" ? "BUY" : "CONVERT",
+          venuePrograms: new Set(intent.venuePrograms),
           maxPriorityFeeMicroLamports: limits.maxPriorityFeeMicroLamports,
           maxComputeUnits: limits.maxComputeUnits,
         }),
@@ -330,12 +403,14 @@ export class SigningCore implements VaultSigner {
     }
 
     // Independent effect check: what does this transaction do to the vault?
-    const [lamportsBefore, ataBefore] = await Promise.all([reader.getBalance(vault), reader.getAccount(vaultAta)]);
-    const simulation = await reader.simulate(transaction, [vault, vaultAta]);
+    const [lamportsBefore, ataBefore, quoteAccountBefore] = await Promise.all([reader.getBalance(vault), reader.getAccount(vaultAta), quoteAta ? reader.getAccount(quoteAta) : Promise.resolve(null)]);
+    const simulation = await reader.simulate(transaction, quoteAta ? [vault, vaultAta, quoteAta] : [vault, vaultAta]);
     if (simulation.err) throw new SigningRejectedError(`simulation failed: ${JSON.stringify(simulation.err)}`);
     const lamportsAfter = simulation.accounts[0]?.lamports ?? 0n;
     const tokensBefore = tokenAmount(ataBefore?.data);
     const tokensAfter = tokenAmount(simulation.accounts[1]?.data);
+    const quoteBefore = tokenAmount(quoteAccountBefore?.data);
+    const quoteAfter = quoteAta ? tokenAmount(simulation.accounts[2]?.data) : 0n;
     // Simulation with sigVerify disabled may not charge the signature fee; add it explicitly.
     const lamportsOut = (lamportsBefore > lamportsAfter ? lamportsBefore - lamportsAfter : 0n) + SIGNATURE_FEE_LAMPORTS;
 
@@ -355,8 +430,22 @@ export class SigningCore implements VaultSigner {
     } else if (intent.kind === "COLLECT_FEES") {
       // Collecting fees may cost the vault the network fee and a small rent top-up, never more,
       // and it never touches the vault's tokens.
-      if (lamportsOut > MAX_FEE_COLLECTION_COST_LAMPORTS) throw new SigningRejectedError("fee collection would cost the vault more than a network fee");
+      // A payout in a pair token may also have to open the token accounts it pays into.
+      if (lamportsOut > (pair ? MAX_PAIR_TX_COST_LAMPORTS : MAX_FEE_COLLECTION_COST_LAMPORTS)) throw new SigningRejectedError("fee collection would cost the vault more than a network fee");
       if (tokensAfter !== tokensBefore) throw new SigningRejectedError("fee collection must not move the vault's tokens");
+      if (pair && quoteAfter < quoteBefore) throw new SigningRejectedError("fee collection must not take the pair token out of the vault");
+    } else if (intent.kind === "QUOTE_SWAP") {
+      const spent = quoteBefore > quoteAfter ? quoteBefore - quoteAfter : 0n;
+      if (spent > BigInt(intent.maxQuoteOut)) throw new SigningRejectedError("spends more of the pair token than the round budget");
+      if (tokensAfter - tokensBefore < BigInt(intent.minTokensIn)) throw new SigningRejectedError("receives fewer tokens than the enforced minimum");
+      if (lamportsOut > MAX_PAIR_TX_COST_LAMPORTS) throw new SigningRejectedError("a pair-token purchase would cost the vault more SOL than fees and account rent");
+    } else if (intent.kind === "QUOTE_CONVERT") {
+      const spent = quoteBefore > quoteAfter ? quoteBefore - quoteAfter : 0n;
+      if (spent > BigInt(intent.maxQuoteOut)) throw new SigningRejectedError("converts more of the pair token than was asked for");
+      // The exchange must never touch the campaign's own coin: this is not a way to sell it.
+      if (tokensAfter !== tokensBefore) throw new SigningRejectedError("a conversion must not move the vault's own coin");
+      const gained = lamportsAfter - lamportsBefore - SIGNATURE_FEE_LAMPORTS;
+      if (gained < BigInt(intent.minLamportsIn)) throw new SigningRejectedError("receives less SOL than the enforced minimum");
     } else if (intent.kind === "SWAP") {
       if (lamportsOut > BigInt(intent.maxLamportsOut) + SIGNATURE_FEE_LAMPORTS) throw new SigningRejectedError("spends more SOL than the round budget");
       if (tokensAfter - tokensBefore < BigInt(intent.minTokensIn)) throw new SigningRejectedError("receives fewer tokens than the enforced minimum");

@@ -137,7 +137,7 @@ describe("signing service API", () => {
 
   it("says what it understands, and signs a payout with one amount per recipient only when the amounts match", async () => {
     const { app, reader } = setup();
-    expect((await app.inject({ method: "GET", url: "/health" })).json()).toMatchObject({ status: "ok", features: ["planned-amounts", "collect-fees", "burn"] });
+    expect((await app.inject({ method: "GET", url: "/health" })).json()).toMatchObject({ status: "ok", features: ["planned-amounts", "collect-fees", "burn", "pair-tokens"] });
 
     const created = await app.inject({ method: "POST", url: "/v1/vaults", headers: auth, payload: { label: "campaign", refundAddress: CREATOR } });
     const { keyId, address } = created.json() as { keyId: string; address: string };

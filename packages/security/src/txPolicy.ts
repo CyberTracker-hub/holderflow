@@ -201,6 +201,88 @@ export function validateSwapInstructions(instructions: readonly TransactionInstr
   return violations;
 }
 
+/** Rules for the two things a vault may do with a pair token: buy its own coin with it, or exchange it for SOL. */
+export interface PairSwapPolicy {
+  vault: PublicKey;
+  /** The campaign's own coin. */
+  mint: PublicKey;
+  /** The pair token being spent. Never the coin itself and never SOL. */
+  quoteMint: PublicKey;
+  /**
+   * BUY: the pair token buys the coin. One token account of the pair token may be created for
+   * someone else (Pump.fun's fee recipient), because Pump.fun's purchase requires it to exist.
+   * CONVERT: the pair token is exchanged for SOL, which may be unwrapped into the vault.
+   */
+  direction: "BUY" | "CONVERT";
+  venuePrograms: ReadonlySet<string>;
+  maxPriorityFeeMicroLamports: bigint;
+  maxComputeUnits: number;
+}
+
+/**
+ * A pair-token transaction may contain: compute-budget settings within limits, the creation of
+ * token accounts (the vault's own, for the mints this direction uses), the venue's own
+ * instructions and, when converting, the unwrapping of the vault's own wSOL account into the
+ * vault. Nothing else: no transfer of SOL, no top-level token transfer, approval or authority
+ * change. Where the tokens end up is checked separately, by simulating the transaction.
+ */
+export function validatePairSwapInstructions(instructions: readonly TransactionInstruction[], policy: PairSwapPolicy): Violation[] {
+  const violations = checkSigners(instructions, policy.vault);
+  if (policy.quoteMint.equals(policy.mint)) violations.push({ index: -1, rule: "QUOTE_IS_COIN", detail: "the pair token cannot be the campaign's own coin" });
+  if (policy.quoteMint.equals(NATIVE_MINT)) violations.push({ index: -1, rule: "QUOTE_IS_SOL", detail: "a coin paired with SOL uses the ordinary purchase" });
+  const wsolAta = getAssociatedTokenAddressSync(NATIVE_MINT, policy.vault, true, TOKEN_PROGRAM_ID);
+  const ownMints = policy.direction === "BUY" ? [policy.mint.toBase58(), policy.quoteMint.toBase58()] : [policy.quoteMint.toBase58(), NATIVE_MINT.toBase58()];
+  let venueInstructions = 0;
+  let foreignAccounts = 0;
+
+  instructions.forEach((ix, index) => {
+    const program = ix.programId;
+
+    if (program.equals(ComputeBudgetProgram.programId)) {
+      violations.push(...checkComputeBudget(ix, index, policy.maxPriorityFeeMicroLamports, policy.maxComputeUnits));
+      return;
+    }
+
+    if (program.equals(SystemProgram.programId)) {
+      violations.push({ index, rule: "SYSTEM_INSTRUCTION", detail: "a pair-token transaction never moves SOL out of the vault" });
+      return;
+    }
+
+    if (program.equals(ASSOCIATED_TOKEN_PROGRAM_ID)) {
+      const [payer, , owner, mint] = [0, 1, 2, 3].map((i) => key(ix, i));
+      const idempotent = ix.data.length === 1 && ix.data[0] === 1;
+      const okShape = (ix.data.length === 0 || (ix.data.length === 1 && (ix.data[0] === 0 || ix.data[0] === 1))) && ix.keys.length === 6;
+      if (!okShape) violations.push({ index, rule: "ATA_INSTRUCTION", detail: "only Create/CreateIdempotent is allowed" });
+      else if (!payer?.equals(policy.vault)) violations.push({ index, rule: "ATA_OWNER", detail: "the vault must be the payer" });
+      else if (owner?.equals(policy.vault)) {
+        if (!mint || !ownMints.includes(mint.toBase58())) violations.push({ index, rule: "ATA_MINT", detail: "the vault may only open accounts for the mints this transaction uses" });
+      } else if (policy.direction === "BUY" && idempotent && mint?.equals(policy.quoteMint)) {
+        foreignAccounts++;
+        if (foreignAccounts > 1) violations.push({ index, rule: "ATA_OWNER", detail: "at most one pair-token account may be opened for another owner" });
+      } else violations.push({ index, rule: "ATA_OWNER", detail: "token accounts may only be created for the vault itself" });
+      return;
+    }
+
+    if (isTokenProgram(program)) {
+      const tag = ix.data[0];
+      // Unwrapping the vault's own wSOL account into the vault: how converted SOL arrives.
+      if (policy.direction === "CONVERT" && tag === 9 && key(ix, 0)?.equals(wsolAta) && key(ix, 1)?.equals(policy.vault) && key(ix, 2)?.equals(policy.vault)) return;
+      violations.push({ index, rule: "TOKEN_INSTRUCTION", detail: `top-level token instruction ${tag} is not allowed in a pair-token transaction` });
+      return;
+    }
+
+    if (policy.venuePrograms.has(program.toBase58())) {
+      venueInstructions++;
+      return;
+    }
+
+    violations.push({ index, rule: "PROGRAM_NOT_ALLOWED", detail: program.toBase58() });
+  });
+
+  if (venueInstructions === 0) violations.push({ index: -1, rule: "NO_VENUE_INSTRUCTION", detail: "transaction contains no swap instruction" });
+  return violations;
+}
+
 export interface RefundPolicy {
   vault: PublicKey;
   /** The creator wallet bound to the vault when its key was created. The only party a refund may pay. */

@@ -77,9 +77,23 @@ it is the most liquid and the easiest to convert to $igloo. In the order it shou
    would take a balance below zero is refused; rows are append-only. The SOL and token books and
    every sum over them are untouched. **Nothing writes to these books yet**: recording a fee payout
    in a pair token comes with the rounds (step 4).
-3. **The signer.** A `SWAP` that spends the pair token (cap in pair-token units, plus a small SOL cap), the
-   buyback recipient's token account as an allowed account creation, and a higher cost cap for the first fee
-   collection (it creates the shareholders' pair-token accounts).
+3. ~~Signer.~~ Done: two new requests and one changed.
+   - `QUOTE_SWAP`: buy the campaign's own coin with its pair token. Signed only if the pair token
+     leaving the vault is within the stated budget, at least the stated number of coins arrive,
+     and the SOL cost is at most 0.006 SOL (network fee plus the rent of token accounts).
+   - `QUOTE_CONVERT`: exchange a pair token for SOL that stays in the vault. Signed only if the
+     vault gains at least the stated SOL and its balance of its own coin is unchanged. The pair
+     token can never be the coin itself, so this cannot be used to sell the coin.
+   - `COLLECT_FEES` may name the pair token. The payout may then cost up to 0.006 SOL (it opens
+     the token accounts it pays into) and must not reduce the vault's pair-token balance.
+   - Instruction rules (`validatePairSwapInstructions`): compute budget, token accounts for the
+     vault (plus one pair-token account for the venue's fee recipient when buying), the venue's
+     own instructions, and unwrapping the vault's wSOL when converting. No SOL transfer and no
+     top-level token transfer, approval or close.
+   - The signer reports the feature `pair-tokens`. Nothing asks it to sign these yet.
+   - Tested with 7 rule tests and 7 decision tests (chain answers under the test's control).
+     **Not tested against Pump.fun's or Jupiter's real transactions**: that needs the transactions
+     the rounds will build (steps 4 and 5).
 4. **Rounds.** Wire `buildQuoteCurveBuy` in as a purchase route, settle from the landed transaction's token
    balances, and compare Seal and Fracture prices in the pair token.
 5. **The central 30%.** It arrives in the pair token. It has to be converted to $igloo before it can be burned:
