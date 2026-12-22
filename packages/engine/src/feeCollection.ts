@@ -3,7 +3,7 @@ import { Prisma, acquireCampaignLock, appendLedger, releaseCampaignLock } from "
 import { randomUUID } from "node:crypto";
 import { PublicKey } from "@solana/web3.js";
 import type { EngineContext } from "./context";
-import { refreshVaultBalance } from "./deposits";
+import { recordQuoteDeposits, refreshVaultBalance } from "./deposits";
 
 /**
  * Bringing a coin's Pump.fun creator fees into its campaign vault.
@@ -19,6 +19,8 @@ import { refreshVaultBalance } from "./deposits";
 export const MIN_FEE_COLLECTION_LAMPORTS = 5_000_000n;
 /** The vault must be able to pay the fee, and the rent floor Pump's sweep may ask of its payer. */
 const MIN_VAULT_BALANCE_LAMPORTS = 2_000_000n;
+/** A payout in a pair token may have to open token accounts (about 0.002 SOL each) besides paying the network fee. */
+const MIN_PAIR_VAULT_BALANCE_LAMPORTS = 7_000_000n;
 const LOCK_TTL_MS = 120_000;
 /** States in which no round is running and the campaign is still open. */
 const IDLE_STATES = ["AWAITING_FUNDS", "READY", "COMPLETED", "PAUSED"];
@@ -27,7 +29,8 @@ export type FeeCollectionResult =
   | { outcome: "SKIPPED"; reason: string }
   | { outcome: "NOTHING_TO_COLLECT"; pendingLamports: bigint }
   | { outcome: "PENDING"; detail: string }
-  | { outcome: "COLLECTED"; lamports: bigint; signature: string }
+  /** `quote`: pair tokens the payout put into this vault, for a coin paired with something other than SOL. */
+  | { outcome: "COLLECTED"; lamports: bigint; signature: string; quote?: Array<{ mint: string; amount: bigint }> }
   | { outcome: "FAILED"; error: string };
 
 interface PendingRow {
@@ -62,18 +65,33 @@ export async function collectCreatorFees(ctx: EngineContext, campaignId: string,
       if (settled.outcome !== "NOTHING_TO_COLLECT") return settled;
     }
 
-    const routing = evaluateFeeRouting(await ctx.readPumpState(campaign.mint), campaign.vault.address);
+    const pump = await ctx.readPumpState(campaign.mint);
+    const routing = evaluateFeeRouting(pump, campaign.vault.address);
     if (routing.status !== "ACTIVE") return { outcome: "SKIPPED", reason: `creator fees are not routed to this vault (${routing.status})` };
 
-    const fees = await source.pending(mint, vault);
-    const share = (fees.distributableLamports * BigInt(routing.vaultShareBps)) / 10_000n;
-    if (!fees.canDistribute || share < (options.minLamports ?? MIN_FEE_COLLECTION_LAMPORTS)) return { outcome: "NOTHING_TO_COLLECT", pendingLamports: share };
-    if ((await ctx.reader.getBalance(vault)) < MIN_VAULT_BALANCE_LAMPORTS) return { outcome: "SKIPPED", reason: "the vault holds too little SOL to pay the network fee" };
+    // A coin paired with something other than SOL earns its fees in that token.
+    let quote: FeeCollectionParams["quote"];
+    if (!pump.quoteIsSol) {
+      if (!ctx.pairingEnabled) return { outcome: "SKIPPED", reason: "this coin is paired with something other than SOL, and pairing is switched off" };
+      if (!(await ctx.signer.supports?.("pair-tokens"))) return { outcome: "SKIPPED", reason: "the signing service is too old for pair tokens; update it" };
+      const waiting = await source.pendingPair?.(mint);
+      if (!waiting) return { outcome: "SKIPPED", reason: "the waiting fees of this paired coin could not be read" };
+      if (waiting.unswept + waiting.curveSide + waiting.poolSide === 0n) return { outcome: "NOTHING_TO_COLLECT", pendingLamports: 0n };
+      // The first payout also opens the token accounts it pays into, which the vault pays for.
+      if ((await ctx.reader.getBalance(vault)) < MIN_PAIR_VAULT_BALANCE_LAMPORTS) return { outcome: "SKIPPED", reason: "the vault holds too little SOL to pay for a pair-token payout" };
+      quote = { mint: waiting.quoteMint, tokenProgram: waiting.quoteTokenProgram };
+    } else {
+      const fees = await source.pending(mint, vault);
+      const share = (fees.distributableLamports * BigInt(routing.vaultShareBps)) / 10_000n;
+      if (!fees.canDistribute || share < (options.minLamports ?? MIN_FEE_COLLECTION_LAMPORTS)) return { outcome: "NOTHING_TO_COLLECT", pendingLamports: share };
+      if ((await ctx.reader.getBalance(vault)) < MIN_VAULT_BALANCE_LAMPORTS) return { outcome: "SKIPPED", reason: "the vault holds too little SOL to pay the network fee" };
+    }
 
     const params: FeeCollectionParams = {
       vault,
       mint,
       tokenProgram: new PublicKey(campaign.token.tokenProgram),
+      ...(quote ? { quote } : {}),
       computeUnitPriceMicroLamports: ctx.limits.priorityFeeMicroLamports,
       maxPriorityFeeMicroLamports: ctx.limits.maxPriorityFeeMicroLamports,
       maxComputeUnits: ctx.limits.maxComputeUnits,
@@ -150,10 +168,14 @@ async function settle(ctx: EngineContext, campaignId: string, vaultAddress: stri
     await db.blockchainTransaction.updateMany({ where: { signature }, data: { status: "CONFIRMED", slot: BigInt(facts.slot), blockTime, feeLamports: fee, confirmedAt: now } });
   });
 
+  // Pair tokens the payout put into this vault, and into any other vault it paid (the central vault's share).
+  const quote = await recordQuoteDeposits(ctx, facts, signature);
+
   if (received > 0n) {
     const campaign = await ctx.db.campaign.findUniqueOrThrow({ where: { id: campaignId }, include: { token: true } });
     await ctx.events.publish({ type: "deposit.confirmed", campaignId, mint: campaign.mint, symbol: campaign.token.symbol, signature, amount: received.toString(), amountKind: "LAMPORTS", data: { source: "VERIFIED_CREATOR_FEE" } });
     await refreshVaultBalance(ctx, campaignId);
   }
-  return { outcome: "COLLECTED", lamports: received > 0n ? received : 0n, signature };
+  const mine = quote.filter((q) => q.campaignId === campaignId).map((q) => ({ mint: q.mint, amount: q.amount }));
+  return { outcome: "COLLECTED", lamports: received > 0n ? received : 0n, signature, ...(mine.length ? { quote: mine } : {}) };
 }

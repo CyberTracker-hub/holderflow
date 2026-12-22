@@ -8,10 +8,10 @@
  */
 import { SigningCore, readTokenBalances, type PumpState, type SigningAuditEntry } from "@holderflow/blockchain";
 import { FixtureFeeSource, LiteSvmChainReader, MEMO_PROGRAM_ID, MemoryKeyStore, MemorySpendLog, PUMP_STATE_NOT_PUMP, WrapFixtureAdapter, createTestMint, sendTestTransaction, withFixtureFeeCollection } from "@holderflow/blockchain/testing";
-import { appendLedger, bigToDec, decToBig, ledgerBalance, tokensBurned } from "@holderflow/database";
+import { appendLedger, bigToDec, decToBig, ledgerBalance, quoteBalance, quoteBalances, tokensBurned } from "@holderflow/database";
 import { startTestDatabase, type TestDatabase } from "@holderflow/database/testing";
 import { DEFAULT_CAMPAIGN_SETTINGS, type CampaignSettingsInput } from "@holderflow/types";
-import { ACCOUNT_SIZE, NATIVE_MINT, TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, createInitializeAccount3Instruction, createSyncNativeInstruction, createTransferInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { ACCOUNT_SIZE, NATIVE_MINT, TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, createInitializeAccount3Instruction, createSyncNativeInstruction, createTransferCheckedInstruction, createTransferInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -981,6 +981,80 @@ describe("buy, lock and burn: Seal and Fracture", () => {
     expect(await database.db.distributionRecipient.count({ where: { campaignId } })).toBe(0);
     expect((await wsolBalances(w, [vault.toBase58()])).get(vault.toBase58())).toBe(decToBig(round.tokensPurchased));
     await expectBooksMatchChain(w, campaignId, vault);
+  });
+});
+
+describe("pair tokens: fees that arrive in something other than SOL", () => {
+  /** Sends `amount` of a test token into the vault's own token account, from a wallet that holds a supply of it. */
+  async function payInToken(w: World, vault: PublicKey, amount: bigint) {
+    const stock = Keypair.generate();
+    w.reader.svm.airdrop(stock.publicKey, SOL);
+    const { mint } = await createTestMint(w.reader, { supplyTo: stock.publicKey, supply: 10n ** 12n });
+    const from = getAssociatedTokenAddressSync(mint, stock.publicKey);
+    const to = getAssociatedTokenAddressSync(mint, vault, true);
+    const signature = await sendTestTransaction(w.reader, stock, [createAssociatedTokenAccountIdempotentInstruction(stock.publicKey, to, vault, mint), createTransferCheckedInstruction(from, mint, to, stock.publicKey, amount, 6)]);
+    return { mint: mint.toBase58(), signature };
+  }
+
+  it("books a pair token per vault and mint from the transaction itself, once, and only while pairing is on", async () => {
+    const w = world();
+    const { campaignId, vault } = await register(w);
+    const usdc = await payInToken(w, vault, 7_000_000n);
+
+    // Pairing off: read, and nothing booked.
+    expect((await ingestSignature(w.ctx, usdc.signature)).found).toBe(true);
+    expect(await quoteBalances(database.db, campaignId)).toEqual(new Map());
+
+    w.ctx.pairingEnabled = true;
+    await ingestSignature(w.ctx, usdc.signature);
+    await ingestSignature(w.ctx, usdc.signature); // a second reading writes nothing
+    expect(await quoteBalance(database.db, campaignId, usdc.mint)).toBe(7_000_000n);
+
+    // Another token is another balance; the two are never added together.
+    const other = await payInToken(w, vault, 123n);
+    await ingestSignature(w.ctx, other.signature);
+    expect(Object.fromEntries(await quoteBalances(database.db, campaignId))).toEqual({ [usdc.mint]: 7_000_000n, [other.mint]: 123n });
+    const rows = await database.db.$queryRaw<Array<{ type: string; source: string | null; signature: string }>>`SELECT "type", "source", "signature" FROM "QuoteLedgerEntry" WHERE "campaignId" = ${campaignId} AND "mint" = ${usdc.mint}`;
+    // A plain transfer is not a creator-fee payout, and is not called one.
+    expect(rows).toEqual([{ type: "DEPOSIT", source: "UNCLASSIFIED", signature: usdc.signature }]);
+    // The SOL and token books did not move.
+    expect(await ledgerBalance(database.db, campaignId)).toEqual({ sol: 0n, token: 0n });
+  });
+
+  it("collects nothing for a paired coin unless pairing is on, the signer knows pair tokens, and fees are waiting", async () => {
+    const w = world();
+    const { campaignId, vault, vaultAddress } = await register(w);
+    w.pump.feeSharing = { address: "FixtureSharingConfig", version: 2, admin: w.creator.publicKey.toBase58(), adminRevoked: true, shareholders: [{ address: vaultAddress, shareBps: 10_000 }] };
+    w.pump.quoteIsSol = false;
+    w.pump.quoteMint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    await ingestSignature(w.ctx, await fund(w, vault, SOL / 20n));
+    const usdc = new PublicKey(w.pump.quoteMint);
+    const waiting = { quoteMint: usdc, quoteTokenProgram: TOKEN_PROGRAM_ID, unswept: 0n, curveSide: 0n, poolSide: 0n, accounts: { curveSide: usdc, poolSide: usdc } };
+    let asked = 0;
+    w.ctx.feeSource = {
+      pending: async () => {
+        throw new Error("the SOL view must not be asked about a paired coin");
+      },
+      pendingPair: async () => {
+        asked++;
+        return waiting;
+      },
+      instructions: async () => {
+        throw new Error("nothing should be built when nothing is waiting");
+      },
+    };
+    const collect = () => collectCreatorFees(w.ctx, campaignId, { jobId: `fees-${Math.random()}` });
+
+    expect(await collect()).toMatchObject({ outcome: "SKIPPED", reason: expect.stringContaining("pairing is switched off") });
+    w.ctx.pairingEnabled = true;
+    const signer = w.ctx.signer;
+    w.ctx.signer = { ...signer, createVault: signer.createVault.bind(signer), sign: signer.sign.bind(signer), supports: async (feature) => feature !== "pair-tokens" };
+    expect(await collect()).toMatchObject({ outcome: "SKIPPED", reason: expect.stringContaining("too old for pair tokens") });
+    w.ctx.signer = signer;
+    expect(await collect()).toEqual({ outcome: "NOTHING_TO_COLLECT", pendingLamports: 0n });
+    expect(asked).toBe(1);
+    // Nothing was signed for any of this.
+    expect(w.audit.filter((a) => a.kind === "COLLECT_FEES")).toEqual([]);
   });
 });
 

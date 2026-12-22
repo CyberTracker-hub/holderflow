@@ -1,5 +1,5 @@
-import { classifyVaultDeposit } from "@holderflow/blockchain";
-import { Prisma, appendLedger, transitionCampaign } from "@holderflow/database";
+import { classifyVaultDeposit, classifyVaultQuoteDeposits, type TxFacts } from "@holderflow/blockchain";
+import { Prisma, appendLedger, appendQuoteLedger, transitionCampaign } from "@holderflow/database";
 import { PublicKey } from "@solana/web3.js";
 import type { EngineContext } from "./context";
 
@@ -25,6 +25,8 @@ export async function ingestSignature(ctx: EngineContext, signature: string): Pr
     include: { campaign: { include: { token: true } } },
   });
   const recorded: IngestResult["recorded"] = [];
+  // Pair tokens that arrived in any vault in this transaction (only while pairing is switched on).
+  await recordQuoteDeposits(ctx, tx, signature);
 
   for (const vault of vaults) {
     const deposit = classifyVaultDeposit(tx, vault.address, vault.campaign.mint);
@@ -116,4 +118,29 @@ export async function pollVault(ctx: EngineContext, campaignId: string, pageSize
   }
   await refreshVaultBalance(ctx, campaignId);
   return recorded;
+}
+
+/**
+ * Books every pair token a landed transaction added to a vault: one DEPOSIT per vault and mint
+ * in the pair-token books, keyed by the signature so a second reading writes nothing. Vaults are
+ * found by who owns the token accounts that changed, because a payout names the token account
+ * and not always its owner. Does nothing unless pairing is switched on.
+ *
+ * No event is published: the site does not show pair-token amounts yet.
+ */
+export async function recordQuoteDeposits(ctx: EngineContext, tx: TxFacts, signature: string): Promise<Array<{ campaignId: string; mint: string; amount: bigint; source: string }>> {
+  if (!ctx.pairingEnabled || tx.err !== null) return [];
+  const owners = [...new Set(tx.postTokenBalances.map((b) => b.owner).filter((owner): owner is string => Boolean(owner)))];
+  if (owners.length === 0) return [];
+  const vaults = await ctx.db.campaignVault.findMany({ where: { address: { in: owners } }, include: { campaign: true } });
+  const booked: Array<{ campaignId: string; mint: string; amount: bigint; source: string }> = [];
+  for (const vault of vaults) {
+    for (const deposit of classifyVaultQuoteDeposits(tx, vault.address, vault.campaign.mint)) {
+      const written = await appendQuoteLedger(ctx.db, [
+        { campaignId: vault.campaignId, type: "DEPOSIT", mint: deposit.mint, amount: deposit.amount, signature, idempotencyKey: `qdeposit:${vault.campaignId}:${signature}:${deposit.mint}`, source: deposit.source },
+      ]);
+      if (written > 0) booked.push({ campaignId: vault.campaignId, mint: deposit.mint, amount: deposit.amount, source: deposit.source });
+    }
+  }
+  return booked;
 }

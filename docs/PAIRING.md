@@ -94,8 +94,18 @@ it is the most liquid and the easiest to convert to $igloo. In the order it shou
    - Tested with 7 rule tests and 7 decision tests (chain answers under the test's control).
      **Not tested against Pump.fun's or Jupiter's real transactions**: that needs the transactions
      the rounds will build (steps 4 and 5).
-4. **Rounds.** Wire `buildQuoteCurveBuy` in as a purchase route, settle from the landed transaction's token
-   balances, and compare Seal and Fracture prices in the pair token.
+4. **Rounds**, in three parts.
+   - ~~4a. Fees in.~~ Done. Fee collection knows a paired coin: it reads the waiting fees in the pair
+     token (`pendingPair`), tells the signer which pair token the payout is in, and books what
+     arrived from the landed transaction's own token balances (`recordQuoteDeposits`, also run when
+     any transaction is read, so the central vault's share is booked too). Booked once per vault,
+     mint and signature. Off unless `PAIRING_ENABLED` is on and the signer reports `pair-tokens`.
+     Tested: booking from a real token transfer in the local VM; the decisions for a paired coin.
+     **Not tested end to end**: a real Pump.fun payout in a pair token through our signer (Pump's
+     program cannot run in the local VM). The site publishes no event for these deposits yet.
+   - 4b. Purchase: buy the coin with the pair token through the signer's `QUOTE_SWAP`, with the
+     same recovery of unconfirmed transactions the SOL purchase has. Not built.
+   - 4c. Seal or fracture with the price measured in the pair token, burn, finish the round. Not built.
 5. **The central 30%.** It arrives in the pair token. It has to be converted to $igloo before it can be burned:
    a new, narrowly bounded signer intent, and a route that exists for every pair (thin pairs may have none).
 6. **After the curve.** A paired coin's pool is paired with the same token. Collection and purchases there are

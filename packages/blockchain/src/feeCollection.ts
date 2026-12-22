@@ -33,6 +33,8 @@ export interface PendingPairFees {
  * because the Pump programs cannot run in the local VM.
  */
 export interface CreatorFeeSource {
+  /** Waiting fees of a coin paired with something other than SOL, in the pair token. Null for a SOL-paired coin. */
+  pendingPair?(mint: PublicKey): Promise<PendingPairFees | null>;
   pending(mint: PublicKey, vault: PublicKey): Promise<PendingCreatorFees>;
   /** The permissionless instructions that pay the accrued fees to the coin's shareholders. `payer` signs. */
   instructions(mint: PublicKey, payer: PublicKey): Promise<TransactionInstruction[]>;
@@ -136,6 +138,8 @@ export interface FeeCollectionParams {
   vault: PublicKey;
   mint: PublicKey;
   tokenProgram: PublicKey;
+  /** Set for a coin paired with something other than SOL: its fees are paid out in this token. */
+  quote?: { mint: PublicKey; tokenProgram: PublicKey };
   computeUnitPriceMicroLamports: bigint;
   maxPriorityFeeMicroLamports: bigint;
   maxComputeUnits: number;
@@ -193,7 +197,13 @@ export async function sendFeeCollection(input: SendFeeCollectionInput): Promise<
   const limit = Math.min(params.maxComputeUnits, Math.ceil((simulation.unitsConsumed ?? params.maxComputeUnits) * 1.2) + 2_000);
   const transaction = buildFeeCollectionTransaction(params, collect, latest.blockhash, limit, fixture);
 
-  const intent: SigningIntent = { kind: "COLLECT_FEES", campaignId: input.campaignId, mint: params.mint.toBase58(), tokenProgram: params.tokenProgram.toBase58() };
+  const intent: SigningIntent = {
+    kind: "COLLECT_FEES",
+    campaignId: input.campaignId,
+    mint: params.mint.toBase58(),
+    tokenProgram: params.tokenProgram.toBase58(),
+    ...(params.quote ? { quoteMint: params.quote.mint.toBase58(), quoteTokenProgram: params.quote.tokenProgram.toBase58() } : {}),
+  };
   let signature: string;
   try {
     signature = await runtime.signer.sign({ keyId: input.keyId, transaction: Buffer.from(transaction.serialize()).toString("base64"), intent });
