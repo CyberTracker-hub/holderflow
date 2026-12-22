@@ -408,7 +408,7 @@ this change is a full build, because its cache starts empty.
 old builder the build stops with a syntax error and the running site is left as it is. If a
 website starts importing another workspace package, it must be added to `Dockerfile.next`.
 
-## Pairing step 7a and 7b: checked pair list, pair selector (2026-12-22, branch `pairing`, not deployed)
+## Pairing step 7: checked pair list, pair selector, pair amounts on the site (2026-12-22, branch `pairing`, not deployed)
 
 Not on `main` and not on the servers. `PAIRING_ENABLED` is off by default; with it off nothing
 below changes any behaviour.
@@ -421,9 +421,11 @@ below changes any behaviour.
   has a pair selector with issuer warnings.
 - **Registration** refuses a paired coin on a pair the list does not approve, and finds a paired
   coin's purchase route among the pair venues.
-- **Tests**: blockchain 107, engine 90, API 33, security 37, database 13, signer 16, all passing; `pnpm lint` 16/16; web build OK.
+- **Tests**: blockchain 107, engine 90, API 35, security 37, database 13, signer 16, all passing; `pnpm lint` 16/16; web build OK.
 - **Not verified**: real exchange routes (needs the server's Jupiter key; first checked when the
   worker builds the list on the server), a paired launch with a wallet, anything sent on mainnet.
-- **Still to build (7c)**: showing pair amounts, exchanged SOL and pair prices on the site.
+- **7c, showing it**: the coin page, the block table and the central contributors table show
+  pair-token amounts in their own asset (never mixed into SOL figures), and the SOL that came
+  from exchanges. Site-wide totals and explore cards still count SOL only.
 
 Details: `docs/PAIRING.md`, step 7.

@@ -4,14 +4,14 @@
  * interfaces; the liquidity venue and Pump state are labeled fixtures (see engine tests).
  */
 import { SigningCore, type PumpState } from "@holderflow/blockchain";
-import { LiteSvmChainReader, MEMO_PROGRAM_ID, MemoryKeyStore, MemorySpendLog, PUMP_STATE_NOT_PUMP, WrapFixtureAdapter, createTestMint, sendTestTransaction } from "@holderflow/blockchain/testing";
+import { FixturePairConverter, FixturePairVenue, LiteSvmChainReader, MEMO_PROGRAM_ID, MemoryKeyStore, MemorySpendLog, PUMP_STATE_NOT_PUMP, WrapFixtureAdapter, createTestMint, sendTestTransaction, withFixturePairSwap } from "@holderflow/blockchain/testing";
 import { loadEnv } from "@holderflow/config";
 import { startTestDatabase, type TestDatabase } from "@holderflow/database/testing";
 import { appendLedger, appendTokenBurn } from "@holderflow/database";
-import { DEFAULT_LIMITS, computeCampaignAnalytics, ingestSignature, runCampaignRound, silentLogger, type EngineContext } from "@holderflow/engine";
+import { DEFAULT_LIMITS, computeCampaignAnalytics, convertPairTokens, ingestSignature, runCampaignRound, silentLogger, type EngineContext } from "@holderflow/engine";
 import { MemoryNonceStore } from "@holderflow/security";
 import { DEFAULT_CAMPAIGN_SETTINGS, RISK_DISCLOSURE_VERSION, type AuthAction } from "@holderflow/types";
-import { NATIVE_MINT } from "@solana/spl-token";
+import { NATIVE_MINT, createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
 import bs58 from "bs58";
 import type { FastifyInstance } from "fastify";
@@ -29,6 +29,7 @@ const csrf = { "x-hf-csrf": "1" };
 let database: TestDatabase;
 let app: FastifyInstance;
 let ctx: EngineContext;
+let keys: MemoryKeyStore;
 let reader: LiteSvmChainReader;
 /** The API's cache runs on this clock, so a test can let cached chain readings expire. */
 const cacheClock = { ms: Date.now() };
@@ -54,7 +55,7 @@ async function boot() {
   creator = Keypair.generate();
   const signer = new SigningCore({
     reader,
-    keys: new MemoryKeyStore(),
+    keys: (keys = new MemoryKeyStore()),
     spendLog: new MemorySpendLog(),
     limits: { maxLamportsPerTransaction: 2n * SOL, maxLamportsPerDay: 20n * SOL, maxPriorityFeeMicroLamports: 200_000n, maxComputeUnits: 1_400_000, allowedVenuePrograms: new Set([MEMO_PROGRAM_ID.toBase58()]) },
     killSwitch: () => false,
@@ -363,6 +364,115 @@ describe("pairs a new coin can be launched with", () => {
       delete ctx.pairingEnabled;
       delete ctx.pairCatalogue;
     }
+  });
+});
+
+describe("a coin paired with something other than SOL, shown from real rounds (TEST FIXTURE venue and exchange)", () => {
+  /**
+   * A main token with its central vault, and a coin paired with a test token. One payout pays
+   * the coin's vault 7 and the central vault 3 of the pair token in a single transaction; the
+   * coin's vault then builds a block with its share and the central vault exchanges its share for SOL.
+   */
+  async function pairedWorld() {
+    ctx.recipientMode = "BURN";
+    ctx.refundsEnabled = false;
+    ctx.pairingEnabled = true;
+    const stock = Keypair.generate();
+    const payer = Keypair.generate();
+    reader.svm.airdrop(stock.publicKey, 10n * SOL);
+    reader.svm.airdrop(payer.publicKey, 10n * SOL);
+    const { mint: main } = await createTestMint(reader);
+    const { mint: coin } = await createTestMint(reader, { supplyTo: stock.publicKey, supply: 10n ** 15n });
+    const { mint: pair } = await createTestMint(reader, { supplyTo: payer.publicKey, supply: 10n ** 15n });
+    const sol = ctx.readPumpState;
+    ctx.readPumpState = async (mint) => (mint === coin.toBase58() ? { ...(await sol(mint)), quoteIsSol: false, quoteMint: pair.toBase58() } : sol(mint));
+    const venue = new FixturePairVenue(reader, pair, 6, () => Date.now());
+    ctx.pairVenues = [venue];
+    const listed = () => ({ builtAt: new Date().toISOString(), pairs: [{ mint: pair.toBase58(), symbol: "TPAIR", name: "Test pair", decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", source: "quoteControl" as const, mintable: true, risks: [], status: "AVAILABLE" as const, reason: null, detail: null, routeCheckedAt: new Date().toISOString() }] });
+    ctx.pairCatalogue = async () => listed();
+    ctx.pairList = async () => new Set([pair.toBase58()]);
+    ctx.pairConverter = new FixturePairConverter(reader, 6, () => Date.now());
+
+    const central = (await registerCampaign(creator, main.toBase58())).json() as { campaignId: string; vaultAddress: string };
+    ctx.central = { mainMint: main.toBase58(), shareBps: 3_000 };
+    // Through the API, as a creator would: the pair has to be on the checked list and buyable.
+    const registered = await registerCampaign(creator, coin.toBase58());
+    expect(registered.statusCode).toBe(201);
+    const own = registered.json() as { campaignId: string; vaultAddress: string };
+    await venue.open(stock, coin, new PublicKey(own.vaultAddress));
+    ctx.signer = withFixturePairSwap(ctx.signer, keys);
+
+    for (const vault of [own.vaultAddress, central.vaultAddress]) {
+      const funder = Keypair.generate();
+      reader.svm.airdrop(funder.publicKey, SOL);
+      await ingestSignature(ctx, await sendTestTransaction(reader, funder, [SystemProgram.transfer({ fromPubkey: funder.publicKey, toPubkey: new PublicKey(vault), lamports: SOL / 20n })]));
+    }
+    // One payout, two vaults, in the pair token.
+    const from = getAssociatedTokenAddressSync(pair, payer.publicKey);
+    const pay = (vault: string, amount: bigint) => {
+      const to = getAssociatedTokenAddressSync(pair, new PublicKey(vault), true);
+      return [createAssociatedTokenAccountIdempotentInstruction(payer.publicKey, to, new PublicKey(vault), pair), createTransferCheckedInstruction(from, pair, to, payer.publicKey, amount, 6)];
+    };
+    await ingestSignature(ctx, await sendTestTransaction(reader, payer, [...pay(own.vaultAddress, 7_000_000n), ...pay(central.vaultAddress, 3_000_000n)]));
+    return { main: main.toBase58(), coin: coin.toBase58(), pair: pair.toBase58(), own, central };
+  }
+  const get = async (url: string) => (await app.inject({ method: "GET", url })).json();
+  const later = () => void (cacheClock.ms += 120_000);
+
+  it("shows the pair, what the vault received, spent and holds in it, and each block's price in the pair token", async () => {
+    const p = await pairedWorld();
+    const token = { mint: p.pair, symbol: "TPAIR", name: "Test pair", decimals: 6 };
+
+    // Before the first block: the share is in the vault, in the pair token.
+    const before = await get(`/v1/tokens/${p.coin}`);
+    expect(before.pair).toEqual(token);
+    expect(before.pairTokens).toEqual([{ ...token, isOwnPair: true, received: "7000000", spentOnCoin: "0", exchangedForSol: "0", held: "7000000" }]);
+    expect(before.exchangedSol).toEqual({ lamports: "0", exchanges: 0 });
+
+    expect(await runCampaignRound(ctx, p.own.campaignId, { trigger: "DEPOSIT", jobId: "pair-1" })).toMatchObject({ outcome: "COMPLETED" });
+    later();
+    const after = await get(`/v1/tokens/${p.coin}`);
+    expect(after.pairTokens).toEqual([{ ...token, isOwnPair: true, received: "7000000", spentOnCoin: "7000000", exchangedForSol: "0", held: "0" }]);
+    expect(after.blocksBuilt).toBe(1);
+
+    const rounds = await get(`/v1/tokens/${p.coin}/rounds?limit=10`);
+    expect(rounds.items).toHaveLength(1);
+    const [round] = rounds.items;
+    // No SOL went to the purchase, and nothing in the pair token is written under a SOL field.
+    expect(round).toMatchObject({ number: 1, status: "COMPLETED", solSpentLamports: "0", pair: { ...token, spent: "7000000" } });
+    expect(round.burn).toMatchObject({ decision: "SEAL", line: null, price: null, pairLine: null, pairPrice: { quote: "7000000", tokens: round.tokensPurchased } });
+    expect(BigInt(round.burn.burned)).toBe(BigInt(round.tokensPurchased));
+
+    // The checked list is gone (a restart, say): the token is still shown, with decimals read from its mint and its address for a name.
+    ctx.pairCatalogue = async () => null;
+    later();
+    const short = `${p.pair.slice(0, 4)}…${p.pair.slice(-4)}`;
+    expect((await get(`/v1/tokens/${p.coin}`)).pair).toEqual({ mint: p.pair, symbol: short, name: short, decimals: 6 });
+  });
+
+  it("shows the central vault's share in the pair token, the SOL it was exchanged for, and who sent it, without mixing it into SOL figures", async () => {
+    const p = await pairedWorld();
+    const token = { mint: p.pair, symbol: "TPAIR", name: "Test pair", decimals: 6 };
+
+    const waiting = await get(`/v1/tokens/${p.main}`);
+    expect(waiting.pair).toBeNull();
+    expect(waiting.pairTokens).toEqual([{ ...token, isOwnPair: false, received: "3000000", spentOnCoin: "0", exchangedForSol: "0", held: "3000000" }]);
+
+    const contributors = await get("/v1/central/contributors");
+    expect(contributors).toMatchObject({ totalLamports: "0", coins: 1, pairTotals: [{ ...token, amount: "3000000" }] });
+    expect(contributors.items).toEqual([expect.objectContaining({ rank: null, mint: p.coin, lamports: "0", sharePpm: null, payouts: 1, pairTokens: [{ ...token, amount: "3000000", payouts: 1 }] })]);
+
+    expect(await convertPairTokens(ctx, p.central.campaignId, { jobId: "convert-1" })).toMatchObject({ outcome: "CONVERTED" });
+    later();
+    const exchanged = await get(`/v1/tokens/${p.main}`);
+    expect(exchanged.pairTokens).toEqual([{ ...token, isOwnPair: false, received: "3000000", spentOnCoin: "0", exchangedForSol: "3000000", held: "0" }]);
+    expect(exchanged.exchangedSol.exchanges).toBe(1);
+    // Exactly what the SOL books say arrived, and it is real: the fixture pays 5,000 lamports per 1,000 units.
+    const booked = await database.db.ledgerEntry.findFirstOrThrow({ where: { campaignId: p.central.campaignId, idempotencyKey: { startsWith: "convert:" }, asset: "SOL" } });
+    expect(exchanged.exchangedSol.lamports).toBe(booked.amount.toFixed(0));
+    expect(BigInt(exchanged.exchangedSol.lamports)).toBe(15_000_000n);
+    // The paired coin's own page says nothing about an exchange: its vault did none.
+    expect((await get(`/v1/tokens/${p.coin}`)).exchangedSol).toEqual({ lamports: "0", exchanges: 0 });
   });
 });
 

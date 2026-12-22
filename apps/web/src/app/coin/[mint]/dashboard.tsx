@@ -504,7 +504,7 @@ export function Dashboard({ mint }: { mint: string }) {
           <VerifyBox c={c} />
           <section>
             <SectionHeading title="Blocks" description="Every purchase the vault made, whether it sealed or fractured, and the burn that followed. Straight from the ledger." />
-            <Blocks mint={mint} decimals={c.decimals} />
+            <Blocks mint={mint} decimals={c.decimals} pair={c.pair ?? null} />
           </section>
           <ShareIgloo c={c} />
           <section>

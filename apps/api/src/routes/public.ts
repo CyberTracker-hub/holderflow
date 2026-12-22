@@ -1,5 +1,5 @@
 import { METRIC_DEFINITIONS } from "@holderflow/analytics";
-import { evaluateFeeRouting, solscanAccount, solscanTx } from "@holderflow/blockchain";
+import { describeQuoteMint, evaluateFeeRouting, solscanAccount, solscanTx } from "@holderflow/blockchain";
 import { decToBig, decodeCursor, encodeCursor, getSwitches, ledgerBalance, Prisma } from "@holderflow/database";
 import { feePlanFor, walletEligibility, type CampaignAnalytics } from "@holderflow/engine";
 import { isValidAddress } from "@holderflow/security";
@@ -101,6 +101,56 @@ function supplyFigures(registered: bigint, vaultBurned: bigint, now: string | un
   return { supplyNow: now, supplyBurned: gone.toString(), burnedByOthers: (gone - vaultBurned).toString() };
 }
 
+/** How a pair token is shown: its symbol and decimals. `decimals` is null when neither the checked list nor the chain could give them. */
+interface PairInfo {
+  mint: string;
+  symbol: string;
+  name: string;
+  decimals: number | null;
+}
+
+/**
+ * Display facts of pair tokens: from the checked pair list, and for a token the list does not
+ * hold, the decimals from its own mint account (kept an hour) and a shortened address as its name.
+ */
+async function pairTokenInfo(deps: ApiDeps, mints: string[]): Promise<Map<string, PairInfo>> {
+  const out = new Map<string, PairInfo>();
+  const unique = [...new Set(mints)];
+  if (unique.length === 0) return out;
+  const catalogue = (await deps.ctx.pairCatalogue?.().catch(() => null)) ?? null;
+  for (const mint of unique) {
+    const listed = catalogue?.pairs.find((p) => p.mint === mint);
+    if (listed && listed.decimals !== null) {
+      out.set(mint, { mint, symbol: listed.symbol, name: listed.name, decimals: listed.decimals });
+      continue;
+    }
+    const decimals = await cached(deps, `pairinfo:${mint}`, 3600, async () => {
+      const facts = describeQuoteMint(mint, await deps.ctx.reader.getAccount(new PublicKey(mint)));
+      if (!facts) throw new Error("not a token mint");
+      return facts.decimals;
+    }).catch(() => null);
+    const short = `${mint.slice(0, 4)}…${mint.slice(-4)}`;
+    out.set(mint, { mint, symbol: listed?.symbol ?? short, name: listed?.name ?? short, decimals });
+  }
+  return out;
+}
+
+/**
+ * What a vault has received, spent on its own coin, exchanged for SOL and still holds, per pair
+ * token, in that token's base units. From the pair-token books, which are checked against the chain.
+ */
+async function pairBooks(deps: ApiDeps, campaignId: string): Promise<Array<{ mint: string; received: string; spentOnCoin: string; exchangedForSol: string; held: string }>> {
+  const rows = await deps.ctx.db.$queryRaw<Array<{ mint: string; type: string; total: string }>>(
+    Prisma.sql`SELECT "mint", "type", SUM("amount")::text AS total FROM "QuoteLedgerEntry" WHERE "campaignId" = ${campaignId} GROUP BY "mint", "type" ORDER BY "mint" ASC`,
+  );
+  const mints = [...new Set(rows.map((r) => r.mint))];
+  return mints.map((mint) => {
+    const of = (type: string) => BigInt(rows.find((r) => r.mint === mint && r.type === type)?.total.split(".")[0] ?? "0");
+    const held = rows.filter((r) => r.mint === mint).reduce((sum, r) => sum + BigInt(r.total.split(".")[0]!), 0n);
+    return { mint, received: of("DEPOSIT").toString(), spentOnCoin: (-of("SWAP_OUT")).toString(), exchangedForSol: (-of("CONVERT_OUT")).toString(), held: held.toString() };
+  });
+}
+
 /** The round types in which a vault bought and then decided what to burn. One such round is one block. */
 const BLOCK_ALGORITHMS = ["igloo-seal-v1", "igloo-fracture-v1"];
 
@@ -169,13 +219,26 @@ function summarize(deps: ApiDeps, c: CampaignWithToken, a: CampaignAnalytics | u
  * is only set when a confirmed burn transaction exists; `planned` is what the round set out to burn.
  */
 function burnDecision(snapshot: unknown, signature: string | null, network: string) {
-  const s = snapshot as { mode?: string; decision?: "SEAL" | "FRACTURE"; line?: { round: number; lamports: string; tokens: string } | null; price?: { lamports: string; tokens: string }; lockedBefore?: string; burnAmount?: string } | null;
+  const s = snapshot as {
+    mode?: string;
+    decision?: "SEAL" | "FRACTURE";
+    line?: { round: number; lamports: string; tokens: string } | null;
+    price?: { lamports: string; tokens: string };
+    lockedBefore?: string;
+    burnAmount?: string;
+    pair?: { quoteMint: string };
+    pairLine?: { round: number; quote: string; tokens: string } | null;
+    pairPrice?: { quote: string; tokens: string };
+  } | null;
   if (!s || s.mode !== "BURN" || !s.decision) return null;
   const planned = s.burnAmount ?? "0";
   return {
     decision: s.decision,
-    line: s.line ?? null,
-    price: s.price ?? null,
+    // A round of a paired coin has no SOL price: its line and price are in `pairLine` and `pairPrice`, in the pair token.
+    line: s.pair ? null : (s.line ?? null),
+    price: s.pair ? null : (s.price ?? null),
+    pairLine: s.pair ? (s.pairLine ?? null) : null,
+    pairPrice: s.pair ? (s.pairPrice ?? null) : null,
     lockedBefore: s.lockedBefore ?? null,
     planned,
     burned: signature ? planned : "0",
@@ -303,7 +366,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
     const burnMode = deps.env.RECIPIENT_MODE === "burn";
     const signerRefusesTransfers = burnMode ? await cached(deps, "signer:refuses-transfers", 60, async () => (await deps.ctx.signer.refusesTransfers?.()) === true).catch(() => false) : false;
     const analytics = (await latestAnalytics(deps, [campaign.id])).get(campaign.id);
-    const [book, pump, burned, plan, shared, blocks, supplies] = await Promise.all([
+    const [book, pump, burned, plan, shared, blocks, supplies, pairRows, exchanged] = await Promise.all([
       ledgerBalance(db, campaign.id),
       cached(deps, `pump:${mint}`, 30, () => deps.ctx.readPumpState(mint)).catch(() => null),
       burnTotals(deps, [campaign.id]),
@@ -316,8 +379,14 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
       ),
       blockCounts(deps, [campaign.id]),
       currentSupplies(deps, [mint]),
+      pairBooks(deps, campaign.id),
+      // SOL this vault got by exchanging pair tokens. It is in the vault's SOL books but is not a fee deposit.
+      db.$queryRaw<Array<{ total: string | null; count: number }>>(Prisma.sql`SELECT SUM("amount")::text AS total, COUNT(*)::int AS count FROM "LedgerEntry" WHERE "campaignId" = ${campaign.id} AND "asset"::text = 'SOL' AND "type"::text = 'DEPOSIT' AND "idempotencyKey" LIKE 'convert:%:sol'`),
     ]);
     const routing = pump && campaign.vault ? evaluateFeeRouting(pump, campaign.vault.address) : null;
+    // The token this coin trades against on Pump.fun, when that is not SOL. Read from the coin's own curve; null when it could not be read.
+    const ownPair = pump && pump.venue !== "NOT_PUMP" && !pump.quoteIsSol && pump.quoteMint ? pump.quoteMint : null;
+    const pairInfo = await pairTokenInfo(deps, [...(ownPair ? [ownPair] : []), ...pairRows.map((r) => r.mint)]);
     return {
       ...summarize(deps, campaign, analytics, burned, blocks, supplies),
       /**
@@ -326,6 +395,16 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
        */
       /** For the central vault: what arrived from other coins' fee payouts, and from how many coins. */
       sharedPayouts: { lamports: shared[0]?.total ?? "0", coins: shared[0]?.coins ?? 0 },
+      /** The pair token this coin trades against, or null for a SOL-paired coin (and when the curve could not be read). */
+      pair: ownPair ? pairInfo.get(ownPair)! : null,
+      /**
+       * Pair tokens that have passed through this vault, in each token's own base units. A paired
+       * coin's vault buys its coin with its own pair token; any other pair token (the central
+       * vault's share of paired coins' fees) is exchanged for SOL. Amounts in different tokens are never added together.
+       */
+      pairTokens: pairRows.map((r) => ({ ...pairInfo.get(r.mint)!, isOwnPair: r.mint === ownPair, received: r.received, spentOnCoin: r.spentOnCoin, exchangedForSol: r.exchangedForSol, held: r.held })),
+      /** SOL received by exchanging pair tokens, and in how many exchanges. Not part of `solReceivedLamports` or of any fee figure. */
+      exchangedSol: { lamports: exchanged[0]?.total?.split(".")[0] ?? "0", exchanges: exchanged[0]?.count ?? 0 },
       feePlan: { isMain: plan.isMain, ownShareBps: plan.ownShareBps, centralShareBps: plan.centralShareBps, centralVault: plan.central?.address ?? null, centralMint: plan.central?.mint ?? null, notReady: plan.notReady },
       decimals: campaign.token.decimals,
       tokenProgram: campaign.token.tokenProgram,
@@ -417,8 +496,16 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
       ? await db.$queryRaw<Array<{ roundId: string; signature: string }>>(Prisma.sql`SELECT "roundId", "signature" FROM "BlockchainTransaction" WHERE "kind"::text = 'BURN' AND "status"::text = 'CONFIRMED' AND "roundId" IN (${Prisma.join(page.map((r) => r.id))})`)
       : [];
     const burnOf = new Map(burnRows.map((b) => [b.roundId, b.signature]));
+    // Rounds of a paired coin spent the pair token, not SOL: what each spent is in the pair-token books.
+    const pairOf = new Map(page.flatMap((r) => { const pair = (r.eligibleSnapshot as { pair?: { quoteMint: string; spend: string } } | null)?.pair; return pair ? [[r.id, pair] as const] : []; }));
+    const pairInfo = await pairTokenInfo(deps, [...pairOf.values()].map((p) => p.quoteMint));
+    const pairSpent = pairOf.size
+      ? new Map((await db.$queryRaw<Array<{ roundId: string; total: string }>>(Prisma.sql`SELECT "roundId", (-SUM("amount"))::text AS total FROM "QuoteLedgerEntry" WHERE "type" = 'SWAP_OUT' AND "roundId" IN (${Prisma.join([...pairOf.keys()])}) GROUP BY "roundId"`)).map((row) => [row.roundId, row.total.split(".")[0]!]))
+      : new Map<string, string>();
     return {
       items: page.map((r) => ({
+        /** Set on a round of a paired coin: the pair token, and how much of it the purchase spent (null until the purchase has landed). */
+        pair: pairOf.has(r.id) ? { ...pairInfo.get(pairOf.get(r.id)!.quoteMint)!, spent: pairSpent.get(r.id) ?? null } : null,
         burn: burnDecision(r.eligibleSnapshot, burnOf.get(r.id) ?? null, network),
         id: r.id,
         number: r.number,
@@ -623,20 +710,42 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
           GROUP BY c."mint", t."symbol", t."name" ORDER BY SUM(a."amountLamports") DESC, c."mint" ASC LIMIT 200`,
       );
       const total = rows.reduce((sum, r) => sum + BigInt(r.total), 0n);
+      // A paired coin's share arrives in its pair token, in a payout that also paid the coin's own vault in that token.
+      const pairRows = await db.$queryRaw<Array<{ mint: string; symbol: string | null; name: string | null; token: string; total: string; payouts: number; last: Date }>>(
+        Prisma.sql`SELECT c."mint", t."symbol", t."name", a."mint" AS token, SUM(a."amount")::text AS total, COUNT(*)::int AS payouts, MAX(a."createdAt") AS last
+          FROM "QuoteLedgerEntry" a
+          JOIN "QuoteLedgerEntry" b ON b."signature" = a."signature" AND b."campaignId" <> a."campaignId" AND b."type" = 'DEPOSIT' AND b."mint" = a."mint"
+          JOIN "Campaign" c ON c."id" = b."campaignId" JOIN "Token" t ON t."mint" = c."mint"
+          WHERE a."campaignId" = ${main.id} AND a."type" = 'DEPOSIT' AND c."state"::text <> 'DRAFT'
+          GROUP BY c."mint", t."symbol", t."name", a."mint" ORDER BY c."mint" ASC, a."mint" ASC LIMIT 400`,
+      );
+      const info = await pairTokenInfo(deps, pairRows.map((r) => r.token));
+      const inPairTokens = (coin: string) => pairRows.filter((r) => r.mint === coin).map((r) => ({ ...info.get(r.token)!, amount: r.total.split(".")[0]!, payouts: r.payouts }));
+      const pairTotals = new Map<string, bigint>();
+      for (const r of pairRows) pairTotals.set(r.token, (pairTotals.get(r.token) ?? 0n) + BigInt(r.total.split(".")[0]!));
+      // Coins that have only ever sent pair tokens follow the SOL ranking, without a rank or a share: amounts in different assets cannot be ranked against each other.
+      const pairOnly = [...new Map(pairRows.filter((r) => !rows.some((s) => s.mint === r.mint)).map((r) => [r.mint, r])).values()];
       return {
-        items: rows.map((r, index) => ({
-          rank: index + 1,
-          mint: r.mint,
-          symbol: r.symbol,
-          name: r.name,
-          lamports: r.total,
-          /** This coin's part of everything the coins have sent, in millionths. */
-          sharePpm: partsPerMillion(BigInt(r.total), total),
-          payouts: r.payouts,
-          lastAt: r.last,
-        })),
+        items: [
+          ...rows.map((r, index) => ({
+            rank: index + 1 as number | null,
+            mint: r.mint,
+            symbol: r.symbol,
+            name: r.name,
+            lamports: r.total,
+            /** This coin's part of everything the coins have sent in SOL, in millionths. */
+            sharePpm: partsPerMillion(BigInt(r.total), total),
+            payouts: r.payouts,
+            lastAt: r.last,
+            /** What this coin has sent in pair tokens, per token, in that token's base units. Not part of `lamports` or of the share. */
+            pairTokens: inPairTokens(r.mint),
+          })),
+          ...pairOnly.map((r) => ({ rank: null, mint: r.mint, symbol: r.symbol, name: r.name, lamports: "0", sharePpm: null, payouts: inPairTokens(r.mint).reduce((sum, t) => sum + t.payouts, 0), lastAt: pairRows.filter((x) => x.mint === r.mint).reduce((latest, x) => (x.last > latest ? x.last : latest), r.last), pairTokens: inPairTokens(r.mint) })),
+        ],
         totalLamports: total.toString(),
-        coins: rows.length,
+        /** Everything the coins have sent in pair tokens, per token. Never added to `totalLamports`. */
+        pairTotals: [...pairTotals.entries()].map(([mint, amount]) => ({ ...info.get(mint)!, amount: amount.toString() })),
+        coins: rows.length + pairOnly.length,
         asOf: deps.ctx.now().toISOString(),
       };
     });

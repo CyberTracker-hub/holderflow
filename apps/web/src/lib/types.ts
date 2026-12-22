@@ -54,11 +54,31 @@ export interface FeePlan {
   notReady: string | null;
 }
 
+/** A pair token as the site shows it. `decimals` is null when they could not be read; amounts are then shown in base units. */
+export interface PairInfo {
+  mint: string;
+  symbol: string;
+  name: string;
+  decimals: number | null;
+}
+
+/** What a vault has received, spent on its coin, exchanged for SOL and holds in one pair token, in that token's base units. */
+export interface PairHolding extends PairInfo {
+  isOwnPair: boolean;
+  received: string;
+  spentOnCoin: string;
+  exchangedForSol: string;
+  held: string;
+}
+
 /** What a buy-lock-burn round decided and did. `burned` is "0" until the burn transaction is confirmed. */
 export interface RoundBurn {
   decision: "SEAL" | "FRACTURE";
   line: { round: number; lamports: string; tokens: string } | null;
   price: { lamports: string; tokens: string } | null;
+  /** For a round of a paired coin: the line and the price in the pair token's base units. `line` and `price` are then null. */
+  pairLine?: { round: number; quote: string; tokens: string } | null;
+  pairPrice?: { quote: string; tokens: string } | null;
   lockedBefore: string | null;
   planned: string;
   burned: string;
@@ -110,6 +130,12 @@ export interface CampaignDetail extends CampaignSummary {
   /** Pump.fun's fee-sharing account for this coin, when it has one. */
   feeSharing?: { address: string; adminRevoked: boolean; solscan: string } | null;
   sharedPayouts?: { lamports: string; coins: number };
+  /** The pair token this coin trades against on Pump.fun; null for a SOL-paired coin. */
+  pair?: PairInfo | null;
+  /** Pair tokens that have passed through this vault. Amounts in different tokens are never added together. */
+  pairTokens?: PairHolding[];
+  /** SOL the vault got by exchanging pair tokens. Not part of any fee figure. */
+  exchangedSol?: { lamports: string; exchanges: number };
   feeRouting: { status: string; vaultShareBps: number; locked: boolean; targetShareBps: number | null; shareholders: Array<{ address: string; shareBps: number }> } | null;
   bondingCurve: { migrated: boolean; venue: string } | null;
   settings: Record<string, string | number | null> | null;
@@ -153,6 +179,8 @@ export interface ActivityItem {
 }
 
 export interface Round {
+  /** Set on a round of a paired coin: the pair token and how much of it the purchase spent (null until it has landed). */
+  pair?: (PairInfo & { spent: string | null }) | null;
   id: string;
   number: number;
   status: string;
@@ -326,8 +354,10 @@ export interface CreatorCoins {
 }
 
 export interface CentralContributors {
-  items: Array<{ rank: number; mint: string; symbol: string | null; name: string | null; lamports: string; sharePpm: string | null; payouts: number; lastAt: string }>;
+  items: Array<{ rank: number | null; mint: string; symbol: string | null; name: string | null; lamports: string; sharePpm: string | null; payouts: number; lastAt: string; pairTokens?: Array<PairInfo & { amount: string; payouts: number }> }>;
   totalLamports: string;
+  /** What the coins have sent in pair tokens, per token. Never part of `totalLamports`. */
+  pairTotals?: Array<PairInfo & { amount: string }>;
   coins: number;
   asOf: string;
 }

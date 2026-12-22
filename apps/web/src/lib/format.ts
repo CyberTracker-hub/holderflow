@@ -10,6 +10,13 @@ function trim(decimal: string, max: number): string {
 
 export const fmtSol = (lamports: string | null | undefined, max = 4): string => (lamports === null || lamports === undefined ? "—" : `${trim(formatUnits(BigInt(lamports), 9), max)} SOL`);
 
+/** An amount of a pair token with its symbol. Without known decimals the exact base units are shown, never a guess. */
+export function fmtPair(units: string | null | undefined, pair: { symbol: string; decimals: number | null }, max = 2): string {
+  if (units === null || units === undefined) return "—";
+  const whole = units.split(".")[0] ?? "0";
+  return pair.decimals === null ? `${BigInt(whole).toLocaleString("en-US")} base units of ${pair.symbol}` : `${trim(formatUnits(BigInt(whole), pair.decimals), max)} ${pair.symbol}`;
+}
+
 export const fmtToken = (units: string | null | undefined, decimals: number, max = 2): string => (units === null || units === undefined ? "—" : trim(formatUnits(BigInt(units.split(".")[0] ?? "0"), decimals), max));
 
 export const fmtBps = (bps: string | number | null | undefined): string => {

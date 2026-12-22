@@ -286,8 +286,38 @@ it is the most liquid and the easiest to convert to $igloo. In the order it shou
    not known; if it does not, every pair comes out `NO_ROUTE_TO_SOL` and nothing is offered. The
    review step of a paired launch with a wallet connected. A real paired launch.
 
-   **7c. Showing it.** Not built: the pair on the coin page, amounts in the pair token, SOL from
-   exchanges in the totals, `pairLine`/`pairPrice` for a round, contributors for paired coins.
+   **7c. Showing it.** ~~Done~~ (`apps/api/src/routes/public.ts`, the coin page, the block
+   table, the central contributors table).
+   - **One rule throughout:** an amount is shown in the asset it is in. Pair-token amounts are
+     never written under a SOL field, never added to a SOL total, and amounts in two different
+     tokens are never added together.
+   - **Coin page** (`GET /v1/tokens/:mint`): `pair` (the token the coin trades against, read from
+     its own curve; null for SOL), `pairTokens` (per token: received, spent on the coin,
+     exchanged for SOL, held; from the pair-token books) and `exchangedSol` (SOL that came from
+     exchanges, from the SOL books; not a fee figure). A paired coin's three money figures
+     (stockpile, snow gathered, spent on blocks) are shown in its pair token. A vault that holds
+     other coins' pair tokens (the central vault) lists them under its figures.
+   - **Blocks** (`GET /v1/tokens/:mint/rounds`): a round of a paired coin carries `pair` with the
+     amount spent (from the books, null until the purchase lands), and `burn.pairLine` /
+     `burn.pairPrice`; `burn.line` and `burn.price` are null for such a round. The table's
+     headings name the asset.
+   - **Central contributors**: a paired coin's share arrives in its pair token, in a payout that
+     paid the coin's own vault in the same transaction. It is listed per token. A coin that has
+     only sent pair tokens has no rank and no share: there is no price here to rank it by.
+   - **Names and decimals** come from the checked pair list; without it, the decimals are read
+     from the token's mint and its shortened address stands in for the name. With neither, the
+     exact base units are shown.
+
+   **Tested (7c).** Two API tests that run the real engine in the local VM (TEST FIXTURE venue
+   and exchange): a paired coin registered through the API, one payout paying its vault and the
+   central vault in the pair token, a real pair round, a real exchange; then every figure above
+   is read back from the API and compared with the books. The pages were looked at in a local
+   preview with made-up preview amounts (no paired coin exists), desktop and phone width.
+
+   **Not shown / not done.** The site-wide totals (home page, last 24 hours, `/v1/stats`) and
+   the coin cards on the explore page count SOL only: a paired coin's fees and purchases are not
+   in them. A pair round publishes no live event, so the page shows a new block at its next
+   refresh rather than instantly. The registration page does not yet explain pairing.
 
 ## Not confirmed yet
 

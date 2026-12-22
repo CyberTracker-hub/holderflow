@@ -7,7 +7,7 @@ import { Check, Copy, ExternalLink, Minus, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { VERIFY_RPC_URLS, api, solscanAccount } from "@/lib/api";
-import { fmtBps, fmtCompactToken, fmtCount, fmtPpm, fmtSol, fmtToken, iglooState, timeAgo } from "@/lib/format";
+import { fmtBps, fmtCompactToken, fmtCount, fmtPair, fmtPpm, fmtSol, fmtToken, iglooState, timeAgo } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
 import { burnFigures } from "@/lib/supply";
 import type { BoardKey, BurnFeed as BurnFeedData, CampaignDetail, CentralContributors as CentralContributorsData, CreatorCoins, IglooBoard } from "@/lib/types";
@@ -123,7 +123,7 @@ export function IglooLeaderboard() {
               <tbody>
                 {data.items.map((row) => (
                   <tr key={row.mint} className="border-b border-line-soft last:border-b-0">
-                    <td className="display tabular py-3 pr-2 pl-5 text-2xl">{row.rank}</td>
+                    <td className="display tabular py-3 pr-2 pl-5 text-2xl">{row.rank ?? "—"}</td>
                     <td className="px-3 py-3">
                       <Link href={`/coin/${row.mint}`} className="display text-xl hover:text-sky">
                         {coinName(row)}
@@ -573,14 +573,23 @@ export function CentralContributors() {
                       {coinName(row)}
                     </Link>
                   </td>
-                  <td className="tabular px-3 py-3 text-right font-bold whitespace-nowrap">{fmtSol(row.lamports, 4)}</td>
+                  <td className="tabular px-3 py-3 text-right font-bold whitespace-nowrap">
+                    {/* SOL and each pair token on a line of its own: amounts in different assets are never added together. */}
+                    {(row.lamports !== "0" || !row.pairTokens?.length) && <span className="block">{fmtSol(row.lamports, 4)}</span>}
+                    {row.pairTokens?.map((t) => (
+                      <span key={t.mint} className="block">
+                        {fmtPair(t.amount, t, 4)}
+                      </span>
+                    ))}
+                  </td>
                   <td className="px-3 py-3">
-                    <div className="flex items-center gap-3">
+                    <div className={row.sharePpm === null ? "hidden" : "flex items-center gap-3"}>
                       <div className="h-3 w-full max-w-48 overflow-hidden rounded-full bg-line-soft" aria-hidden>
                         <div className="h-full rounded-full bg-[var(--color-ice-edge)]" style={{ width: `${percent}%` }} />
                       </div>
                       <span className="tabular text-sm">{fmtPpm(row.sharePpm)}</span>
                     </div>
+                    {row.sharePpm === null && <span className="text-sm text-muted">not ranked: sent in another token</span>}
                   </td>
                   <td className="tabular px-3 py-3 text-right text-muted">{fmtCount(row.payouts)}</td>
                   <td className="px-5 py-3 text-right text-sm whitespace-nowrap text-muted">{timeAgo(row.lastAt, now)}</td>
@@ -592,6 +601,7 @@ export function CentralContributors() {
       </div>
       <p className="max-w-[90ch] text-xs text-muted">
         {fmtSol(data.totalLamports, 4)} from {fmtCount(data.coins)} {data.coins === 1 ? "igloo" : "igloos"}. Counted from fee payouts that paid a coin&apos;s own vault and the central vault in the same transaction. The main token&apos;s own creator fees are not a contribution and are not included.
+        {data.pairTotals?.length ? ` Coins paired with another token send their share in that token (${data.pairTotals.map((t) => fmtPair(t.amount, t, 4)).join(", ")} so far); the central vault exchanges it for SOL. Those amounts are not part of the SOL total, the ranking or the shares.` : ""}
       </p>
     </div>
   );
