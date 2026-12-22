@@ -25,8 +25,17 @@ export interface PendingPairFees {
   curveSide: bigint;
   /** Balance of the creator vault's pair-token account on the PumpSwap side (after the coin has migrated). */
   poolSide: bigint;
+  /**
+   * Fees the coin's PumpSwap pool has counted for the creator and still holds in its own vault
+   * (`Pool.creatorFees`). After the curve this is where most of them wait: the pool keeps them
+   * until a sweep, and `poolSide` only fills when one runs. Zero while the coin is on the curve.
+   */
+  poolUnswept: bigint;
   accounts: { curveSide: PublicKey; poolSide: PublicKey };
 }
+
+/** Everything that is waiting for a paired coin's creator, wherever it sits, in the pair token. */
+export const totalPendingPair = (waiting: PendingPairFees): bigint => waiting.unswept + waiting.curveSide + waiting.poolSide + waiting.poolUnswept;
 
 /**
  * Where accrued creator fees come from. Production reads Pump.fun; tests use a fixture,
@@ -101,7 +110,10 @@ export class PumpCreatorFeeSource implements CreatorFeeSource {
     const quoteTokenProgram = mintAccount.owner;
     const curveSideAccount = pumpSdk.quoteAta(pumpSdk.creatorVaultPda(curve.creator), quoteMint, quoteTokenProgram);
     const poolSideAccount = pumpSwapSdk.coinCreatorVaultAtaPda(pumpSwapSdk.coinCreatorVaultAuthorityPda(curve.creator), quoteMint, quoteTokenProgram);
-    const [curveSide, poolSide] = await this.connection.getMultipleAccountsInfo([curveSideAccount, poolSideAccount]);
+    // The pool exists only once the coin has left the curve; before that it is not read.
+    const poolKey = curve.complete ? pumpSdk.canonicalPumpPoolPdaWithQuote(mint, quoteMint) : null;
+    const [curveSide, poolSide, poolAccount] = await this.connection.getMultipleAccountsInfo([curveSideAccount, poolSideAccount, ...(poolKey ? [poolKey] : [])]);
+    const pool = poolAccount && poolAccount.owner.equals(PUMP_AMM_PROGRAM) ? pumpSwapSdk.PUMP_AMM_SDK.decodePool(poolAccount) : null;
     const amount = (account: AccountInfo<Buffer> | null, address: PublicKey): bigint => {
       if (!account) return 0n;
       const token = unpackAccount(address, account, quoteTokenProgram);
@@ -114,6 +126,7 @@ export class PumpCreatorFeeSource implements CreatorFeeSource {
       unswept: BigInt(curve.creatorFee?.toString() ?? "0"),
       curveSide: amount(curveSide ?? null, curveSideAccount),
       poolSide: amount(poolSide ?? null, poolSideAccount),
+      poolUnswept: BigInt(pool?.creatorFees?.toString() ?? "0"),
       accounts: { curveSide: curveSideAccount, poolSide: poolSideAccount },
     };
   }

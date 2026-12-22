@@ -437,8 +437,8 @@ class RoundRunner {
     if (!ctx.pairingEnabled) return this.defer(c, "PAIRING_SWITCHED_OFF", false);
     if (ctx.recipientMode !== "BURN") return this.defer(c, "PAIR_NEEDS_BURN_MODE", false);
     if (!(await ctx.signer.supports?.("pair-tokens")) || !(await ctx.signer.supports?.("burn"))) return this.defer(c, "SIGNER_NEEDS_UPDATE", false);
-    const venue = ctx.pairVenue;
-    if (!pump.quoteMint || !venue || !venue.supports(pump)) return this.defer(c, "NO_SUPPORTED_ROUTE", false);
+    const venue = ctx.pairVenues?.find((v) => v.supports(pump));
+    if (!pump.quoteMint || !venue) return this.defer(c, "NO_SUPPORTED_ROUTE", false);
 
     const { vault, tokenProgram, vaultAta } = this.keys(c);
     const quoteMint = new PublicKey(pump.quoteMint);

@@ -222,7 +222,7 @@ describe("a coin paired with the PUMP token (recorded mainnet state)", () => {
     // The creator vault's PUMP account in the mainnet payout 2m7TL48g… was exactly this address.
     expect(pending!.accounts.curveSide.toBase58()).toBe("DfgHD8gxNX8SaSAyFeC8iGj57wRUJhvEFVaUnu7J6k47");
     // Recorded right after that payout: nothing waiting anywhere.
-    expect({ unswept: pending!.unswept, curveSide: pending!.curveSide, poolSide: pending!.poolSide }).toEqual({ unswept: 0n, curveSide: 0n, poolSide: 0n });
+    expect({ unswept: pending!.unswept, curveSide: pending!.curveSide, poolSide: pending!.poolSide, poolUnswept: pending!.poolUnswept }).toEqual({ unswept: 0n, curveSide: 0n, poolSide: 0n, poolUnswept: 0n });
     // The SOL view refuses a paired coin instead of answering in the wrong asset.
     await expect(source.pending(COIN, HOLDER)).rejects.toThrow(/pendingPair/);
   });

@@ -14,10 +14,17 @@ export interface TrimmedAccount {
  * so code that builds instructions with Pump's SDK can be run against real mainnet state
  * without a network. Any account outside the set is a test error, not an empty account.
  */
-export function offlineConnection(accounts: Record<string, TrimmedAccount | null>): Connection {
+export function offlineConnection(accounts: Record<string, TrimmedAccount | null>, options: { onMissing?: (address: string) => void } = {}): Connection {
   const info = (key: PublicKey): AccountInfo<Buffer> | null => {
     const address = key.toBase58();
-    if (!(address in accounts)) throw new Error(`offline connection: account ${address} was not recorded`);
+    if (!(address in accounts)) {
+      // Used once, by hand, to find out which accounts a code path reads before recording them.
+      if (options.onMissing) {
+        options.onMissing(address);
+        return null;
+      }
+      throw new Error(`offline connection: account ${address} was not recorded`);
+    }
     const a = accounts[address];
     if (!a) return null;
     const data = Buffer.alloc(a.len);

@@ -234,7 +234,6 @@ export function withFixtureFeeCollection(core: VaultSigner, keys: KeyStore): Vau
  * The instruction rules of a real purchase are tested on their own (packages/security).
  */
 export class FixturePairVenue implements PairVenue {
-  readonly name = "TEST-FIXTURE-pair-stock";
   priceImpactBps: bigint | null = 10n;
   /** Coins handed over per 1,000 base units of the pair token: the fixture's price. */
   coinsPer1000 = 500n;
@@ -248,11 +247,11 @@ export class FixturePairVenue implements PairVenue {
     readonly quoteMint: PublicKey,
     private readonly decimals = 6,
     private readonly now: () => number = Date.now,
+    readonly name = "TEST-FIXTURE-pair-stock",
   ) {}
 
-  supports(pump: PumpState): boolean {
-    return !pump.quoteIsSol;
-  }
+  /** Replaceable, so a test can give one fixture the curve and another the pool. */
+  supports: (pump: PumpState) => boolean = (pump) => !pump.quoteIsSol;
 
   /** Lets `vault` draw coins from `holder`'s account of `mint`. */
   async open(holder: Keypair, mint: PublicKey, vault: PublicKey): Promise<void> {

@@ -7,6 +7,7 @@ import type { ChainReader } from "../reader";
 import { attachVaultSignature, type SigningIntent } from "../signer";
 import { estimateFeeLamports, waitForConfirmation, type AdapterRuntime } from "./adapter";
 import { buildQuoteCurveBuy } from "./quoteCurve";
+import { buildQuotePoolBuy } from "./quotePool";
 
 /** A purchase of a campaign's own coin, paid with the pair token its vault holds. */
 export interface PairSwapRequest {
@@ -67,6 +68,48 @@ export class PumpPairCurveVenue implements PairVenue {
       fetchedAtMs: this.now(),
       instructions: buy.instructions,
       venuePrograms: [PROGRAM_IDS.PUMP],
+    };
+  }
+
+  validate(quote: PairQuote, request: PairSwapRequest): Violation[] {
+    return validatePairSwapInstructions(quote.instructions, {
+      vault: request.vault,
+      mint: request.mint,
+      quoteMint: quote.quoteMint,
+      direction: "BUY",
+      venuePrograms: new Set(quote.venuePrograms),
+      maxPriorityFeeMicroLamports: request.maxPriorityFeeMicroLamports,
+      maxComputeUnits: request.maxComputeUnits,
+    });
+  }
+}
+
+/**
+ * The coin's own PumpSwap pool, once a coin paired with something other than SOL has left the
+ * bonding curve. The pool trades the coin against the same pair token, so the purchase is direct:
+ * no router, no third token, built with Pump's own SDK.
+ */
+export class PumpPairPoolVenue implements PairVenue {
+  readonly name = "pump-swap-pair";
+  constructor(private readonly connection: Connection, private readonly now: () => number = Date.now) {}
+
+  supports(pump: PumpState): boolean {
+    return pump.venue === "PUMP_SWAP" && !pump.quoteIsSol && Boolean(pump.quoteMint) && Boolean(pump.pool);
+  }
+
+  async quote(request: PairSwapRequest): Promise<PairQuote> {
+    const buy = await buildQuotePoolBuy(this.connection, { mint: request.mint, quoteMint: request.quoteMint, vault: request.vault, spend: request.spend, slippageBps: request.slippageBps });
+    return {
+      venue: this.name,
+      quoteMint: buy.quoteMint,
+      quoteTokenProgram: buy.quoteTokenProgram,
+      spend: request.spend,
+      expectedOut: buy.expectedOut,
+      minOut: buy.minOut,
+      priceImpactBps: buy.priceImpactBps,
+      fetchedAtMs: this.now(),
+      instructions: buy.instructions,
+      venuePrograms: [PROGRAM_IDS.PUMP_AMM],
     };
   }
 

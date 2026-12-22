@@ -55,8 +55,12 @@ export interface EngineContext {
   refundsEnabled?: boolean;
   /** Whether coins paired with something other than SOL are handled at all. Off unless set. */
   pairingEnabled?: boolean;
-  /** Where a coin paired with something other than SOL is bought with its pair token. Absent: such coins are not bought. */
-  pairVenue?: PairVenue;
+  /**
+   * Where a coin paired with something other than SOL is bought with its pair token: one venue
+   * for the bonding curve and one for the coin's own pool after it. The first that supports the
+   * coin's present state is used. Absent: such coins are not bought.
+   */
+  pairVenues?: PairVenue[];
   /** How a pair token is exchanged for SOL. Absent: pair tokens are never exchanged. */
   pairConverter?: PairConverter;
   /** The pair tokens Pump.fun lists, by mint. Only these are ever exchanged; anything else sent to a vault is left alone. */

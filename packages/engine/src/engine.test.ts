@@ -1033,7 +1033,7 @@ describe("pair tokens: fees that arrive in something other than SOL", () => {
     w.pump.quoteMint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
     await ingestSignature(w.ctx, await fund(w, vault, SOL / 20n));
     const usdc = new PublicKey(w.pump.quoteMint);
-    const waiting = { quoteMint: usdc, quoteTokenProgram: TOKEN_PROGRAM_ID, unswept: 0n, curveSide: 0n, poolSide: 0n, accounts: { curveSide: usdc, poolSide: usdc } };
+    const waiting = { quoteMint: usdc, quoteTokenProgram: TOKEN_PROGRAM_ID, unswept: 0n, curveSide: 0n, poolSide: 0n, poolUnswept: 0n, accounts: { curveSide: usdc, poolSide: usdc } };
     let asked = 0;
     w.ctx.feeSource = {
       pending: async () => {
@@ -1070,6 +1070,8 @@ describe("pair rounds: a coin bought with its pair token, then sealed or fractur
     coin: PublicKey;
     pair: PublicKey;
     payer: Keypair;
+    /** Holds the supply of the coin the fixture venues hand out. */
+    stock: Keypair;
     venue: FixturePairVenue;
   }
   /** A burn-mode campaign whose coin is paired with a test token, with a stock of the coin standing in for the curve. */
@@ -1090,10 +1092,10 @@ describe("pair rounds: a coin bought with its pair token, then sealed or fractur
     const vault = new PublicKey(result.vaultAddress);
     const venue = new FixturePairVenue(w.reader, pair, 6, () => w.clock.ms);
     await venue.open(stock, coin, vault);
-    w.ctx.pairVenue = venue;
+    w.ctx.pairVenues = [venue];
     w.ctx.signer = withFixturePairSwap(w.ctx.signer, w.keys);
     if (vaultSol > 0n) await ingestSignature(w.ctx, await fund(w, vault, vaultSol));
-    return { w, campaignId: result.campaignId, vault, coin, pair, payer, venue };
+    return { w, campaignId: result.campaignId, vault, coin, pair, payer, stock, venue };
   }
   /** Real pair tokens into the vault's own token account. */
   async function send(p: Paired, amount: bigint): Promise<string> {
@@ -1289,6 +1291,39 @@ describe("pair rounds: a coin bought with its pair token, then sealed or fractur
     expect(await go(p)).toMatchObject({ outcome: "FAILED", error: expect.stringContaining(`pair token ${p.pair.toBase58()} but its books expect at least 1000000`) });
     expect(await stateOf(p.campaignId)).toBe("FAILED");
     expect(await quoteTotals(database.db, p.campaignId, p.pair.toBase58())).toMatchObject({ spentOnPurchases: 4_000_000n });
+  });
+
+  it("buys on the curve while the coin is there and in its own pool after it, and the line carries across", async () => {
+    const p = await paired();
+    // A second fixture venue stands in for the pool; each takes the coin only in its own state.
+    const pool = new FixturePairVenue(p.w.reader, p.pair, 6, () => p.w.clock.ms, "TEST-FIXTURE-pair-pool");
+    await pool.open(p.stock, p.coin, p.vault);
+    p.venue.supports = (pump) => pump.venue === "PUMP_BONDING_CURVE";
+    pool.supports = (pump) => pump.venue === "PUMP_SWAP";
+    p.w.ctx.pairVenues = [p.venue, pool];
+    const adapterOf = async (number: number) => (await database.db.swapExecution.findUniqueOrThrow({ where: { roundId: (await roundOf(p, number)).id } })).adapter;
+
+    p.w.pump.venue = "PUMP_BONDING_CURVE";
+    await payIn(p, 4_000_000n);
+    expect(await go(p)).toMatchObject({ outcome: "COMPLETED" });
+    expect(await adapterOf(1)).toBe("TEST-FIXTURE-pair-stock");
+
+    // The coin leaves the curve. The same pair token now buys in the pool, at a lower price than the line.
+    p.w.pump.venue = "PUMP_SWAP";
+    pool.coinsPer1000 = 1_000n;
+    p.w.clock.ms += 120_000;
+    await payIn(p, 3_000_000n);
+    expect(await go(p)).toMatchObject({ outcome: "COMPLETED" });
+    expect(await adapterOf(2)).toBe("TEST-FIXTURE-pair-pool");
+    expect((await roundOf(p, 2)).eligibleSnapshot).toMatchObject({ decision: "FRACTURE", pairLine: { round: 1, quote: "4000000", tokens: "2000000" }, pairPrice: { quote: "3000000", tokens: "3000000" } });
+    await expectBooks(p);
+
+    // A state no venue takes: nothing is bought, and nothing is spent.
+    p.w.ctx.pairVenues = [p.venue];
+    p.w.clock.ms += 120_000;
+    await payIn(p, 1_000_000n);
+    expect(await go(p)).toEqual({ outcome: "DEFERRED", reason: "NO_SUPPORTED_ROUTE" });
+    expect(await booked(p)).toBe(1_000_000n);
   });
 
   it("leaves a SOL-paired coin on the SOL path, untouched by any of this", async () => {

@@ -186,8 +186,40 @@ it is the most liquid and the easiest to convert to $igloo. In the order it shou
      through a third token is refused, by design) is unknown until it is tried with the key.
      Before pairing is switched on this must be checked on the server, read-only: fetch a real
      route for each pair token in use, run it through the rules, simulate it.
-6. **After the curve.** A paired coin's pool is paired with the same token. Collection and purchases there are
-   not looked at yet.
+6. ~~**After the curve.**~~ Done. A paired coin's PumpSwap pool trades it against the same pair
+   token, so both the purchase and the fee payout stay in that token.
+   - **Purchase** (`packages/blockchain/src/swap/quotePool.ts`, `PumpPairPoolVenue`): directly in
+     the coin's own pool with Pump's SDK, `buy_exact_quote_in_v2`: at most the amount asked for,
+     at least the minimum. No router and no third token. The engine picks the curve venue or the
+     pool venue by the coin's state (`ctx.pairVenues`); the round, the books and Seal/Fracture are
+     the same, and the price line carries across the move from curve to pool.
+   - **Fees.** After the curve the creator's fees wait in two places: counted inside the pool
+     (`Pool.creatorFees`) and, once swept, in the pool-side creator vault. `pendingPair` now reads
+     both (`poolUnswept`, `poolSide`); without the first, a coin whose fees had not been swept yet
+     would have looked empty. The payout is three of Pump's instructions (pool sweep, move to
+     Pump, distribute), all already on the signer's list for a collection.
+   - **Tested on recorded mainnet state** (`testing/pairedPool.mainnet.json`: a coin launched on
+     USDC that has left the curve, its pool and fee-sharing config, read 2026-12-22;
+     `pairedPool.test.ts`): read as a PumpSwap coin on its pair; waiting fees found; the payout's
+     three instructions pass the signer's collection rules and are refused under another coin's
+     name; the payout is classified as this coin's creator fee; the purchase carries the right
+     amounts and passes the purchase rules. Engine test in the local VM: a coin bought on the
+     curve, then in its pool, with the line carried across; a state no venue takes is deferred.
+   - **Simulated on mainnet 2026-12-22** (slot 484670760, read-only, nothing sent), both
+     transactions built exactly as the pipeline builds them, with a USDC holder as the payer:
+     - purchase: no error, 84,643 compute units, the buyer's USDC fell by exactly 5.000000,
+       3,866.264906 coins arrived (the quote from state recorded a few minutes earlier was
+       3,878.807414; the price had moved 0.3%, inside the minimum), SOL cost 772,350 lamports
+       (5,000 fee, the rest rent for the buyer's new coin account);
+     - fee payout: no error, 68,739 compute units, the pool-side account went from 319.708700
+       USDC to 0, the shareholder's USDC account gained 329.172172 (the swept 319.71 plus 9.46
+       the pool had still been holding), and the payer paid the 5,000 lamport fee and nothing else.
+   - **Not tested / limits.** Nothing has been sent on mainnet, and no vault of ours has bought
+     or collected for a paired coin. `buy_exact_quote_in_v2` does not create the pair-token
+     account of Pump's buyback recipient: if it does not exist for some pair, the purchase fails
+     in simulation and the round waits (it exists for USDC). A "cashback" coin's pool does not
+     accept the exact-amount purchase and is refused. Only a USDC pair has been looked at after
+     the curve.
 7. **Launch form and site.** The API field for the pair (the builder underneath is done), the pair selector, the issuer-power warning per pair, amounts shown in the right asset.
 
 ## Not confirmed yet

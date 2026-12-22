@@ -1,4 +1,4 @@
-import { evaluateFeeRouting, sendFeeCollection, waitForConfirmation, type FeeCollectionParams } from "@holderflow/blockchain";
+import { evaluateFeeRouting, sendFeeCollection, totalPendingPair, waitForConfirmation, type FeeCollectionParams } from "@holderflow/blockchain";
 import { Prisma, acquireCampaignLock, appendLedger, releaseCampaignLock } from "@holderflow/database";
 import { randomUUID } from "node:crypto";
 import { PublicKey } from "@solana/web3.js";
@@ -81,7 +81,7 @@ export async function collectCreatorFees(ctx: EngineContext, campaignId: string,
       if (!(await ctx.signer.supports?.("pair-tokens"))) return { outcome: "SKIPPED", reason: "the signing service is too old for pair tokens; update it" };
       const waiting = await source.pendingPair?.(mint);
       if (!waiting) return { outcome: "SKIPPED", reason: "the waiting fees of this paired coin could not be read" };
-      if (waiting.unswept + waiting.curveSide + waiting.poolSide === 0n) return { outcome: "NOTHING_TO_COLLECT", pendingLamports: 0n };
+      if (totalPendingPair(waiting) === 0n) return { outcome: "NOTHING_TO_COLLECT", pendingLamports: 0n };
       // The first payout also opens the token accounts it pays into, which the vault pays for.
       if ((await ctx.reader.getBalance(vault)) < MIN_PAIR_VAULT_BALANCE_LAMPORTS) return { outcome: "SKIPPED", reason: "the vault holds too little SOL to pay for a pair-token payout" };
       quote = { mint: waiting.quoteMint, tokenProgram: waiting.quoteTokenProgram };
