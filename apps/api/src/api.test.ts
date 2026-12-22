@@ -7,6 +7,7 @@ import { SigningCore, type PumpState } from "@holderflow/blockchain";
 import { LiteSvmChainReader, MEMO_PROGRAM_ID, MemoryKeyStore, MemorySpendLog, PUMP_STATE_NOT_PUMP, WrapFixtureAdapter, createTestMint, sendTestTransaction } from "@holderflow/blockchain/testing";
 import { loadEnv } from "@holderflow/config";
 import { startTestDatabase, type TestDatabase } from "@holderflow/database/testing";
+import { appendLedger, appendTokenBurn } from "@holderflow/database";
 import { DEFAULT_LIMITS, computeCampaignAnalytics, ingestSignature, runCampaignRound, silentLogger, type EngineContext } from "@holderflow/engine";
 import { MemoryNonceStore } from "@holderflow/security";
 import { DEFAULT_CAMPAIGN_SETTINGS, RISK_DISCLOSURE_VERSION, type AuthAction } from "@holderflow/types";
@@ -564,6 +565,65 @@ describe("public data after a real round", () => {
     expect(csv.headers["content-type"]).toContain("text/csv");
     expect(csv.body.split("\n")[0]).toBe("createdAt,type,asset,amount_base_units,signature,memo");
     expect(csv.body).toContain("DEPOSIT,SOL,1000000000");
+  });
+});
+
+describe("burn feed, igloo leaderboard and creator page", () => {
+  it("serves them from the ledger and from Pump.fun's accounts, and invents nothing for an unknown wallet", async () => {
+    const { campaignId, vaultAddress } = (await registerCampaign()).json() as { campaignId: string; vaultAddress: string };
+
+    // Before anything happened: an empty feed, and the coin on the board with nothing built.
+    expect((await app.inject({ method: "GET", url: "/v1/burns" })).json()).toMatchObject({ items: [], totals: { burns: 0, coins: 0 } });
+    // The fixture mint reports no supply; give the coin one so that shares of supply can be checked.
+    await database.db.token.update({ where: { mint: MINT }, data: { supply: 1_000_000_000 } });
+    const empty = (await app.inject({ method: "GET", url: "/v1/igloos/leaderboard?limit=7" })).json();
+    expect(empty.items).toEqual([expect.objectContaining({ rank: 1, mint: MINT, blocksBuilt: 0, tokensBurned: "0", buybackLamports: "0" })]);
+
+    // One finished block, recorded the way the engine records it (the engine's own tests cover the purchase and
+    // the burn against a real token program): 0.5 SOL bought 2,000,000 units, and the first block is sealed.
+    const round = await database.db.distributionRound.create({
+      data: { campaignId, number: 1, status: "COMPLETED", trigger: "TEST", availableLamports: SOL, budgetLamports: SOL / 2n, purchaseLamports: SOL / 2n, solSpentLamports: SOL / 2n, tokensPurchased: 2_000_000, eligibleCount: 0, plannedRecipients: 0, selectionAlgorithm: "igloo-seal-v1", startedAt: new Date(), completedAt: new Date() },
+    });
+    await appendLedger(database.db, [
+      { campaignId, roundId: round.id, type: "SWAP_SOL_OUT", asset: "SOL", amount: -(SOL / 2n), signature: "fixture-buy-1", idempotencyKey: "swap:fixture-buy-1:sol" },
+      { campaignId, roundId: round.id, type: "SWAP_TOKEN_IN", asset: "TOKEN", amount: 2_000_000n, signature: "fixture-buy-1", idempotencyKey: "swap:fixture-buy-1:token" },
+    ]);
+    await appendTokenBurn(database.db, { campaignId, roundId: round.id, amount: 2_000_000n, signature: "fixture-burn-1" });
+    await database.db.campaign.update({ where: { id: campaignId }, data: { roundCount: 1, lastRoundAt: new Date() } });
+
+    const ledger = await database.db.$queryRaw<Array<{ total: string; signature: string }>>`SELECT (-"amount")::text AS total, "signature" FROM "LedgerEntry" WHERE "type"::text = 'TOKEN_BURN'`;
+    expect(ledger).toHaveLength(1);
+    const supply = (await database.db.token.findUniqueOrThrow({ where: { mint: MINT } })).supply.toFixed(0);
+
+    const burns = (await app.inject({ method: "GET", url: "/v1/burns?limit=5" })).json();
+    expect(burns.totals).toEqual({ burns: 1, coins: 1 });
+    // The first purchase has no earlier price to compare with, so it is sealed: everything bought is burned.
+    expect(burns.items).toEqual([expect.objectContaining({ mint: MINT, amount: ledger[0]!.total, decision: "SEAL", block: 1, signature: ledger[0]!.signature })]);
+    expect(supply).toBe("1000000000");
+    // 2,000,000 of 1,000,000,000 is 0.2%: 2,000 millionths.
+    expect(burns.items[0].supplyPpm).toBe("2000");
+    expect(burns.items[0].solscan).toContain("solscan.io/tx/");
+
+    for (const by of ["frozen", "blocks", "spent"]) {
+      const board = (await app.inject({ method: "GET", url: `/v1/igloos/leaderboard?by=${by}` })).json();
+      expect(board).toMatchObject({ by, coins: 1 });
+      expect(board.items[0]).toMatchObject({ rank: 1, mint: MINT, blocksBuilt: 1, tokensBurned: ledger[0]!.total, frozenPpm: burns.items[0].supplyPpm });
+      expect(BigInt(board.items[0].buybackLamports)).toBeGreaterThan(0n);
+      expect(board.note).toContain("says nothing about a coin's future price");
+    }
+    expect((await app.inject({ method: "GET", url: "/v1/igloos/leaderboard?by=price" })).statusCode).toBe(400);
+
+    const mine = (await app.inject({ method: "GET", url: `/v1/creators/${creator.publicKey.toBase58()}` })).json();
+    expect(mine.totals).toMatchObject({ coins: 1, blocksBuilt: 1 });
+    expect(mine.coins[0]).toMatchObject({ mint: MINT, vaultAddress, blocksBuilt: 1, tokensBurned: ledger[0]!.total });
+    expect(mine.note).toContain("a wallet is not a person");
+    // A wallet that registered nothing here has no page.
+    expect((await app.inject({ method: "GET", url: `/v1/creators/${Keypair.generate().publicKey.toBase58()}` })).statusCode).toBe(404);
+    expect((await app.inject({ method: "GET", url: "/v1/creators/not-a-wallet" })).statusCode).toBe(400);
+
+    const detail = (await app.inject({ method: "GET", url: `/v1/tokens/${MINT}` })).json();
+    const { getAssociatedTokenAddressSync } = await import("@solana/spl-token");
+    expect(detail.vault.tokenAccount).toBe(getAssociatedTokenAddressSync(new PublicKey(MINT), new PublicKey(vaultAddress), true, new PublicKey(detail.tokenProgram)).toBase58());
   });
 });
 

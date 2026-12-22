@@ -6,8 +6,8 @@ import { Explore } from "./explore";
 
 export const metadata: Metadata = { title: BURNS ? "The Village" : "Explore campaigns" };
 
-export default async function ExplorePage({ searchParams }: { searchParams: Promise<{ search?: string }> }) {
-  const { search } = await searchParams;
+export default async function ExplorePage({ searchParams }: { searchParams: Promise<{ search?: string; view?: string }> }) {
+  const { search, view } = await searchParams;
   const initial = typeof search === "string" ? search.slice(0, 64) : "";
   if (!BURNS) {
     return (
@@ -28,7 +28,7 @@ export default async function ExplorePage({ searchParams }: { searchParams: Prom
       <section className="pt-14">
         <h2 className="text-5xl">Active Builders</h2>
         <p className="mt-2 mb-6 text-xl text-muted">Launched tokens currently building their igloos.</p>
-        <Explore initialSearch={initial} />
+        <Explore initialSearch={initial} initialBoard={view === "leaderboard"} />
       </section>
     </div>
   );

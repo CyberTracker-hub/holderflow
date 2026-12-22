@@ -121,7 +121,8 @@ services:
       dockerfile: infrastructure/docker/Dockerfile.next
       args: { <<: *next-args, APP: web, PORT: "3000" }
     env_file: ../../.env.production
-    environment: { NODE_ENV: production }
+    # The site's own server (link previews, share cards) reads the API over the internal network.
+    environment: { NODE_ENV: production, API_INTERNAL_URL: "http://api:4000" }
     restart: unless-stopped
     depends_on: [api]
     logging: *logging

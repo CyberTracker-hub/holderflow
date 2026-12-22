@@ -1,3 +1,4 @@
+import { xCredentialsFrom } from "./social";
 import { evaluateFeeRouting, JupiterAdapter, PROGRAM_IDS, inspectMint } from "@holderflow/blockchain";
 import { executionBlocks, parseAdminWallets, type Env } from "@holderflow/config";
 import { formatUnits } from "@holderflow/core";
@@ -248,6 +249,13 @@ export async function runPreflight(env: Env, runtime: Runtime, options: Prefligh
 
   add("Deposit detection", env.HELIUS_WEBHOOK_SECRET ? "PASS" : "WARN", env.HELIUS_WEBHOOK_SECRET ? "webhook secret set; RPC polling runs as a fallback" : "no Helius webhook: deposits are found by polling every 20 seconds, which costs more RPC calls");
 
+  {
+    // Never contacts X: a preflight must not post. It only says whether the worker would.
+    const keys = xCredentialsFrom(env);
+    if (!env.X_POSTS_ENABLED) add("X posts", "SKIP", "off (X_POSTS_ENABLED=false): nothing is posted automatically");
+    else if ("missing" in keys) add("X posts", "WARN", `switched on, but ${keys.missing.join(", ")} ${keys.missing.length === 1 ? "is" : "are"} not set: nothing will be posted`);
+    else add("X posts", "PASS", `on: ${env.X_POSTS_SCOPE === "main" ? "the main token and village milestones" : "every coin"}, at most ${env.X_POSTS_MAX_PER_DAY} posts per 24 hours, a digest at most every ${env.X_POSTS_DIGEST_HOURS} h. Keys are checked by X when the first post is sent`);
+  }
   add("Spending limits", "PASS", `per round ${sol(env.MAX_ROUND_SOL)}, per 24 hours ${sol(env.MAX_DAILY_SOL)}, slippage ≤ ${env.MAX_SLIPPAGE_BPS} bps, price impact ≤ ${env.MAX_PRICE_IMPACT_BPS} bps, ${sol(env.OPERATIONAL_RESERVE_SOL)} always left in each vault`);
 
   await attempt("Execution", async () => {

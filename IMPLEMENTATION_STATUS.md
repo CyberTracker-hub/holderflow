@@ -279,3 +279,27 @@ nothing was lost: the vault kept its SOL and the uncollected fees stayed with Pu
    preparation, and a purchase further over the budget is refused as before.
 
 Not yet seen with real money after these changes: a fee collection and a purchase for a graduated coin.
+
+## Six additions to the site (2026-12-22)
+
+| Addition | Where | Checked how |
+| --- | --- | --- |
+| Share card per coin (1200x630 image, link-preview title and text) | `apps/web/src/app/coin/[mint]/opengraph-image.tsx`, `page.tsx` | rendered from a snapshot of live figures; tags read from the served HTML |
+| Burn feed on the home page | `GET /v1/burns`, `components/igloo-extras.tsx` | API test against the ledger; looked at on desktop and phone widths |
+| Leaderboard in the Village | `GET /v1/igloos/leaderboard`, `/explore?view=leaderboard` | API test; three rankings |
+| "Check it yourself" on each coin | `components/igloo-extras.tsx` (`VerifyBox`) | real mainnet readings of the main vault replayed to the page: SOL, locked tokens, supply and fee share |
+| Creator page | `GET /v1/creators/:wallet`, `/creator/[wallet]` | API test |
+| Automatic posts on X | `packages/engine/src/social.ts`, worker timer, `docs/X_POSTS.md` | 11 tests, incl. the signature example in X's documentation. **Never run against the live X API**; off by default |
+
+"Check it yourself" reads Solana from the visitor's browser with plain account reads
+(`getBalance`, `getAccountInfo`), because some RPC providers refuse `getTokenSupply`. It
+compares the vault's SOL and tokens with the site's books, the supply that is gone with what
+the vault burned, and the vault's share in Pump.fun's fee-sharing account with what the site
+shows. Whether the fee-sharing admin is removed is not decoded in the browser; the box links
+to the account instead.
+
+The leaderboard ranks only what each coin's own vault did. Price, volume and holder counts
+are not part of it.
+
+Not checked: the share card as X, Telegram and Discord actually draw it (that needs the
+deployed site), and the 10 Playwright end-to-end tests were not rerun.

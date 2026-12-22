@@ -97,8 +97,10 @@ export interface CampaignDetail extends CampaignSummary {
   lastDeferReason: string | null;
   lastEvaluatedAt: string | null;
   nextEligibleAt: string | null;
-  vault: { address: string; custody: string; custodyExplanation: string; fundsPolicy?: { creatorRefunds: boolean; signerRefusesRefunds: boolean }; confirmedBalanceLamports: string; balanceObservedAt: string | null; bookBalanceLamports: string; bookTokenBalance: string; solscan: string } | null;
+  vault: { address: string; custody: string; custodyExplanation: string; fundsPolicy?: { creatorRefunds: boolean; signerRefusesRefunds: boolean }; confirmedBalanceLamports: string; balanceObservedAt: string | null; bookBalanceLamports: string; bookTokenBalance: string; tokenAccount?: string; solscan: string } | null;
   feePlan?: FeePlan;
+  /** Pump.fun's fee-sharing account for this coin, when it has one. */
+  feeSharing?: { address: string; adminRevoked: boolean; solscan: string } | null;
   sharedPayouts?: { lamports: string; coins: number };
   feeRouting: { status: string; vaultShareBps: number; locked: boolean; targetShareBps: number | null; shareholders: Array<{ address: string; shareBps: number }> } | null;
   bondingCurve: { migrated: boolean; venue: string } | null;
@@ -229,4 +231,82 @@ export interface Health {
   checks: { database: boolean; redis: boolean; rpc: boolean };
   execution: { enabled: boolean; blockedBy: string[] };
   demoMode: boolean;
+}
+
+/** One confirmed burn, from `/v1/burns`. */
+export interface BurnItem {
+  mint: string;
+  symbol: string | null;
+  name: string | null;
+  decimals: number;
+  amount: string;
+  /** This burn as millionths of the supply the coin had when it was registered. */
+  supplyPpm: string | null;
+  decision: "SEAL" | "FRACTURE" | null;
+  block: number | null;
+  at: string;
+  signature: string | null;
+  solscan: string | null;
+}
+
+export interface BurnFeed {
+  items: BurnItem[];
+  totals: { burns: number; coins: number };
+  asOf: string;
+}
+
+export type BoardKey = "frozen" | "blocks" | "spent";
+
+export interface BoardRow {
+  rank: number;
+  mint: string;
+  name: string | null;
+  symbol: string | null;
+  isMain: boolean;
+  state: string;
+  blocksBuilt: number;
+  tokensBurned: string;
+  tokenSupply: string;
+  tokenDecimals: number;
+  frozenPpm: string | null;
+  buybackLamports: string;
+  lastRoundAt: string | null;
+  registeredAt: string;
+}
+
+export interface IglooBoard {
+  by: BoardKey;
+  ranking: string;
+  note: string;
+  coins: number;
+  items: BoardRow[];
+  asOf: string;
+}
+
+export interface CreatorCoin {
+  mint: string;
+  name: string | null;
+  symbol: string | null;
+  isMain: boolean;
+  state: string;
+  registeredAt: string;
+  vaultAddress: string | null;
+  blocksBuilt: number;
+  tokensBurned: string;
+  tokenSupply: string;
+  tokenDecimals: number;
+  frozenPpm: string | null;
+  lastRoundAt: string | null;
+  /** Null when Pump.fun's accounts could not be read just now. */
+  feeRouting: { status: string; vaultShareBps: number; locked: boolean } | null;
+  migrated: boolean | null;
+}
+
+export interface CreatorCoins {
+  wallet: string;
+  solscan: string;
+  coins: CreatorCoin[];
+  totals: { coins: number; lockedToVault: number; blocksBuilt: number };
+  note: string;
+  asOf: string;
 }

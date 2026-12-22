@@ -1,6 +1,6 @@
 import { loadEnv } from "@holderflow/config";
 import type { Prisma } from "@holderflow/database";
-import { MIN_AUTO_REFUND_LAMPORTS, collectCreatorFees, createRuntime, ingestSignature, refundToCreator, runCampaignRound } from "@holderflow/engine";
+import { MIN_AUTO_REFUND_LAMPORTS, collectCreatorFees, createRuntime, createXClient, ingestSignature, planXPosts, refundToCreator, runCampaignRound, sendNextXPost, xCredentialsFrom } from "@holderflow/engine";
 import { QUEUES, type RefundJob, type RoundJob, type VerifySignatureJob } from "@holderflow/types";
 import { Queue, Worker, type Job } from "bullmq";
 import pino from "pino";
@@ -170,6 +170,30 @@ async function collectFees(): Promise<void> {
   }
 }
 
+const X_POSTS_MS = 60_000;
+const xKeys = env.X_POSTS_ENABLED ? xCredentialsFrom(env) : null;
+const xClient = xKeys && "credentials" in xKeys ? createXClient(xKeys.credentials) : null;
+const xOptions = { appUrl: env.NEXT_PUBLIC_APP_URL.replace(/\/+$/, ""), scope: env.X_POSTS_SCOPE, maxPerDay: env.X_POSTS_MAX_PER_DAY, digestHours: env.X_POSTS_DIGEST_HOURS };
+let posting = false;
+
+/**
+ * Automatic posts on X: decides what is worth a post from recorded figures, then sends at most
+ * one waiting post. Does nothing unless X_POSTS_ENABLED is on and all four keys are set.
+ */
+async function postToX(): Promise<void> {
+  if (!xClient || posting) return;
+  posting = true;
+  try {
+    const planned = await planXPosts(ctx, xOptions);
+    if (planned.firstRun) logger.info({}, "x posts: switched on; nothing that happened before now will be posted");
+    const result = await sendNextXPost(ctx, xClient, xOptions);
+    if (result.sent === 1) logger.info({ key: result.key, postId: result.id }, "x post sent");
+    else if (result.reason === "REFUSED" || result.reason === "UNKNOWN" || result.reason === "TOO_LONG") logger.warn({ key: result.key, reason: result.reason, detail: result.detail }, "x post not sent");
+  } finally {
+    posting = false;
+  }
+}
+
 const heartbeat = () => redis.set("hf:heartbeat:worker", new Date().toISOString(), "EX", 90).catch(() => undefined);
 void heartbeat();
 
@@ -178,10 +202,15 @@ const timers = [
   setInterval(() => void collectFees().catch((error: unknown) => logger.error({ error: String(error) }, "fee collector failed")), FEE_COLLECTION_MS),
   setInterval(() => void schedule().catch((error: unknown) => logger.error({ error: String(error) }, "scheduler failed")), SCHEDULE_MS),
   setInterval(() => void heartbeat(), 15_000),
+  setInterval(() => void postToX().catch((error: unknown) => logger.error({ error: String(error) }, "x posting failed")), X_POSTS_MS),
 ];
 
 const health = startHealthServer(env.WORKER_PORT, async () => (await redis.ping()) === "PONG" && (await db.$queryRaw`SELECT 1`.then(() => true)));
 logger.info({ network: env.NEXT_PUBLIC_SOLANA_NETWORK, executionEnabled: env.DISTRIBUTION_EXECUTION_ENABLED, inactive: runtime.inactive }, "worker started");
+if (env.X_POSTS_ENABLED) {
+  if (xKeys && "missing" in xKeys) logger.warn({ missing: xKeys.missing }, "X_POSTS_ENABLED=true but keys are missing: nothing will be posted");
+  else logger.info({ scope: xOptions.scope, maxPerDay: xOptions.maxPerDay, digestHours: xOptions.digestHours }, "x posts: on");
+}
 if (!env.DISTRIBUTION_EXECUTION_ENABLED) logger.warn({}, "DISTRIBUTION_EXECUTION_ENABLED=false: rounds will be skipped; deposits are still recorded");
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {

@@ -127,6 +127,28 @@ const EnvSchema = z.object({
   CENTRAL_FEE_SHARE_BPS: z.coerce.number().int().min(0).max(9_000).default(3_000),
   DEMO_MODE: bool,
 
+  /**
+   * Automatic posts on X from the platform's own account: block digests and milestones, built
+   * only from recorded on-chain figures. Off unless switched on here AND all four keys below are
+   * set; with a key missing the worker says so in its log and posts nothing.
+   */
+  X_POSTS_ENABLED: bool,
+  /** An X developer app's API key and secret (OAuth 1.0a consumer credentials). */
+  X_API_KEY: optionalString,
+  X_API_SECRET: optionalString,
+  /** Access token and secret of the account that posts, issued with read and write permission. */
+  X_ACCESS_TOKEN: optionalString,
+  X_ACCESS_TOKEN_SECRET: optionalString,
+  /**
+   * Which coins are posted about: "main" (the main token and village-wide milestones only) or
+   * "all". With "all" the account posts the names of coins anyone can launch, unreviewed.
+   */
+  X_POSTS_SCOPE: z.enum(["main", "all"]).default("main"),
+  /** Most posts in any 24 hours. Posts over the limit wait; a post that waited 12 hours is dropped. */
+  X_POSTS_MAX_PER_DAY: z.coerce.number().int().min(1).max(50).default(12),
+  /** A coin's new blocks are gathered into one post at most this often. */
+  X_POSTS_DIGEST_HOURS: z.coerce.number().int().min(1).max(24).default(4),
+
   /** Pinata API JWT: lets the launch page store token images and metadata on public IPFS. */
   PINATA_JWT: optionalString,
   /** Gateway used in stored links: <gateway>/<cid>. */
