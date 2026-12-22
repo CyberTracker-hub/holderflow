@@ -48,7 +48,7 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
   const capabilities = useQuery({ queryKey: ["launch-capabilities"], queryFn: () => api<Validation>("/v1/launch/validate", { method: "POST", body: { name: "x", symbol: "x", creator: "11111111111111111111111111111111" } }), staleTime: 300_000 });
   const hasStorage = Boolean(capabilities.data?.metadataStorage);
   // The pair selector exists only when this deployment has pairing on and at least one pair has passed its checks.
-  const pairs = useQuery({ queryKey: ["launch-pairs"], queryFn: () => api<PairsResponse>("/v1/pairs"), staleTime: 60_000 });
+  const pairs = useQuery({ queryKey: ["launch-pairs", signedIn ? address : null], queryFn: () => api<PairsResponse>("/v1/pairs"), staleTime: 60_000 });
   const pairOptions = pairs.data?.enabled ? pairs.data.pairs : [];
   const pair = pairOptions.find((p) => p.mint === pairMint) ?? null;
   const heldBack = pairs.data?.enabled ? notOfferedSummary(pairs.data.notOffered) : null;

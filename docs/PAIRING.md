@@ -1,7 +1,9 @@
 # Pairing: coins paired with something other than SOL
 
-Status: **work in progress on the `pairing` branch. Nothing here is deployed.** Everything is behind
-`PAIRING_ENABLED` (default `false`); with the switch off the system behaves exactly as on `main`.
+Status: **built and tested locally and against recorded and simulated mainnet state; in the code but
+switched off. No pair transaction has been sent on mainnet.** Everything is behind `PAIRING_ENABLED`
+(default `false`); with the switch off the system behaves as it did before. How it is switched on is
+under "Switching it on" below.
 
 ## What was confirmed on mainnet (read-only lookups and simulations, 2026-12-21)
 
@@ -318,6 +320,37 @@ it is the most liquid and the easiest to convert to $igloo. In the order it shou
    the coin cards on the explore page count SOL only: a paired coin's fees and purchases are not
    in them. A pair round publishes no live event, so the page shows a new block at its next
    refresh rather than instantly. The registration page does not yet explain pairing.
+
+## Switching it on (2026-12-22)
+
+Pairing has three settings, changed on the app server with `./scripts/pairing.sh` and applied by
+`./scripts/app-up.sh`:
+
+- **off** (the default): only SOL-paired coins, exactly as before.
+- **test**: pairing is on, but only the OWNER wallets in `ADMIN_WALLETS` can launch or register
+  a paired coin (`PAIRING_ACCESS=owner`). Everyone else sees no pair selector, and the server
+  refuses a paired launch or registration from any other wallet. The checked pair list is built
+  and is public at `GET /v1/pairs` either way. This exists because a lock of creator fees is
+  permanent: the first real paired coins should be the owner's own.
+- **public**: open to everyone. The script only allows it from **test** and asks for a typed
+  confirmation.
+
+The script refuses to switch pairing on without a Jupiter key, a main token, an owner wallet (for
+**test**) and a signer that reports `pair-tokens`.
+
+**Order.** (1) Update the app server with pairing off: two additive database migrations run, and
+nothing else changes. (2) Update the signer server: it learns the two pair requests and starts
+accepting Pump.fun's pool program for pair purchases. (3) `./scripts/pairing.sh test` and
+`./scripts/app-up.sh`: the worker builds the pair list against the real Jupiter API (read-only).
+(4) Read `GET /v1/pairs`: which pairs passed. (5) One real paired coin by the owner wallet, with
+small amounts, through a whole round and an exchange. (6) Only then **public**.
+
+**The signer's venue list for pair requests.** A paired coin that has left the curve is bought
+in Pump.fun's pool program. The signer's list of venues for SOL purchases (Pump.fun's curve and
+Jupiter) does not hold that program, so until this was added the production signer would have
+refused every pool purchase of a paired coin. Pair requests now have their own list
+(`SIGNER_ALLOWED_PAIR_VENUE_PROGRAMS`, by default the curve, the pool program and Jupiter); the
+list for SOL purchases is unchanged. Tested in `pairSigner.test.ts` with the production defaults.
 
 ## Not confirmed yet
 

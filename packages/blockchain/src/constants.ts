@@ -37,3 +37,11 @@ export const solscanTx = (signature: string, network: string): string =>
 
 export const solscanAccount = (address: string, network: string): string =>
   `https://solscan.io/account/${address}${network === "mainnet-beta" ? "" : `?cluster=${network === "localnet" ? "custom" : network}`}`;
+
+/** The venue programs a production signer accepts for a SOL purchase unless configured otherwise. */
+export const DEFAULT_VENUE_PROGRAMS: readonly string[] = [PROGRAM_IDS.PUMP, PROGRAM_IDS.JUPITER_V6];
+/**
+ * And for pair-token requests: Pump.fun's curve and its pool program for the purchase, Jupiter
+ * for the exchange to SOL.
+ */
+export const DEFAULT_PAIR_VENUE_PROGRAMS: readonly string[] = [PROGRAM_IDS.PUMP, PROGRAM_IDS.PUMP_AMM, PROGRAM_IDS.JUPITER_V6];

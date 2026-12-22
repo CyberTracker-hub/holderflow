@@ -65,6 +65,11 @@ export interface EngineContext {
   /** How a pair token is exchanged for SOL. Absent: pair tokens are never exchanged. */
   pairConverter?: PairConverter;
   /**
+   * While set, only these wallets may launch or register a paired coin: the test phase, before
+   * pairing is opened to everyone. Null or absent: no such limit.
+   */
+  pairCreators?: ReadonlySet<string> | null;
+  /**
    * The checked list of pairs (see pairs.ts), as the worker last built it. Null or absent: no
    * pair has been checked, so no paired coin is launched or registered.
    */

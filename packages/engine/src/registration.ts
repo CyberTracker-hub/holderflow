@@ -3,7 +3,7 @@ import { solToLamports } from "@holderflow/core";
 import { bigToDec, getSwitches, transitionCampaign, writeAudit, type Prisma } from "@holderflow/database";
 import type { CampaignSettingsInput } from "@holderflow/types";
 import type { EngineContext } from "./context";
-import { pairVerdict } from "./pairs";
+import { PAIR_TEST_PHASE_MESSAGE, mayUsePairs, pairVerdict } from "./pairs";
 
 export class RegistrationError extends Error {
   constructor(
@@ -142,6 +142,8 @@ export async function registerCampaign(ctx: EngineContext, input: RegisterInput)
   if (preview.existingCampaignId) throw new RegistrationError("ALREADY_REGISTERED", "A campaign is already registered for this token.");
   if (!preview.mint.supported) throw new RegistrationError("UNSUPPORTED_TOKEN", "This token configuration is not supported.", preview.blocking);
   if (!preview.routeSupported) throw new RegistrationError("UNSUPPORTED_VENUE", "No supported purchase route for this token.", preview.blocking);
+  // A lock of creator fees is permanent, so during the test phase a paired coin is registered only by the wallets named for it.
+  if (preview.pump.venue !== "NOT_PUMP" && !preview.pump.quoteIsSol && !mayUsePairs(ctx, input.creatorWallet)) throw new RegistrationError("UNSUPPORTED_VENUE", PAIR_TEST_PHASE_MESSAGE, [PAIR_TEST_PHASE_MESSAGE]);
 
   const evidence = evaluateCreatorEvidence(input.creatorWallet, preview.pump, preview.mint.mintAuthority);
   if (!evidence.verified) throw new RegistrationError("CREATOR_NOT_VERIFIED", evidence.detail);

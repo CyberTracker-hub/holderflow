@@ -319,16 +319,17 @@ describe("pairs a new coin can be launched with", () => {
     try {
       ctx.pairCatalogue = async () => catalogue();
       // Off: an existing list changes nothing.
-      expect((await app.inject({ method: "GET", url: "/v1/pairs" })).json()).toEqual({ enabled: false, checkedAt: null, pairs: [], notOffered: [] });
+      expect((await app.inject({ method: "GET", url: "/v1/pairs" })).json()).toEqual({ enabled: false, testPhase: false, checkedAt: null, pairs: [], notOffered: [] });
       // On, but nothing checked yet.
       ctx.pairingEnabled = true;
       ctx.pairCatalogue = async () => null;
-      expect((await app.inject({ method: "GET", url: "/v1/pairs" })).json()).toEqual({ enabled: true, checkedAt: null, pairs: [], notOffered: [] });
+      expect((await app.inject({ method: "GET", url: "/v1/pairs" })).json()).toEqual({ enabled: true, testPhase: false, checkedAt: null, pairs: [], notOffered: [] });
       // On and checked.
       ctx.pairCatalogue = async () => catalogue();
       const listed = await app.inject({ method: "GET", url: "/v1/pairs" });
       expect(listed.json()).toEqual({
         enabled: true,
+        testPhase: false,
         checkedAt: "2026-12-22T12:00:00.000Z",
         pairs: [{ mint: usdc, symbol: "USDC", name: "USD Coin", decimals: 6, mintable: true, risks: ["FREEZE_AUTHORITY"] }],
         notOffered: [{ mint: stock, symbol: "GLDx", reason: "ISSUER_CONTROL" }],
@@ -338,6 +339,38 @@ describe("pairs a new coin can be launched with", () => {
     } finally {
       delete ctx.pairingEnabled;
       delete ctx.pairCatalogue;
+    }
+  });
+
+  it("during the test phase, shows the selector to and builds a paired launch for the owner wallet only", async () => {
+    const mine = await signIn(creator);
+    const boss = await signIn(owner);
+    const prepare = async (headers: Record<string, string>) => (await app.inject({ method: "POST", url: "/v1/launch/prepare", headers, payload: launch(usdc) })).json() as { error?: { code: string; message: string } };
+    const enabledFor = async (headers?: Record<string, string>) => ((await app.inject({ method: "GET", url: "/v1/pairs", ...(headers ? { headers } : {}) })).json() as { enabled: boolean; testPhase: boolean; pairs: unknown[] });
+    try {
+      ctx.pairingEnabled = true;
+      ctx.pairCatalogue = async () => catalogue();
+      ctx.pairCreators = new Set([owner.publicKey.toBase58()]);
+      // Nobody signed in, and an ordinary creator: no selector, though the checked list itself is public.
+      expect(await enabledFor()).toMatchObject({ enabled: false, testPhase: true, pairs: [expect.objectContaining({ symbol: "USDC" })] });
+      expect((await enabledFor(mine)).enabled).toBe(false);
+      expect((await enabledFor(boss)).enabled).toBe(true);
+      // The server decides, not the form: a paired launch from anyone else is refused before anything is built.
+      expect((await prepare(mine)).error).toEqual(expect.objectContaining({ code: "PAIR_TEST_PHASE" }));
+      expect((await prepare(boss)).error?.code).toBe("LAUNCH_PREPARE_FAILED");
+      // Opened to everyone.
+      ctx.pairCreators = null;
+      expect(await enabledFor()).toMatchObject({ enabled: true, testPhase: false });
+      expect((await prepare(mine)).error?.code).toBe("LAUNCH_PREPARE_FAILED");
+      // Pairing off: the owner list means nothing.
+      ctx.pairingEnabled = false;
+      ctx.pairCreators = new Set([owner.publicKey.toBase58()]);
+      expect((await enabledFor(boss)).enabled).toBe(false);
+      expect((await prepare(boss)).error?.code).toBe("PAIR_NOT_SUPPORTED");
+    } finally {
+      delete ctx.pairingEnabled;
+      delete ctx.pairCatalogue;
+      delete ctx.pairCreators;
     }
   });
 

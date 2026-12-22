@@ -177,6 +177,12 @@ export interface SigningLimits {
   maxComputeUnits: number;
   /** Venue programs the signer itself is configured to accept, regardless of what a request claims. */
   allowedVenuePrograms: ReadonlySet<string>;
+  /**
+   * The same, for pair-token requests (a purchase paid with a pair token, an exchange of a pair
+   * token for SOL). A paired coin that has left the curve is bought in Pump.fun's pool program,
+   * which no SOL purchase names. Absent: the list above is used.
+   */
+  allowedPairVenuePrograms?: ReadonlySet<string>;
 }
 
 export interface SigningAuditEntry {
@@ -335,7 +341,8 @@ export class SigningCore implements VaultSigner {
       );
     } else if (intent.kind === "QUOTE_SWAP" || intent.kind === "QUOTE_CONVERT") {
       if (!pair) throw new SigningRejectedError("a pair-token request must name the pair token");
-      const unknown = intent.venuePrograms.filter((p) => !limits.allowedVenuePrograms.has(p));
+      const approved = limits.allowedPairVenuePrograms ?? limits.allowedVenuePrograms;
+      const unknown = intent.venuePrograms.filter((p) => !approved.has(p));
       if (unknown.length) throw new SigningRejectedError(`venue program not approved by the signer: ${unknown.join(", ")}`);
       assertNoViolations(
         validatePairSwapInstructions(instructions, {

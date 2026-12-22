@@ -1,10 +1,10 @@
 import { checkSignedLaunch, prepareLaunch, verifyLaunch } from "@holderflow/blockchain";
-import { pairVerdict } from "@holderflow/engine";
+import { PAIR_TEST_PHASE_MESSAGE, mayUsePairs, pairVerdict } from "@holderflow/engine";
 import { LaunchValidateRequest, SolanaAddress } from "@holderflow/types";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { ApiDeps } from "../deps";
-import { HttpError, parse, requireSession } from "../http";
+import { HttpError, parse, requireSession, sessionFrom } from "../http";
 import { sniffImage } from "../metadata";
 
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
@@ -77,6 +77,7 @@ export function registerLaunchRoutes(app: FastifyInstance, deps: ApiDeps): void 
     // A pair is taken only from the checked list: on Pump.fun's own list, safe for a vault to hold, and exchangeable for SOL.
     let pair: { mint: string; symbol: string } | null = null;
     if (body.quoteMint) {
+      if (deps.ctx.pairingEnabled && !mayUsePairs(deps.ctx, session.sub)) throw new HttpError(403, "PAIR_TEST_PHASE", PAIR_TEST_PHASE_MESSAGE);
       const verdict = await pairVerdict(deps.ctx, body.quoteMint);
       if (!verdict.allowed) throw new HttpError(422, "PAIR_NOT_SUPPORTED", verdict.message);
       pair = { mint: verdict.pair.mint, symbol: verdict.pair.symbol };
@@ -93,11 +94,14 @@ export function registerLaunchRoutes(app: FastifyInstance, deps: ApiDeps): void 
    * What a new coin can be paired with here, besides SOL: the pairs on the checked list, and the
    * ones that are not offered with the reason. Empty while pairing is off or nothing has been checked.
    */
-  app.get("/v1/pairs", async () => {
+  app.get("/v1/pairs", async (request) => {
     const catalogue = deps.ctx.pairingEnabled ? ((await deps.ctx.pairCatalogue?.()) ?? null) : null;
     const pairs = catalogue?.pairs ?? [];
     return {
-      enabled: Boolean(deps.ctx.pairingEnabled),
+      /** Whether the signed-in wallet (or, with nobody signed in, anyone) can launch a paired coin now. False for everyone but the named wallets during the test phase. */
+      enabled: mayUsePairs(deps.ctx, sessionFrom(deps, request, "app")?.sub ?? null),
+      /** True while pairing is on but limited to named wallets. The lists below are public either way: they are read from chain. */
+      testPhase: Boolean(deps.ctx.pairingEnabled && deps.ctx.pairCreators),
       checkedAt: catalogue?.builtAt ?? null,
       pairs: pairs.filter((p) => p.status === "AVAILABLE").map((p) => ({ mint: p.mint, symbol: p.symbol, name: p.name, decimals: p.decimals, mintable: p.mintable, risks: p.risks })),
       notOffered: pairs.filter((p) => p.status !== "AVAILABLE").map((p) => ({ mint: p.mint, symbol: p.symbol, reason: p.reason })),

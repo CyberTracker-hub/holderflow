@@ -120,6 +120,12 @@ const EnvSchema = z.object({
    */
   PAIRING_ENABLED: bool,
   /**
+   * Who may launch or register a paired coin while pairing is on. "owner" (the default): only
+   * the OWNER wallets in ADMIN_WALLETS, for testing with real coins before anyone else can lock
+   * fees to a vault. "public": everyone.
+   */
+  PAIRING_ACCESS: z.enum(["owner", "public"]).default("owner"),
+  /**
    * The mint of the platform's main token. Its campaign vault is the central vault: the main
    * token routes 100% of its creator fees there, and every other coin routes
    * CENTRAL_FEE_SHARE_BPS of its creator fees there. Unset: the central vault does not exist.

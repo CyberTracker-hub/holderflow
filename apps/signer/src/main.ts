@@ -1,4 +1,4 @@
-import { PROGRAM_IDS, Web3ChainReader } from "@holderflow/blockchain";
+import { DEFAULT_PAIR_VENUE_PROGRAMS, DEFAULT_VENUE_PROGRAMS, Web3ChainReader } from "@holderflow/blockchain";
 import { solToLamports } from "@holderflow/core";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -28,7 +28,9 @@ const Env = z.object({
   /** Rolling 24-hour ceiling per vault. "unlimited" (the default) switches it off. */
   SIGNER_MAX_DAILY_SOL: z.string().default("unlimited"),
   SIGNER_MAX_PRIORITY_FEE_MICROLAMPORTS: z.coerce.number().int().default(200_000),
-  SIGNER_ALLOWED_VENUE_PROGRAMS: z.string().default(`${PROGRAM_IDS.PUMP},${PROGRAM_IDS.JUPITER_V6}`),
+  SIGNER_ALLOWED_VENUE_PROGRAMS: z.string().default(DEFAULT_VENUE_PROGRAMS.join(",")),
+  /** Venue programs accepted for pair-token purchases and exchanges. */
+  SIGNER_ALLOWED_PAIR_VENUE_PROGRAMS: z.string().default(DEFAULT_PAIR_VENUE_PROGRAMS.join(",")),
 });
 
 // SIGNER_MASTER_KEY_FILE / SIGNER_AUTH_TOKEN_FILE take precedence over the plain variables.
@@ -56,6 +58,7 @@ const app = buildSignerApp({
     maxPriorityFeeMicroLamports: BigInt(env.SIGNER_MAX_PRIORITY_FEE_MICROLAMPORTS),
     maxComputeUnits: 1_400_000,
     allowedVenuePrograms: new Set(env.SIGNER_ALLOWED_VENUE_PROGRAMS.split(",").map((s) => s.trim()).filter(Boolean)),
+    allowedPairVenuePrograms: new Set(env.SIGNER_ALLOWED_PAIR_VENUE_PROGRAMS.split(",").map((s) => s.trim()).filter(Boolean)),
   },
   authToken: env.SIGNER_AUTH_TOKEN,
   refundsDisabled: env.SIGNER_REFUNDS_ENABLED?.trim().toLowerCase() !== "true",

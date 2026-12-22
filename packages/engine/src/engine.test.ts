@@ -233,6 +233,33 @@ describe("registration", () => {
     expect(ok.blocking.filter((line) => /pair|route/i.test(line))).toEqual([]);
   });
 
+  it("during the test phase, registers a paired coin for the named wallets only", async () => {
+    const w = world();
+    const pair = Keypair.generate().publicKey.toBase58();
+    const paired: PumpState = { ...PUMP_STATE_NOT_PUMP, venue: "PUMP_BONDING_CURVE", bondingCurve: "FixtureCurve", quoteIsSol: false, quoteMint: pair, creator: w.creator.publicKey.toBase58() };
+    w.ctx.readPumpState = async () => paired;
+    w.ctx.pairingEnabled = true;
+    w.ctx.pairVenues = [new FixturePairVenue(w.reader, new PublicKey(pair), 6, () => w.clock.ms)];
+    w.ctx.pairCatalogue = approvedPairs(w, pair);
+    const register = () => registerCampaign(w.ctx, { mint: MINT, creatorWallet: w.creator.publicKey.toBase58(), settings: settings(), riskDisclosureVersion: "test" });
+
+    // Someone else is named: the coin's real creator is still refused, and nothing is created.
+    w.ctx.pairCreators = new Set([Keypair.generate().publicKey.toBase58()]);
+    await expect(register()).rejects.toThrow(/being tested and are not open yet/);
+    expect(await database.db.campaign.count({ where: { mint: MINT } })).toBe(0);
+
+    // Named: registered. Being named does not replace being the coin's creator of record.
+    w.ctx.pairCreators = new Set([w.creator.publicKey.toBase58()]);
+    expect((await register()).campaignId).toBeTruthy();
+  });
+
+  it("the test phase never stands in the way of a SOL-paired coin", async () => {
+    const w = world();
+    w.ctx.pairingEnabled = true;
+    w.ctx.pairCreators = new Set();
+    expect((await registerCampaign(w.ctx, { mint: MINT, creatorWallet: w.creator.publicKey.toBase58(), settings: settings(), riskDisclosureVersion: "test" })).campaignId).toBeTruthy();
+  });
+
   it("creates a campaign with a dedicated vault for the verified creator", async () => {
     const w = world();
     const { campaignId, vaultAddress, evidence } = await register(w);

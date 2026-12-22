@@ -225,6 +225,14 @@ const BLOCK_TEXT: Record<PairBlock, string> = {
   NO_ROUTE_TO_SOL: "no route to exchange it for SOL passed the checks",
 };
 
+export const PAIR_TEST_PHASE_MESSAGE = "Coins paired with something other than SOL are being tested and are not open yet. Only SOL-paired coins can be launched or registered for now.";
+
+/** Whether this wallet may launch or register a paired coin: everyone, unless a test phase limits it to named wallets. */
+export function mayUsePairs(ctx: Pick<EngineContext, "pairingEnabled" | "pairCreators">, wallet: string | null): boolean {
+  if (!ctx.pairingEnabled) return false;
+  return !ctx.pairCreators || (wallet !== null && ctx.pairCreators.has(wallet));
+}
+
 /** Whether a coin paired with `mint` can be launched or registered here, in words when it cannot. */
 export async function pairVerdict(ctx: Pick<EngineContext, "pairingEnabled" | "pairCatalogue">, mint: string): Promise<PairVerdict> {
   if (!ctx.pairingEnabled) return { allowed: false, message: "Only SOL-paired Pump.fun coins are supported." };

@@ -408,10 +408,10 @@ this change is a full build, because its cache starts empty.
 old builder the build stops with a syntax error and the running site is left as it is. If a
 website starts importing another workspace package, it must be added to `Dockerfile.next`.
 
-## Pairing step 7: checked pair list, pair selector, pair amounts on the site (2026-12-22, branch `pairing`, not deployed)
+## Pairing step 7: checked pair list, pair selector, pair amounts on the site (2026-12-22; in the code, switched off)
 
-Not on `main` and not on the servers. `PAIRING_ENABLED` is off by default; with it off nothing
-below changes any behaviour.
+`PAIRING_ENABLED` is off by default; with it off nothing below changes any behaviour. How it is
+switched on, in which order, is in `docs/PAIRING.md` under "Switching it on".
 
 - **Checked pair list** (`packages/engine/src/pairs.ts`): every pair Pump.fun lists is given a
   verdict: on the list, no issuer power to take, pause or pre-freeze, no transfer fee or attached
@@ -421,7 +421,12 @@ below changes any behaviour.
   has a pair selector with issuer warnings.
 - **Registration** refuses a paired coin on a pair the list does not approve, and finds a paired
   coin's purchase route among the pair venues.
-- **Tests**: blockchain 107, engine 90, API 35, security 37, database 13, signer 16, all passing; `pnpm lint` 16/16; web build OK.
+- **Test phase** (`PAIRING_ACCESS=owner`, the default): with pairing on, only the OWNER wallets
+  can launch or register a paired coin until `./scripts/pairing.sh public` is run.
+- **Signer**: pair requests have their own list of venues, which includes Pump.fun's pool
+  program; without it a bonded paired coin could not have been bought.
+- **Tests**: 351 automated tests, all passing (blockchain 110, engine 92, API 36, security 37,
+  core 35, signer 16, database 13, config 7, analytics 5); `pnpm lint` 16/16; web build OK.
 - **Not verified**: real exchange routes (needs the server's Jupiter key; first checked when the
   worker builds the list on the server), a paired launch with a wallet, anything sent on mainnet.
 - **7c, showing it**: the coin page, the block table and the central contributors table show

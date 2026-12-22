@@ -9,6 +9,7 @@ export interface PairOption {
 }
 export interface PairsResponse {
   enabled: boolean;
+  testPhase?: boolean;
   checkedAt: string | null;
   pairs: PairOption[];
   notOffered: Array<{ mint: string; symbol: string; reason: string | null }>;
