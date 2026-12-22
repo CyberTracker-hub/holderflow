@@ -476,6 +476,23 @@ describe("a coin paired with something other than SOL, shown from real rounds (T
     expect(round.burn).toMatchObject({ decision: "SEAL", line: null, price: null, pairLine: null, pairPrice: { quote: "7000000", tokens: round.tokensPurchased } });
     expect(BigInt(round.burn.burned)).toBe(BigInt(round.tokensPurchased));
 
+    // The lock button builds the paired lock: it opens pair-token accounts, which a SOL coin's lock never does.
+    const mine = await signIn(creator);
+    const lockUrl = `/v1/campaigns/${p.own.campaignId}/fee-routing/prepare`;
+    const lock = await app.inject({ method: "POST", url: lockUrl, headers: mine });
+    expect(lock.statusCode).toBe(200);
+    const { VersionedTransaction } = await import("@solana/web3.js");
+    const programsOf = (wire: string) => { const m = VersionedTransaction.deserialize(Buffer.from(wire, "base64")).message; return m.compiledInstructions.map((ix) => m.staticAccountKeys[ix.programIdIndex]!.toBase58()); };
+    const ATA_PROGRAM = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+    expect(programsOf((lock.json() as { transaction: string }).transaction).filter((program) => program === ATA_PROGRAM)).toHaveLength(2);
+    expect(lock.json()).toMatchObject({ split: { ownShareBps: 7_000, centralShareBps: 3_000, centralVault: p.central.vaultAddress } });
+    // During the test phase the same button refuses a wallet that is not named, with the reason in words.
+    ctx.pairCreators = new Set([Keypair.generate().publicKey.toBase58()]);
+    const closed = await app.inject({ method: "POST", url: lockUrl, headers: mine });
+    expect(closed.statusCode).toBe(409);
+    expect(closed.json()).toMatchObject({ error: { code: "NOT_SUPPORTED", message: expect.stringContaining("not switched on here") } });
+    delete ctx.pairCreators;
+
     // The checked list is gone (a restart, say): the token is still shown, with decimals read from its mint and its address for a name.
     ctx.pairCatalogue = async () => null;
     later();

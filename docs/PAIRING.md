@@ -273,6 +273,23 @@ it is the most liquid and the easiest to convert to $igloo. In the order it shou
      before. A coin created through it with a pair the list refuses exists on Pump.fun but cannot
      be registered here.
 
+   **Locking a paired coin's fees (added 2026-12-22, after the first real paired coin was
+   registered and the lock button refused it).** The lock (`packages/blockchain/src/feeRouting.ts`)
+   was built for SOL coins only. For a paired coin it now names the pair token in the sweep and in
+   the split and, before the split, opens two pair-token accounts if they are missing: the
+   sharing config's own fee account and the creator's. Setting a split first pays out what the
+   current receivers are owed, and for a pair token Pump.fun refuses the whole instruction when
+   either account is missing (`InvalidAccountData`); a sweep with nothing to sweep does not open
+   them. The relay accepts these openings only for a paired coin, only in the idempotent form,
+   only for the coin's own pair token at the owner's standard address, paid by the creator.
+   Whether the coin is paired, and with what, is read from chain by the server on both `prepare`
+   and `send`. **Simulated on mainnet** (slot 484715373, read-only, nothing sent) for the real
+   coin `43WY3noY…Tpyf` paired with PONS: the transaction exactly as the code builds it ran
+   without error (231,052 compute units), left the sharing config with the vault at 7,000 bps
+   and the central vault at 3,000 bps and the admin revoked, the curve's creator set to the
+   config, the vault holding the 0.01 SOL starter, and cost the creator 0.01448 SOL in all. Two
+   earlier attempts failed in the same simulation, which is how the two accounts were found.
+
    **Tested (7a, 7b).** Verdicts on the four real mints and a listed address that is not a token;
    a token with a program attached to its transfers (built from the real PUMP mint); every way a
    route can fail and the exact limits; no exchange and no central vault; the outage carry-over

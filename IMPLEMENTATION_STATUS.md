@@ -425,7 +425,9 @@ switched on, in which order, is in `docs/PAIRING.md` under "Switching it on".
   can launch or register a paired coin until `./scripts/pairing.sh public` is run.
 - **Signer**: pair requests have their own list of venues, which includes Pump.fun's pool
   program; without it a bonded paired coin could not have been bought.
-- **Tests**: 351 automated tests, all passing (blockchain 110, engine 92, API 36, security 37,
+- **Lock for paired coins**: the fee lock names the pair token and opens the two pair-token
+  accounts Pump.fun's payout needs; simulated on mainnet for the first real paired coin.
+- **Tests**: 356 automated tests, all passing (blockchain 115, engine 92, API 36, security 37,
   core 35, signer 16, database 13, config 7, analytics 5); `pnpm lint` 16/16; web build OK.
 - **Not verified**: real exchange routes (needs the server's Jupiter key; first checked when the
   worker builds the list on the server), a paired launch with a wallet, anything sent on mainnet.

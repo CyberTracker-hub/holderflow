@@ -1,7 +1,8 @@
-import { FeeRoutingError, checkSignedFeeRouting, prepareFeeRouting } from "@holderflow/blockchain";
+import { FeeRoutingError, checkSignedFeeRouting, describeQuoteMint, prepareFeeRouting, type PumpState } from "@holderflow/blockchain";
 import { decodeCursor, encodeCursor, ledgerBalance, writeAudit, type Prisma } from "@holderflow/database";
-import { centralOf, feePlanFor, CampaignActionError, RegistrationError, applyCampaignAction, normalizeSettings, previewToken, registerCampaign, type CreatorAction } from "@holderflow/engine";
+import { centralOf, feePlanFor, CampaignActionError, RegistrationError, applyCampaignAction, mayUsePairs, normalizeSettings, pairVerdict, previewToken, registerCampaign, type CreatorAction } from "@holderflow/engine";
 import { CampaignSettingsInput, CreateCampaignRequest, CursorQuery, RISK_DISCLOSURE_VERSION, SolanaAddress } from "@holderflow/types";
+import { PublicKey } from "@solana/web3.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { ApiDeps } from "../deps";
@@ -140,6 +141,18 @@ export function registerCampaignRoutes(app: FastifyInstance, deps: ApiDeps): voi
    * alone, or together with the central vault in the deployment's fixed split — and `send`
    * accepts nothing but that one change. Pump locks the split after it is set.
    */
+  /**
+   * The pair token of a coin that trades against something other than SOL, with the program that
+   * owns it, read from chain. Null for a SOL-paired coin, and whenever a paired coin may not be
+   * locked here: pairing off, this wallet outside the test phase, or the pair not on the checked list.
+   */
+  async function pairOf(pump: PumpState, wallet: string): Promise<{ mint: string; tokenProgram: string } | null> {
+    if (pump.venue === "NOT_PUMP" || pump.quoteIsSol || !pump.quoteMint) return null;
+    if (!mayUsePairs(deps.ctx, wallet) || !(await pairVerdict(deps.ctx, pump.quoteMint)).allowed) return null;
+    const facts = describeQuoteMint(pump.quoteMint, await deps.ctx.reader.getAccount(new PublicKey(pump.quoteMint)));
+    return facts ? { mint: facts.mint, tokenProgram: facts.tokenProgram } : null;
+  }
+
   app.post("/v1/campaigns/:id/fee-routing/prepare", { config: { rateLimit: { max: 12, timeWindow: "1 minute" } } }, async (request) => {
     const { campaign, session } = await ownCampaign(request);
     if (!campaign.vault) throw new HttpError(409, "INVALID_STATE", "This campaign has no vault.");
@@ -148,7 +161,7 @@ export function registerCampaignRoutes(app: FastifyInstance, deps: ApiDeps): voi
     if (plan.notReady) throw new HttpError(409, "CENTRAL_NOT_READY", plan.notReady);
     const pump = await deps.ctx.readPumpState(campaign.mint);
     try {
-      const prepared = await prepareFeeRouting(deps.ctx.reader, pump, { mint: campaign.mint, creator: session.sub, vault: campaign.vault.address, central: centralOf(plan) });
+      const prepared = await prepareFeeRouting(deps.ctx.reader, pump, { mint: campaign.mint, creator: session.sub, vault: campaign.vault.address, central: centralOf(plan), quote: await pairOf(pump, session.sub) });
       return { ...prepared, split: { ownShareBps: plan.ownShareBps, centralShareBps: plan.centralShareBps, centralVault: centralOf(plan)?.address ?? null } };
     } catch (error) {
       if (error instanceof FeeRoutingError) throw new HttpError(409, error.code, error.message);
@@ -166,7 +179,8 @@ export function registerCampaignRoutes(app: FastifyInstance, deps: ApiDeps): voi
     if (plan.notReady) throw new HttpError(409, "CENTRAL_NOT_READY", plan.notReady);
     let checked;
     try {
-      checked = checkSignedFeeRouting(raw, session.sub, campaign.mint, campaign.vault.address, centralOf(plan));
+      // Whether the coin is paired, and with what, is read from chain here again: it is not taken from the request.
+      checked = checkSignedFeeRouting(raw, session.sub, campaign.mint, campaign.vault.address, centralOf(plan), await pairOf(await deps.ctx.readPumpState(campaign.mint), session.sub));
     } catch (error) {
       throw new HttpError(422, "NOT_FEE_ROUTING", (error as Error).message);
     }

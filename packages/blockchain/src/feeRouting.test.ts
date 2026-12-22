@@ -1,4 +1,4 @@
-import { NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { ASSOCIATED_TOKEN_PROGRAM_ID, NATIVE_MINT, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, createAssociatedTokenAccountInstruction, createTransferInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction, type TransactionInstruction } from "@solana/web3.js";
 import { describe, expect, it } from "vitest";
 import { VAULT_STARTER_LAMPORTS, buildFeeRoutingInstructions, checkSignedFeeRouting, type FeeRoutingError } from "./feeRouting";
@@ -135,5 +135,88 @@ describe("routing a coin's creator fees to its vault", () => {
     const unsigned = new VersionedTransaction(new TransactionMessage({ payerKey: creator.publicKey, recentBlockhash: "11111111111111111111111111111111", instructions: good }).compileToV0Message()).serialize();
     expect(() => check(unsigned)).toThrow(/not signed/);
     expect(() => check(new Uint8Array([1, 2, 3]))).toThrow(/not a valid transaction/);
+  });
+});
+
+describe("routing the fees of a coin paired with something other than SOL", () => {
+  const pair = Keypair.generate().publicKey;
+  const central = Keypair.generate().publicKey;
+  const quote = { mint: pair.toBase58(), tokenProgram: TOKEN_PROGRAM_ID.toBase58() };
+  const paired: PumpState = { ...onCurve, quoteIsSol: false, quoteMint: pair.toBase58() };
+  const split = { ...input, central: { address: central.toBase58(), shareBps: 3_000 }, quote };
+  const feeAccountOwner = pumpSdk.creatorVaultPda(pumpSdk.feeSharingConfigPda(mint));
+  const ata = (owner: PublicKey, program = TOKEN_PROGRAM_ID) => getAssociatedTokenAddressSync(pair, owner, true, program);
+  const checkPaired = (raw: Uint8Array, q: typeof quote | null = quote) => checkSignedFeeRouting(raw, input.creator, input.mint, input.vault, split.central, q);
+
+  it("opens the config's own fee account and the creator's account in the pair token before setting the split", async () => {
+    // The order that ran to completion in simulation on mainnet for a newly created paired coin (2026-12-22).
+    const instructions = await buildFeeRoutingInstructions(paired, { ...split, starter: true });
+    expect(instructions.map((ix) => ix.programId.toBase58())).toEqual([
+      ComputeBudgetProgram.programId.toBase58(),
+      pumpSdk.PUMP_PROGRAM_ID.toBase58(), // sweep
+      pumpSdk.PUMP_FEE_PROGRAM_ID.toBase58(), // create the sharing config
+      ASSOCIATED_TOKEN_PROGRAM_ID.toBase58(), // the config's fee account, in the pair token
+      ASSOCIATED_TOKEN_PROGRAM_ID.toBase58(), // the creator's account, in the pair token
+      pumpSdk.PUMP_FEE_PROGRAM_ID.toBase58(), // set the split
+      SystemProgram.programId.toBase58(), // starter SOL to the vault
+    ]);
+    expect(instructions[3]!.keys.map((k) => k.pubkey.toBase58()).slice(0, 4)).toEqual([input.creator, ata(feeAccountOwner).toBase58(), feeAccountOwner.toBase58(), pair.toBase58()]);
+    expect(instructions[4]!.keys.map((k) => k.pubkey.toBase58()).slice(0, 4)).toEqual([input.creator, ata(creator.publicKey).toBase58(), input.creator, pair.toBase58()]);
+    // The sweep and the split name the pair token, not wrapped SOL.
+    for (const index of [1, 5]) {
+      expect(instructions[index]!.keys.some((k) => k.pubkey.equals(pair))).toBe(true);
+      expect(instructions[index]!.keys.some((k) => k.pubkey.equals(NATIVE_MINT))).toBe(false);
+    }
+    // 70% to the vault, 30% to the central vault, exactly as for a SOL coin.
+    const data = Buffer.from(instructions[5]!.data);
+    expect([data.readUInt32LE(8), new PublicKey(data.subarray(12, 44)).toBase58(), data.readUInt16LE(44), new PublicKey(data.subarray(46, 78)).toBase58(), data.readUInt16LE(78)]).toEqual([2, input.vault, 7_000, central.toBase58(), 3_000]);
+
+    const raw = signed(instructions);
+    expect(raw.length).toBeLessThanOrEqual(1232);
+    expect(checkPaired(raw).signature).toBeTruthy();
+  });
+
+  it("derives every account with the pair token's own program", async () => {
+    const instructions = await buildFeeRoutingInstructions(paired, { ...split, quote: { mint: pair.toBase58(), tokenProgram: TOKEN_2022_PROGRAM_ID.toBase58() } });
+    expect(instructions[3]!.keys[1]!.pubkey.equals(ata(feeAccountOwner, TOKEN_2022_PROGRAM_ID))).toBe(true);
+    expect(instructions[3]!.keys[5]!.pubkey.equals(TOKEN_2022_PROGRAM_ID)).toBe(true);
+  });
+
+  it("with a config the creator can still edit, opens the accounts of whoever is paid out now", async () => {
+    const other = Keypair.generate().publicKey;
+    const instructions = await buildFeeRoutingInstructions({ ...sharing({ shareholders: [{ address: other.toBase58(), shareBps: 10_000 }] }), quoteIsSol: false, quoteMint: pair.toBase58() }, split);
+    const opened = instructions.filter((ix) => ix.programId.equals(ASSOCIATED_TOKEN_PROGRAM_ID)).map((ix) => ix.keys[2]!.pubkey.toBase58());
+    expect(opened).toEqual([feeAccountOwner.toBase58(), other.toBase58()]);
+    expect(checkPaired(signed(instructions)).signature).toBeTruthy();
+  });
+
+  it("is refused without the pair, with another token than the coin's pair, and after the curve", async () => {
+    const reject = (pump: PumpState, who: Parameters<typeof buildFeeRoutingInstructions>[1]) => buildFeeRoutingInstructions(pump, who).then(() => null, (error: FeeRoutingError) => [error.code, error.message]);
+    expect(await reject(paired, { ...split, quote: null })).toEqual(["NOT_SUPPORTED", expect.stringContaining("not switched on here")]);
+    expect(await reject(paired, { ...split, quote: { mint: Keypair.generate().publicKey.toBase58(), tokenProgram: TOKEN_PROGRAM_ID.toBase58() } })).toEqual(["NOT_SUPPORTED", expect.stringContaining("not switched on here")]);
+    expect((await reject({ ...paired, venue: "PUMP_SWAP", migrated: true, pool: "pool" }, split))?.[0]).toBe("NOT_SUPPORTED");
+    // A SOL coin is built exactly as before, whatever is passed as a pair.
+    const sol = await buildFeeRoutingInstructions(onCurve, { ...input, quote });
+    expect(sol.some((ix) => ix.programId.equals(ASSOCIATED_TOKEN_PROGRAM_ID))).toBe(false);
+  });
+
+  it("the relay lets a paired lock open pair-token accounts and nothing else, and a SOL lock none at all", async () => {
+    const good = await buildFeeRoutingInstructions(paired, split);
+    const refused = /only token accounts a fee-routing transaction may open/;
+    const withExtra = (extra: TransactionInstruction) => signed([...good.slice(0, 3), extra, ...good.slice(3)]);
+    const stranger = Keypair.generate().publicKey;
+    const otherToken = Keypair.generate().publicKey;
+
+    // Opening one more pair-token account for someone is harmless and accepted: it moves nothing.
+    expect(checkPaired(withExtra(createAssociatedTokenAccountIdempotentInstruction(creator.publicKey, ata(stranger), stranger, pair))).signature).toBeTruthy();
+    // Another token, a wrong address, another token program, the non-idempotent form: refused.
+    expect(() => checkPaired(withExtra(createAssociatedTokenAccountIdempotentInstruction(creator.publicKey, getAssociatedTokenAddressSync(otherToken, stranger, true), stranger, otherToken)))).toThrow(refused);
+    expect(() => checkPaired(withExtra(createAssociatedTokenAccountIdempotentInstruction(creator.publicKey, ata(creator.publicKey), stranger, pair)))).toThrow(refused);
+    expect(() => checkPaired(withExtra(createAssociatedTokenAccountIdempotentInstruction(creator.publicKey, ata(stranger, TOKEN_2022_PROGRAM_ID), stranger, pair, TOKEN_2022_PROGRAM_ID)))).toThrow(refused);
+    expect(() => checkPaired(withExtra(createAssociatedTokenAccountInstruction(creator.publicKey, ata(stranger), stranger, pair)))).toThrow(refused);
+    // A token transfer is not an account opening: nothing but the listed instructions gets through.
+    expect(() => checkPaired(withExtra(createTransferInstruction(ata(creator.publicKey), ata(stranger), creator.publicKey, 1n)))).toThrow(/something other than routing/);
+    // The same transaction checked as a SOL coin's (no pair known to the relay): no token account may be opened at all.
+    expect(() => checkPaired(signed(good), null)).toThrow(/opens no token accounts/);
   });
 });
