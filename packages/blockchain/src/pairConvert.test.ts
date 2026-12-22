@@ -5,7 +5,7 @@ import { PROGRAM_IDS } from "./constants";
 import type { AccountData, ChainReader, TxFacts } from "./reader";
 import { SigningCore, type SigningAuditEntry } from "./signer";
 import { JupiterError, type JupiterBuildResponse } from "./swap/jupiter";
-import { JupiterPairConverter, checkConvertQuote, reconcileConvertSettlement, runPairConvert, type ConvertQuote, type PairConvertRequest } from "./swap/pairConvert";
+import { JupiterPairConverter, ROUTE_ACCOUNT_LIMITS, checkConvertQuote, reconcileConvertSettlement, runPairConvert, type ConvertQuote, type PairConvertRequest } from "./swap/pairConvert";
 import { MemoryKeyStore, MemorySpendLog } from "./testing";
 
 /**
@@ -98,6 +98,65 @@ describe("asking Jupiter to exchange a pair token for SOL", () => {
     await expect(bad({ otherInstructions: [json(swap)] })).rejects.toThrow(/not recognised/);
     await expect(converter({ error: "No routes found" }, 400).converter.quote(request)).rejects.toMatchObject({ name: "JupiterError", message: "No routes found", status: 400 });
     await expect(converter({}, 503).converter.quote(request)).rejects.toBeInstanceOf(JupiterError);
+  });
+});
+
+describe("when Jupiter's route goes through a third token", () => {
+  // What the real router answered for USDC, DOGE and TRUMP on 2026-12-22: a route that makes the vault open token accounts for other tokens.
+  const third = Keypair.generate().publicKey;
+  const through = (...mints: PublicKey[]) => response({ setupInstructions: [...mints.map((m) => json(createAssociatedTokenAccountIdempotentInstruction(vault, getAssociatedTokenAddressSync(m, vault, true), vault, m))), json(createAssociatedTokenAccountIdempotentInstruction(vault, wsol, vault, NATIVE_MINT))], outAmount: "10100000" });
+  /** Answers in order, one per question; an Error is an HTTP 400 with that message. */
+  function scripted(answers: Array<JupiterBuildResponse | Error>) {
+    const limits: Array<string | null> = [];
+    const pauses: number[] = [];
+    const fetchImpl = (async (url: URL) => {
+      limits.push(url.searchParams.get("maxAccounts"));
+      const answer = answers[Math.min(limits.length, answers.length) - 1]!;
+      return (answer instanceof Error ? { ok: false, status: 400, json: async () => ({ error: answer.message }) } : { ok: true, status: 200, json: async () => answer }) as Response;
+    }) as unknown as typeof fetch;
+    return { limits, pauses, converter: new JupiterPairConverter({ baseUrl: "https://jupiter.test/swap/v2", apiKey: "k", fetchImpl, now: () => 5_000, pause: async (ms) => void pauses.push(ms) }) };
+  }
+  const rules = (c: JupiterPairConverter, quote: Awaited<ReturnType<JupiterPairConverter["quote"]>>) => c.validate(quote, request).map((v) => v.rule);
+
+  it("asks once when the first route is direct", async () => {
+    const t = scripted([response()]);
+    expect(rules(t.converter, await t.converter.quote(request))).toEqual([]);
+    expect(t.limits).toEqual([null]);
+    expect(t.pauses).toEqual([]);
+  });
+
+  it("asks again with fewer accounts allowed until the route needs no account for another token", async () => {
+    const t = scripted([through(third, other), through(third), response()]);
+    const quote = await t.converter.quote(request);
+    expect(rules(t.converter, quote)).toEqual([]);
+    // The direct route's own figures, not the first answer's.
+    expect(quote.expectedLamports).toBe(10_000_000n);
+    expect(t.limits).toEqual([null, "40", "28"]);
+    expect(t.pauses).toHaveLength(2);
+  });
+
+  it("gives back a route the rules refuse when no limit produces a direct one, so nothing is built from it", async () => {
+    const t = scripted([through(third)]);
+    const quote = await t.converter.quote(request);
+    expect(t.limits).toEqual(ROUTE_ACCOUNT_LIMITS.map((limit) => (limit === null ? null : String(limit))));
+    expect(rules(t.converter, quote)).toEqual(["ATA_MINT"]);
+  });
+
+  it("keeps the earlier answer when a tighter limit has no route at all, and passes on a failure of the first question", async () => {
+    const t = scripted([through(third), new Error("No routes found")]);
+    expect(rules(t.converter, await t.converter.quote(request))).toEqual(["ATA_MINT"]);
+    expect(t.limits).toEqual([null, "40"]);
+
+    const down = scripted([new Error("No routes found")]);
+    await expect(down.converter.quote(request)).rejects.toThrow("No routes found");
+    expect(down.limits).toEqual([null]);
+  });
+
+  it("does not ask again for any other broken rule: only a simpler route can cure a third-token account", async () => {
+    const stranger = Keypair.generate().publicKey;
+    const t = scripted([response({ cleanupInstruction: json(createCloseAccountInstruction(wsol, stranger, vault)) })]);
+    expect(rules(t.converter, await t.converter.quote(request))).not.toEqual([]);
+    expect(t.limits).toEqual([null]);
   });
 });
 

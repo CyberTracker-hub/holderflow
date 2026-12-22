@@ -51,6 +51,11 @@ export interface PairConverter {
   validate(quote: ConvertQuote, request: PairConvertRequest): Violation[];
 }
 
+/** Account limits tried in turn: none of our own first (Jupiter's default, 64), then tighter. */
+export const ROUTE_ACCOUNT_LIMITS: ReadonlyArray<number | null> = [null, 40, 28, 20];
+const ROUTE_RETRY_PAUSE_MS = 350;
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 /**
  * Jupiter Swap API v2, `GET {base}/build`, with the pair token as input and SOL as output.
  * Jupiter returns raw instructions, so the transaction is built, checked and simulated here
@@ -60,7 +65,36 @@ export class JupiterPairConverter implements PairConverter {
   readonly name = "jupiter-v2-to-sol";
   constructor(private readonly config: JupiterConfig) {}
 
+  /**
+   * Asks for a route, and asks again for a simpler one when the first goes through a third token.
+   *
+   * Jupiter's router is free to exchange through other tokens on the way, and such a route makes
+   * the vault open a token account for each of them, which the exchange rules refuse. `/build`
+   * has no "direct route only" switch (checked against its parameter list, 2026-12-22); what it
+   * has is `maxAccounts`, and a route with fewer accounts has fewer steps. So the question is
+   * repeated with a lower limit until the route needs no such account or the limits run out.
+   * The last answer is returned either way: the rules judge it, here and again in the signer.
+   */
   async quote(request: PairConvertRequest): Promise<ConvertQuote> {
+    let answer: ConvertQuote | null = null;
+    for (const limit of ROUTE_ACCOUNT_LIMITS) {
+      if (answer) await (this.config.pause ?? pause)(ROUTE_RETRY_PAUSE_MS);
+      let next: ConvertQuote;
+      try {
+        next = await this.ask(request, limit);
+      } catch (error) {
+        // No route inside a tighter limit leaves the earlier answer standing. A failure on the first question is the caller's to see.
+        if (!answer) throw error;
+        break;
+      }
+      answer = next;
+      if (!this.validate(answer, request).some((violation) => violation.rule === "ATA_MINT")) break;
+    }
+    return answer!;
+  }
+
+  /** One question to Jupiter. `maxAccounts` left out asks without a limit of our own (Jupiter's default is 64). */
+  private async ask(request: PairConvertRequest, maxAccounts: number | null): Promise<ConvertQuote> {
     const url = new URL(`${this.config.baseUrl.replace(/\/$/, "")}/build`);
     url.searchParams.set("inputMint", request.quoteMint.toBase58());
     url.searchParams.set("outputMint", NATIVE_MINT.toBase58());
@@ -68,6 +102,7 @@ export class JupiterPairConverter implements PairConverter {
     url.searchParams.set("taker", request.vault.toBase58());
     url.searchParams.set("slippageBps", request.slippageBps.toString());
     url.searchParams.set("wrapAndUnwrapSol", "true");
+    if (maxAccounts !== null) url.searchParams.set("maxAccounts", maxAccounts.toString());
 
     const response = await (this.config.fetchImpl ?? fetch)(url, { headers: { "x-api-key": this.config.apiKey, accept: "application/json" }, signal: AbortSignal.timeout(10_000) });
     const fetchedAtMs = (this.config.now ?? Date.now)();

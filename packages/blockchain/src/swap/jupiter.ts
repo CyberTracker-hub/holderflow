@@ -55,6 +55,8 @@ export interface JupiterConfig {
   apiKey: string;
   fetchImpl?: typeof fetch;
   now?: () => number;
+  /** Waits between two questions about the same exchange. Tests replace it. */
+  pause?: (ms: number) => Promise<void>;
 }
 
 export class JupiterAdapter extends BaseSwapAdapter {
