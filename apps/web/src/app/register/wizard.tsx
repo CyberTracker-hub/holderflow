@@ -158,9 +158,6 @@ function SettingsForm({ value, onChange, problems }: { value: CampaignSettingsIn
   );
 }
 
-/** What a vault needs to hold before it can pay its first network fees, and what the lock sends when it holds less than half of that. */
-const VAULT_STARTER_LAMPORTS = 10_000_000n;
-const VAULT_STARTER_BELOW = 5_000_000n;
 
 function VaultStep({ registered, mint }: { registered: Registered; mint: string }) {
   const [qr, setQr] = useState<string | null>(null);
@@ -173,7 +170,9 @@ function VaultStep({ registered, mint }: { registered: Registered; mint: string 
   const routing = c?.feeRouting ?? registered.feeRouting;
   const locked = routing.status === "ACTIVE";
   const balance = c?.vault ? BigInt(c.vault.confirmedBalanceLamports) : null;
-  const hasStarter = balance !== null && balance >= VAULT_STARTER_BELOW;
+  // What the lock sends when the vault holds less than `below`: 0.01 SOL, or 0.03 SOL for a paired coin.
+  const VAULT_STARTER_LAMPORTS = BigInt(c?.vaultStarter?.lamports ?? "10000000");
+  const hasStarter = balance !== null && balance >= BigInt(c?.vaultStarter?.below ?? "5000000");
   // The lock can only be made here while the coin is on its curve and the central vault exists. Otherwise there is nothing to wait for on this page.
   const cannotLockHere = Boolean(c?.bondingCurve?.migrated) || Boolean(c?.feePlan?.notReady) || routing.status === "FEE_SHARING_WITHOUT_VAULT" || routing.status === "NOT_PUMP";
   const mayContinue = !BURNS || locked || cannotLockHere;

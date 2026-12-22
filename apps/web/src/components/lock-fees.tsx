@@ -5,7 +5,7 @@ import { useWallet } from "@solana/wallet-adapter-react";
 import { VersionedTransaction } from "@solana/web3.js";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { CREATOR_REFUNDS, api, solscanAccount } from "@/lib/api";
-import { fmtBps } from "@/lib/format";
+import { fmtBps, fmtSol } from "@/lib/format";
 import { useSession } from "@/lib/hooks";
 import type { CampaignDetail } from "@/lib/types";
 
@@ -50,6 +50,11 @@ export function LockFees({ c, prominent = false }: { c: CampaignDetail; prominen
       </div>
     );
   }
+  // What the lock sends to an empty vault: more for a paired coin, whose vault earns no SOL of its own.
+  const starterLamports = BigInt(c.vaultStarter?.lamports ?? "10000000");
+  const starter = fmtSol(starterLamports.toString());
+  // The starter, plus rent for the accounts the lock opens and the network fee.
+  const walletNeeds = fmtSol((starterLamports + 5_000_000n).toString());
   const own = fmtBps(plan?.ownShareBps ?? 10_000);
   const central = fmtBps(plan?.centralShareBps ?? 0);
   const confirmText =
@@ -57,7 +62,7 @@ export function LockFees({ c, prominent = false }: { c: CampaignDetail; prominen
       ? `Lock this coin's Pump.fun creator fees: ${own} to this coin's vault and ${central} to the central vault?`
       : "Send 100% of this coin's Pump.fun creator fees to the campaign vault?") +
     "\n\nThis is permanent. Pump.fun locks the split after it is set: you will never be able to change it or receive these fees yourself again." +
-    "\n\nIf the vault is empty, 0.01 SOL from your wallet is also sent to the vault so it can pay its first network fees." +
+    `\n\nIf the vault is empty, ${starter} from your wallet is also sent to the vault so it can pay its network fees.` +
     (CREATOR_REFUNDS ? "" : " Nothing that enters the vault can be paid back to you.");
   return (
     <div className="rounded-md border border-line p-4">
@@ -70,7 +75,7 @@ export function LockFees({ c, prominent = false }: { c: CampaignDetail; prominen
             : "One signature in your wallet sets this vault as the only receiver of the coin's creator fees on Pump.fun."}{" "}
         It costs a small network fee. It cannot be undone: Pump.fun locks the split, and you can never take these fees yourself again.
       </p>
-      <p className="mt-2 text-sm text-muted">Your wallet needs about 0.015 SOL for this. If the vault is empty, the same signature also sends 0.01 SOL from your wallet to the vault. The vault pays the network fees for collecting its own creator fees, so it needs a little SOL to start. That SOL stays in the vault and cannot be taken out again.</p>
+      <p className="mt-2 text-sm text-muted">Your wallet needs about {walletNeeds} for this. If the vault is empty, the same signature also sends {starter} from your wallet to the vault.{c.pair ? ` That is more than for a SOL coin: this vault earns ${c.pair.symbol}, not SOL, and with this much it can spend its first fees on buying the coin instead of on network fees.` : ""} The vault pays the network fees for collecting its own creator fees, so it needs a little SOL to start. That SOL stays in the vault and cannot be taken out again.</p>
       {split && plan?.centralVault && (
         <p className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-muted">
           Central igloo: <Address value={plan.centralVault} href={solscanAccount(plan.centralVault)} chars={6} />

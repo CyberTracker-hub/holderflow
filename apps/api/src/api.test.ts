@@ -488,6 +488,10 @@ describe("a coin paired with something other than SOL, shown from real rounds (T
     const ATA_PROGRAM = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
     expect(programsOf((lock.json() as { transaction: string }).transaction).filter((program) => program === ATA_PROGRAM)).toHaveLength(2);
     expect(lock.json()).toMatchObject({ split: { ownShareBps: 7_000, centralShareBps: 3_000, centralVault: p.central.vaultAddress } });
+    // The vault already holds 0.05 SOL here, so no starter is added; the page is told what the lock would send to an empty one.
+    expect((lock.json() as { starterLamports: string }).starterLamports).toBe("0");
+    expect((await get(`/v1/tokens/${p.coin}`)).vaultStarter).toEqual({ lamports: "30000000", below: "15000000" });
+    expect((await get(`/v1/tokens/${p.main}`)).vaultStarter).toEqual({ lamports: "10000000", below: "5000000" });
     // During the test phase the same button refuses a wallet that is not named, with the reason in words.
     ctx.pairCreators = new Set([Keypair.generate().publicKey.toBase58()]);
     const closed = await app.inject({ method: "POST", url: lockUrl, headers: mine });

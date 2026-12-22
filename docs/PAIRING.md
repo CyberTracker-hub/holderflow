@@ -387,8 +387,20 @@ list for SOL purchases is unchanged. Tested in `pairSigner.test.ts` with the pro
   test phase: `43WY3noY…Tpyf` (PONS) and `36oTbEZT…yacS` (STONK). Both sharing configs read
   back as 7,000 bps to the coin's vault and 3,000 bps to the central vault, locked, and both
   vaults hold the 0.01 SOL starter. These are the first pair transactions sent on mainnet.
-- **Not yet seen on mainnet:** a fee payout in a pair token, a pair purchase, a burn after it,
-  an exchange to SOL. Neither coin had been traded when this was written.
+- **Fee payout and exchange, seen on mainnet (20:10 to 20:20 UTC).** After the first trades in
+  the STONK-paired coin, one payout paid its vault 9.274068778 STONK and the central vault
+  3.974600905 STONK: 70/30 to the base unit. The coin's vault then exchanged all 9.274 STONK for
+  0.008574711 SOL (its SOL had fallen under the 0.01 floor after paying for the payout and the
+  two token accounts), and the central vault exchanged its 3.975 STONK for 0.003656707 SOL on
+  the next pass. Both through the production signer. The site showed each in its own asset.
+- **The route fix, seen against real Jupiter.** The list rebuilt at 20:14 UTC with the fix:
+  109 approved (97 before), USDC, DOGE and TRUMP approved again, 3 without a route.
+- **A paired vault's starter is now 0.03 SOL** (`PAIR_VAULT_STARTER_LAMPORTS`; 0.01 SOL for a
+  SOL coin is unchanged). With 0.01 SOL the vault's first fees went to its own SOL reserve
+  instead of buying the coin, as above. The relay accepts exactly that amount for a paired coin
+  and exactly 0.01 SOL for a SOL coin. The owner's decision, 2026-12-22.
+- **Not yet seen on mainnet:** a purchase paid with a pair token and the burn after it. The
+  vault had exchanged everything it held before its first purchase was due.
 
 ## Launch form and registration step (2026-12-22, second pass)
 

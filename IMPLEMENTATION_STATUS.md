@@ -433,9 +433,13 @@ switched on, in which order, is in `docs/PAIRING.md` under "Switching it on".
 - **Not built**: pairing with any Pump.fun coin by address (Pump.fun's `pumpQuote` path).
 - **Route fix**: the exchange asks Jupiter again with fewer accounts allowed when the first
   route goes through a third token (USDC had dropped off the list for that reason).
-- **On mainnet so far**: the pair list built against real Jupiter; two paired coins launched,
-  registered and locked from the site. No fee payout, purchase or exchange in a pair token yet.
-- **Tests**: 362 automated tests, all passing (blockchain 120, engine 93, API 36, security 37,
+- **On mainnet so far**: the pair list built against real Jupiter (with the route fix: 109
+  approved); two paired coins launched, registered and locked from the site; a 70/30 fee payout
+  in a pair token; two exchanges of a pair token for SOL. Not yet: a purchase paid with a pair
+  token and its burn.
+- **Starter for a paired vault**: 0.03 SOL (0.01 SOL for SOL coins), so its first fees buy the
+  coin instead of refilling its SOL.
+- **Tests**: 363 automated tests, all passing (blockchain 121, engine 93, API 36, security 37,
   core 35, signer 16, database 13, config 7, analytics 5); `pnpm lint` 16/16; web build OK.
 - **Not verified**: real exchange routes (needs the server's Jupiter key; first checked when the
   worker builds the list on the server), a paired launch with a wallet, anything sent on mainnet.

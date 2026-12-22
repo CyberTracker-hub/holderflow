@@ -52,7 +52,7 @@ export interface PrepareFeeRoutingInput {
    * Absent: the campaign vault receives 100%.
    */
   central?: { address: string; shareBps: number } | null;
-  /** When true, the transaction also sends VAULT_STARTER_LAMPORTS from the creator to the campaign vault. */
+  /** When true, the transaction also sends the starter (see `vaultStarter`) from the creator to the campaign vault. */
   starter?: boolean;
   /**
    * For a coin that trades against something other than SOL: that pair token and the program
@@ -68,6 +68,17 @@ export interface PrepareFeeRoutingInput {
  */
 export const VAULT_STARTER_LAMPORTS = 10_000_000n;
 export const VAULT_STARTER_BELOW = 5_000_000n;
+/**
+ * A paired coin's vault earns no SOL at all: its fees arrive in the pair token. With the ordinary
+ * starter it would exchange its first fees for SOL to pay network fees with, before buying
+ * anything (seen on mainnet, 2026-12-22). So its starter is larger: enough that the first fees
+ * go to buying the coin. The vault still tops itself up from its pair token later, when it runs low.
+ */
+export const PAIR_VAULT_STARTER_LAMPORTS = 30_000_000n;
+export const PAIR_VAULT_STARTER_BELOW = 15_000_000n;
+
+/** The starter a lock carries and the balance under which it carries one, for a SOL-paired coin (`paired` false) or a paired one. */
+export const vaultStarter = (paired: boolean): { lamports: bigint; below: bigint } => (paired ? { lamports: PAIR_VAULT_STARTER_LAMPORTS, below: PAIR_VAULT_STARTER_BELOW } : { lamports: VAULT_STARTER_LAMPORTS, below: VAULT_STARTER_BELOW });
 
 /** The split a routing sets, in the order it is written on-chain: the campaign vault first. */
 export function feeSplit(input: Pick<PrepareFeeRoutingInput, "vault" | "central">): Array<{ address: string; shareBps: number }> {
@@ -139,7 +150,7 @@ export async function buildFeeRoutingInstructions(pump: PumpState, input: Prepar
   // Creator fees still sitting on the curve must be paid to the current creator first; Pump refuses otherwise. Harmless when there are none.
   const sweep = (current: PublicKey) => PUMP_SDK.sweepCreatorFeeInstruction({ payer: creator, mint, creator: current, quoteMint, quoteTokenProgram });
   const budget = ComputeBudgetProgram.setComputeUnitLimit({ units: ROUTING_COMPUTE_UNITS });
-  const starter = input.starter ? [SystemProgram.transfer({ fromPubkey: creator, toPubkey: new PublicKey(input.vault), lamports: VAULT_STARTER_LAMPORTS })] : [];
+  const starter = input.starter ? [SystemProgram.transfer({ fromPubkey: creator, toPubkey: new PublicKey(input.vault), lamports: vaultStarter(!pump.quoteIsSol).lamports })] : [];
 
   // Setting the split first pays out what the current receivers are owed, in the coin's own fee
   // asset. For a pair token that payout reads two kinds of token account and Pump refuses the
@@ -170,7 +181,8 @@ export async function buildFeeRoutingInstructions(pump: PumpState, input: Prepar
 export async function prepareFeeRouting(reader: ChainReader, pump: PumpState, input: PrepareFeeRoutingInput): Promise<PreparedFeeRouting> {
   const creator = new PublicKey(input.creator);
   // An explicit choice is kept; otherwise the vault gets its starter exactly when it is too empty to pay a fee.
-  const starter = input.starter ?? (await reader.getBalance(new PublicKey(input.vault))) < VAULT_STARTER_BELOW;
+  const amounts = vaultStarter(!pump.quoteIsSol);
+  const starter = input.starter ?? (await reader.getBalance(new PublicKey(input.vault))) < amounts.below;
   const instructions = await buildFeeRoutingInstructions(pump, { ...input, starter });
   const latest = await reader.getLatestBlockhash();
   const transaction = new VersionedTransaction(new TransactionMessage({ payerKey: creator, recentBlockhash: latest.blockhash, instructions }).compileToV0Message());
@@ -192,7 +204,7 @@ export async function prepareFeeRouting(reader: ChainReader, pump: PumpState, in
   } catch (error) {
     simulationError = (error as Error).message;
   }
-  return { transaction: Buffer.from(transaction.serialize()).toString("base64"), lastValidBlockHeight: latest.lastValidBlockHeight, estimatedCostLamports, simulationError, balanceLamports, starterLamports: starter ? VAULT_STARTER_LAMPORTS.toString() : "0" };
+  return { transaction: Buffer.from(transaction.serialize()).toString("base64"), lastValidBlockHeight: latest.lastValidBlockHeight, estimatedCostLamports, simulationError, balanceLamports, starterLamports: starter ? amounts.lamports.toString() : "0" };
 }
 
 /**
@@ -200,7 +212,7 @@ export async function prepareFeeRouting(reader: ChainReader, pump: PumpState, in
  * exactly `split`, paid and signed by `creator` alone. Besides that one instruction it may
  * contain compute-budget settings, a wallet's Lighthouse assertions, Pump's permissionless
  * fee sweep for this coin, the creation of this coin's sharing config, at most one transfer
- * of exactly VAULT_STARTER_LAMPORTS from the creator to the campaign vault and, for a coin
+ * of exactly the starter amount from the creator to the campaign vault and, for a coin
  * paired with something other than SOL (`quote`), the opening of missing pair-token accounts.
  */
 function assertFeeRoutingInstructions(transaction: VersionedTransaction, creator: string, mint: string, split: ReadonlyArray<{ address: string; shareBps: number }>, quote: PrepareFeeRoutingInput["quote"] = null): void {
@@ -212,7 +224,8 @@ function assertFeeRoutingInstructions(transaction: VersionedTransaction, creator
   const vault = split[0]!.address;
   const starterData = Buffer.alloc(12);
   starterData.writeUInt32LE(2, 0); // SystemProgram: Transfer
-  starterData.writeBigUInt64LE(VAULT_STARTER_LAMPORTS, 4);
+  // The fixed starter for this kind of coin, and no other amount: 0.01 SOL for a SOL-paired coin, 0.03 SOL for a paired one.
+  starterData.writeBigUInt64LE(vaultStarter(Boolean(quote)).lamports, 4);
   let updates = 0;
   let starters = 0;
   let opened = 0;

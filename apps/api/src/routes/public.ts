@@ -1,5 +1,5 @@
 import { METRIC_DEFINITIONS } from "@holderflow/analytics";
-import { describeQuoteMint, evaluateFeeRouting, solscanAccount, solscanTx } from "@holderflow/blockchain";
+import { describeQuoteMint, evaluateFeeRouting, solscanAccount, solscanTx, vaultStarter } from "@holderflow/blockchain";
 import { decToBig, decodeCursor, encodeCursor, getSwitches, ledgerBalance, Prisma } from "@holderflow/database";
 import { feePlanFor, walletEligibility, type CampaignAnalytics } from "@holderflow/engine";
 import { isValidAddress } from "@holderflow/security";
@@ -403,6 +403,8 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
        * vault's share of paired coins' fees) is exchanged for SOL. Amounts in different tokens are never added together.
        */
       pairTokens: pairRows.map((r) => ({ ...pairInfo.get(r.mint)!, isOwnPair: r.mint === ownPair, received: r.received, spentOnCoin: r.spentOnCoin, exchangedForSol: r.exchangedForSol, held: r.held })),
+      /** What the lock sends to the vault from the creator's wallet when the vault holds less than `below`: more for a paired coin, whose vault earns no SOL. */
+      vaultStarter: { lamports: vaultStarter(Boolean(ownPair)).lamports.toString(), below: vaultStarter(Boolean(ownPair)).below.toString() },
       /** SOL received by exchanging pair tokens, and in how many exchanges. Not part of `solReceivedLamports` or of any fee figure. */
       exchangedSol: { lamports: exchanged[0]?.total?.split(".")[0] ?? "0", exchanges: exchanged[0]?.count ?? 0 },
       feePlan: { isMain: plan.isMain, ownShareBps: plan.ownShareBps, centralShareBps: plan.centralShareBps, centralVault: plan.central?.address ?? null, centralMint: plan.central?.mint ?? null, notReady: plan.notReady },

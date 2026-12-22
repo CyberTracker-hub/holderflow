@@ -1,7 +1,7 @@
 import { ASSOCIATED_TOKEN_PROGRAM_ID, NATIVE_MINT, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, createAssociatedTokenAccountInstruction, createTransferInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction, type TransactionInstruction } from "@solana/web3.js";
 import { describe, expect, it } from "vitest";
-import { VAULT_STARTER_LAMPORTS, buildFeeRoutingInstructions, checkSignedFeeRouting, type FeeRoutingError } from "./feeRouting";
+import { PAIR_VAULT_STARTER_LAMPORTS, VAULT_STARTER_LAMPORTS, buildFeeRoutingInstructions, checkSignedFeeRouting, vaultStarter, type FeeRoutingError } from "./feeRouting";
 import type { PumpState } from "./pump";
 import { pumpSdk } from "./pumpSdk";
 
@@ -174,6 +174,28 @@ describe("routing the fees of a coin paired with something other than SOL", () =
     const raw = signed(instructions);
     expect(raw.length).toBeLessThanOrEqual(1232);
     expect(checkPaired(raw).signature).toBeTruthy();
+  });
+
+  it("carries a 0.03 SOL starter, which the relay accepts for a paired coin and for nothing else", async () => {
+    const pay = (lamports: bigint) => SystemProgram.transfer({ fromPubkey: creator.publicKey, toPubkey: vault, lamports });
+    const withStarter = await buildFeeRoutingInstructions(paired, { ...split, starter: true });
+    const transfer = withStarter.at(-1)!;
+    expect(transfer.programId.equals(SystemProgram.programId)).toBe(true);
+    expect(Buffer.from(transfer.data).readBigUInt64LE(4)).toBe(PAIR_VAULT_STARTER_LAMPORTS);
+    expect(PAIR_VAULT_STARTER_LAMPORTS).toBe(30_000_000n);
+    expect(vaultStarter(true)).toEqual({ lamports: 30_000_000n, below: 15_000_000n });
+    expect(vaultStarter(false)).toEqual({ lamports: VAULT_STARTER_LAMPORTS, below: 5_000_000n });
+
+    const base = withStarter.slice(0, -1);
+    const refused = /only transfer a fee-routing transaction may carry/;
+    expect(checkPaired(signed([...base, pay(PAIR_VAULT_STARTER_LAMPORTS)])).signature).toBeTruthy();
+    // A paired lock with the SOL coins' amount, or any other amount, is not this transaction.
+    expect(() => checkPaired(signed([...base, pay(VAULT_STARTER_LAMPORTS)]))).toThrow(refused);
+    expect(() => checkPaired(signed([...base, pay(PAIR_VAULT_STARTER_LAMPORTS + 1n)]))).toThrow(refused);
+    // And a SOL coin's lock still carries 0.01 SOL and is refused with 0.03.
+    const sol = await buildFeeRoutingInstructions(onCurve, { ...input, starter: true });
+    expect(Buffer.from(sol.at(-1)!.data).readBigUInt64LE(4)).toBe(VAULT_STARTER_LAMPORTS);
+    expect(() => check(signed([...sol.slice(0, -1), pay(PAIR_VAULT_STARTER_LAMPORTS)]))).toThrow(refused);
   });
 
   it("derives every account with the pair token's own program", async () => {

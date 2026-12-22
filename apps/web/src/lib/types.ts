@@ -134,6 +134,8 @@ export interface CampaignDetail extends CampaignSummary {
   pair?: PairInfo | null;
   /** Pair tokens that have passed through this vault. Amounts in different tokens are never added together. */
   pairTokens?: PairHolding[];
+  /** What the lock sends to the vault when it holds less than `below`, in lamports. */
+  vaultStarter?: { lamports: string; below: string };
   /** SOL the vault got by exchanging pair tokens. Not part of any fee figure. */
   exchangedSol?: { lamports: string; exchanges: number };
   feeRouting: { status: string; vaultShareBps: number; locked: boolean; targetShareBps: number | null; shareholders: Array<{ address: string; shareBps: number }> } | null;
