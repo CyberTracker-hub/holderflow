@@ -33,8 +33,9 @@ export function IglooPanel({ c, now }: { c: CampaignDetail; now: number }) {
   const unit = c.symbol ? ` ${c.symbol}` : "";
   const figures: Array<[string, string, string?]> = [
     ["Stockpile", fmtSol(c.vault?.confirmedBalanceLamports), `SOL in the vault, observed ${timeAgo(c.vault?.balanceObservedAt, now)}`],
-    ["Snow gathered", fmtSol(a?.solReceivedLamports.total ?? c.solReceivedLamports), a ? `${fmtSol(a.solReceivedLamports.verifiedCreatorFee, 3)} of it verified creator fees` : "SOL the vault has received"],
-    ["Spent on blocks", fmtSol(a?.solSpentLamports.total ?? c.solSpentLamports), a ? `${fmtSol(a.solSpentLamports.networkFees, 6)} of it network fees` : "purchases and network fees"],
+    // Without a computed total there is nothing to show: a dash, never a zero that was not measured.
+    ["Snow gathered", a ? fmtSol(a.solReceivedLamports.total) : "—", a ? `${fmtSol(a.solReceivedLamports.verifiedCreatorFee, 3)} of it verified creator fees` : "SOL the vault has received: not added up yet"],
+    ["Spent on blocks", a ? fmtSol(a.solSpentLamports.total) : "—", a ? `${fmtSol(a.solSpentLamports.networkFees, 6)} of it network fees` : "purchases and network fees: not added up yet"],
     ["Blocks built", fmtCount(c.blocksBuilt ?? 0), "purchases the vault has made"],
     ["Burned", `${fmtToken(c.tokensBurned ?? "0", c.decimals)}${unit}`, "removed from the supply for good"],
     ["Locked now", `${fmtToken(c.vault?.bookTokenBalance ?? "0", c.decimals)}${unit}`, "held by the vault until the next seal"],

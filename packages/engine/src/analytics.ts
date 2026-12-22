@@ -1,6 +1,6 @@
 import { RETENTION_WINDOWS, completionRateBps, computeRetention, costPerRecipient, costPerRetainedRecipient, failureRateBps, historicalUsdMicros, type RecipientObservation, type RetentionWindow } from "@holderflow/analytics";
 import { readTokenBalances } from "@holderflow/blockchain";
-import { bigToDec, decToBig, type Prisma } from "@holderflow/database";
+import { bigToDec, decToBig, Prisma } from "@holderflow/database";
 import { PublicKey } from "@solana/web3.js";
 import type { EngineContext } from "./context";
 
@@ -60,7 +60,10 @@ export async function computeCampaignAnalytics(ctx: EngineContext, campaignId: s
     ctx.db.distributionRecipient.findMany({ where: { campaignId, status: "CONFIRMED" }, select: { wallet: true, confirmedAt: true } }),
     ctx.db.tokenBalanceSnapshot.findMany({ where: { mint: campaign.mint }, select: { wallet: true, balance: true, observedAt: true }, orderBy: { observedAt: "asc" } }),
     ctx.db.feeDeposit.groupBy({ by: ["source"], where: { campaignId }, _sum: { amountLamports: true } }),
-    ctx.db.ledgerEntry.groupBy({ by: ["type"], where: { campaignId }, _sum: { amount: true } }),
+    // Read as text: ledger types added after a build's Prisma client was generated (burns) must not break the sums.
+    ctx.db
+      .$queryRaw<Array<{ type: string; total: string }>>(Prisma.sql`SELECT "type"::text AS type, SUM("amount")::text AS total FROM "LedgerEntry" WHERE "campaignId" = ${campaignId} GROUP BY "type"`)
+      .then((rows) => rows.map((row) => ({ type: row.type, _sum: { amount: new Prisma.Decimal(row.total) } }))),
     ctx.db.distributionRound.findMany({ where: { campaignId }, select: { status: true, plannedRecipients: true, confirmedRecipients: true, solSpentLamports: true, startedAt: true } }),
     ctx.db.blockchainTransaction.findMany({ where: { campaignId }, select: { status: true, feeLamports: true } }),
     ctx.db.priceSnapshot.findMany({ where: { asset: "SOL", quote: "USD" }, select: { observedAt: true, price: true } }),

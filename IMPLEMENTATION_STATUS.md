@@ -303,3 +303,9 @@ are not part of it.
 
 Not checked: the share card as X, Telegram and Discord actually draw it (that needs the
 deployed site), and the 10 Playwright end-to-end tests were not rerun.
+
+Found while checking the live site for this update, and fixed in it: analytics were only
+computed for coins that had paid a recipient, so with buy-lock-burn every coin except one showed
+"0 SOL" for what its vault had received and spent. The indexer now computes them for every coin
+that has received or done anything, the ledger sums no longer depend on the build's Prisma client
+knowing the burn entry type, and the page shows a dash instead of a zero when no total exists.
