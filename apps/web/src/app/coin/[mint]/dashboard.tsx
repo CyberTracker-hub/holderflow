@@ -13,6 +13,7 @@ import { API_URL, ApiError, BURNS, CREATOR_REFUNDS, PAYS_HOLDERS, api, solscanAc
 import { IGLOO_STATE, fmtBps, fmtCount, fmtDate, fmtSol, fmtToken, fmtUsdMicros, timeAgo } from "@/lib/format";
 import { useNow, useSession } from "@/lib/hooks";
 import type { CampaignAnalytics, CampaignDetail, Page, Recipient, Round } from "@/lib/types";
+import { ShareIgloo, VerifyBox } from "@/components/igloo-extras";
 import { Blocks, IglooPanel } from "./igloo-view";
 
 interface Series {
@@ -473,7 +474,10 @@ export function Dashboard({ mint }: { mint: string }) {
           </div>
           <Address value={c.mint} href={solscanAccount(c.mint)} full className="mt-2 text-muted" />
           <p className="mt-2 text-sm text-muted">
-            Creator verified on-chain: {c.creatorEvidence.detail} <span className="tabular">({shortAddress(c.creatorWallet)})</span>
+            Creator verified on-chain: {c.creatorEvidence.detail}{" "}
+            <Link href={`/creator/${c.creatorWallet}`} className="tabular text-sky hover:underline" title="Every coin this wallet registered here">
+              ({shortAddress(c.creatorWallet)})
+            </Link>
           </p>
         </div>
         <a href={`https://pump.fun/coin/${c.mint}`} target="_blank" rel="noreferrer noopener" className={buttonStyles({ variant: "secondary", size: "sm" })}>
@@ -497,10 +501,12 @@ export function Dashboard({ mint }: { mint: string }) {
           <IglooPanel c={c} now={now} />
           <CreatorControls c={c} />
           <FeeRouting c={c} />
+          <VerifyBox c={c} />
           <section>
             <SectionHeading title="Blocks" description="Every purchase the vault made, whether it sealed or fractured, and the burn that followed. Straight from the ledger." />
             <Blocks mint={mint} decimals={c.decimals} />
           </section>
+          <ShareIgloo c={c} />
           <section>
             <SectionHeading title="Charts" />
             <Charts mint={mint} burn />

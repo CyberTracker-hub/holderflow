@@ -279,3 +279,51 @@ nothing was lost: the vault kept its SOL and the uncollected fees stayed with Pu
    preparation, and a purchase further over the budget is refused as before.
 
 Not yet seen with real money after these changes: a fee collection and a purchase for a graduated coin.
+
+## Five additions to the site (2026-12-22)
+
+| Addition | Where | Checked how |
+| --- | --- | --- |
+| Share card per coin (1200x630 image, link-preview title and text) | `apps/web/src/app/coin/[mint]/opengraph-image.tsx`, `page.tsx` | rendered from a snapshot of live figures; tags read from the served HTML |
+| Burn feed on the home page | `GET /v1/burns`, `components/igloo-extras.tsx` | API test against the ledger; looked at on desktop and phone widths |
+| Leaderboard in the Village | `GET /v1/igloos/leaderboard`, `/explore?view=leaderboard` | API test; three rankings |
+| "Check it yourself" on each coin | `components/igloo-extras.tsx` (`VerifyBox`) | real mainnet readings of the main vault replayed to the page: SOL, locked tokens, supply and fee share |
+| Creator page | `GET /v1/creators/:wallet`, `/creator/[wallet]` | API test |
+
+"Check it yourself" reads Solana from the visitor's browser with plain account reads
+(`getBalance`, `getAccountInfo`), because some RPC providers refuse `getTokenSupply`. It
+compares the vault's SOL and tokens with the site's books, the supply that is gone with what
+the vault burned, and the vault's share in Pump.fun's fee-sharing account with what the site
+shows. Whether the fee-sharing admin is removed is not decoded in the browser; the box links
+to the account instead.
+
+The leaderboard ranks only what each coin's own vault did. Price, volume and holder counts
+are not part of it.
+
+Not checked: the share card as X, Telegram and Discord actually draw it (that needs the
+deployed site), and the 10 Playwright end-to-end tests were not rerun.
+
+Found while checking the live site for this update, and fixed in it: analytics were only
+computed for coins that had paid a recipient, so with buy-lock-burn every coin except one showed
+"0 SOL" for what its vault had received and spent. The indexer now computes them for every coin
+that has received or done anything, the ledger sums no longer depend on the build's Prisma client
+knowing the burn entry type, and the page shows a dash instead of a zero when no total exists.
+
+After the first deployment (2026-12-22): "Check it yourself" failed on the live site with
+"Access forbidden". The site's browser RPC is Solana's public mainnet endpoint, which answers
+servers but refuses browsers (HTTP 403; confirmed from two origins). The box now asks a list of
+endpoints in order and uses the first that answers, starting on mainnet with
+`https://solana-rpc.publicnode.com` (confirmed to answer a browser on an unrelated origin), and
+says which host answered. The list is `NEXT_PUBLIC_VERIFY_RPC_URLS`; the content policy allows
+the same hosts. Everything else in the update was confirmed on the live site: burn feed,
+leaderboard, creator page, share card image and link-preview tags, and analytics for every coin.
+
+## Last 24 hours and central contributors (2026-12-22)
+
+- `GET /v1/stats` carries `last24h`: blocks built, burns, SOL spent on purchases and creator fees
+  collected in the 24 hours before the answer. The home page shows them under the totals.
+- `GET /v1/central/contributors`: what each coin has sent to the central vault, counted from fee
+  payouts that paid the coin's own vault and the central vault in one transaction. The Central
+  Igloo page lists them under "Who built it". Checked against live data read through the browser:
+  the per-coin sums add up to the "Ecosystem contributions" figure the site already showed.
+- One API test covers both. Not yet seen on the live site.

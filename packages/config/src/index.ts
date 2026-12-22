@@ -134,6 +134,7 @@ const EnvSchema = z.object({
   CENTRAL_FEE_SHARE_BPS: z.coerce.number().int().min(0).max(9_000).default(3_000),
   DEMO_MODE: bool,
 
+
   /** Pinata API JWT: lets the launch page store token images and metadata on public IPFS. */
   PINATA_JWT: optionalString,
   /** Gateway used in stored links: <gateway>/<cid>. */

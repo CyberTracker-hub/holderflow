@@ -1,3 +1,4 @@
+import { CentralContributors } from "@/components/igloo-extras";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { PageTitle } from "@/components/igloo-home";
@@ -24,6 +25,11 @@ export default function CentralPage() {
       <div className="pt-8">
         <CentralIgloo />
       </div>
+      <section className="pt-16">
+        <h2 className="text-4xl">Who built it</h2>
+        <p className="mt-2 mb-6 text-lg text-muted">Every igloo that has sent part of its creator fees here, and how much.</p>
+        <CentralContributors />
+      </section>
     </div>
   );
 }

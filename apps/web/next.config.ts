@@ -8,6 +8,13 @@ if (existsSync(rootEnv)) process.loadEnvFile(rootEnv);
 
 const api = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 const rpc = process.env.NEXT_PUBLIC_SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
+// Where a visitor's browser reads Solana for "Check it yourself" (see VERIFY_RPC_URLS in src/lib/api.ts). Origins only.
+const verifyRpc = (process.env.NEXT_PUBLIC_VERIFY_RPC_URLS || (process.env.NEXT_PUBLIC_SOLANA_NETWORK === "mainnet-beta" ? "https://solana-rpc.publicnode.com" : ""))
+  .split(",")
+  .map((url) => url.trim())
+  .filter((url) => /^https:\/\//.test(url))
+  .map((url) => new URL(url).origin)
+  .join(" ");
 const dev = process.env.NODE_ENV !== "production";
 const wss = (url: string) => url.replace(/^http/, "ws");
 
@@ -19,7 +26,7 @@ const csp = [
   // blob: is needed for the picture preview on the launch form, which shows the file the creator just chose.
   "img-src 'self' data: blob: https:",
   "font-src 'self'",
-  `connect-src 'self' ${api} ${rpc} ${wss(rpc)}${dev ? " ws://localhost:*" : ""}`,
+  `connect-src 'self' ${api} ${rpc} ${wss(rpc)}${verifyRpc ? ` ${verifyRpc}` : ""}${dev ? " ws://localhost:*" : ""}`,
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",

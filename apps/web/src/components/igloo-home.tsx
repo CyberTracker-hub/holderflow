@@ -4,6 +4,7 @@ import Link from "next/link";
 import { CENTRAL_SHARE_BPS } from "@/lib/api";
 import { fmtBps } from "@/lib/format";
 import { LiveActivity } from "./home";
+import { BurnFeed } from "./igloo-extras";
 import { BlueprintSteps, Eyebrow, FeeSplit, Hills, HomeStats, IglooFigure, SealOrFracture, Sparkle, Village } from "./igloo";
 
 /** A page title in the big display face, centred, with an optional line under it. */
@@ -117,9 +118,15 @@ export function IglooHome() {
           <Village limit={4} />
         </section>
 
-        <section className="max-w-3xl pt-24">
-          <Heading title="Live activity" sub="Confirmed transactions only. The list updates without a refresh." />
-          <LiveActivity />
+        <section className="grid gap-10 pt-24 lg:grid-cols-2 lg:items-start">
+          <div className="min-w-0">
+            <Heading title="The deep freeze" sub="Every burn, as it is confirmed. Each one links to its transaction." />
+            <BurnFeed limit={7} />
+          </div>
+          <div className="min-w-0">
+            <Heading title="Live activity" sub="Confirmed transactions only. The list updates without a refresh." />
+            <LiveActivity />
+          </div>
         </section>
 
         <section className="pt-24">

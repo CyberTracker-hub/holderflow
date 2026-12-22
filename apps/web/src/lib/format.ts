@@ -62,3 +62,29 @@ export const EVENT_LABEL: Record<string, string> = {
   "round.completed": "Round completed",
   "round.started": "Round started",
 };
+
+/** Millionths as a percentage: "2000" → "0.2%". Three decimals at most, trailing zeros dropped, rounded down. Integer maths. */
+export function fmtPpm(ppm: string | null | undefined): string {
+  if (ppm === null || ppm === undefined) return "—";
+  const value = BigInt(ppm);
+  // One percent is 10,000 millionths; keep thousandths of a percent.
+  const thousandths = value / 10n;
+  const whole = thousandths / 1000n;
+  const rest = (thousandths % 1000n).toString().padStart(3, "0").replace(/0+$/, "");
+  if (value > 0n && thousandths === 0n) return "<0.001%";
+  return `${whole}${rest ? `.${rest}` : ""}%`;
+}
+
+/** Compact whole-token amount: 8,240,000 → "8.24M". Integer maths, rounded down. */
+export function fmtCompactToken(units: string | null | undefined, decimals: number): string {
+  if (units === null || units === undefined) return "—";
+  const whole = BigInt(units) / 10n ** BigInt(decimals);
+  const steps: Array<[bigint, string]> = [[1_000_000_000n, "B"], [1_000_000n, "M"], [1_000n, "K"]];
+  for (const [size, suffix] of steps) {
+    if (whole >= size) {
+      const hundredths = (whole * 100n) / size;
+      return `${hundredths / 100n}.${(hundredths % 100n).toString().padStart(2, "0")}${suffix}`;
+    }
+  }
+  return whole.toString();
+}

@@ -76,7 +76,12 @@ async function refreshEnrolledWallets(): Promise<void> {
 
 /** Observes recipient balances and recomputes analytics from recorded data. */
 async function refreshAnalytics(): Promise<void> {
-  const campaigns = await db.campaign.findMany({ where: { state: { not: "DRAFT" }, recipients: { some: { status: "CONFIRMED" } } }, select: { id: true } });
+  // Every campaign that has received or done anything: with buy-lock-burn there are no recipients,
+  // and the coin's page still needs what the vault received and spent.
+  const campaigns = await db.campaign.findMany({
+    where: { state: { not: "DRAFT" }, OR: [{ recipients: { some: { status: "CONFIRMED" } } }, { deposits: { some: {} } }, { rounds: { some: {} } }] },
+    select: { id: true },
+  });
   for (const { id } of campaigns) {
     try {
       await snapshotRecipientBalances(ctx, id);

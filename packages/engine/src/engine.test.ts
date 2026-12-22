@@ -856,6 +856,17 @@ describe("buy, lock and burn: Seal and Fracture", () => {
     expect(await locked(g)).toBe(book.token);
   }
 
+  it("has analytics for a coin that never had a recipient: what the vault received and spent", async () => {
+    const g = await igloo();
+    await purchased(g, 1_000_000n, 500_000n);
+    expect(await go(g)).toMatchObject({ outcome: "COMPLETED", recipients: 0 });
+    await snapshotRecipientBalances(g.w.ctx, g.campaignId);
+    const analytics = await computeCampaignAnalytics(g.w.ctx, g.campaignId);
+    expect(analytics).toMatchObject({ walletsReached: 0, retainedRecipients: 0, retentionBps: null, costPerRecipientLamports: null });
+    expect(analytics.solReceivedLamports.total).toBe((SOL / 10n).toString());
+    expect(analytics.rounds.completed).toBe(1);
+  });
+
   it("seals the first block: everything bought is burned, the supply falls, nobody receives anything", async () => {
     const g = await igloo();
     const supplyBefore = await supply(g);

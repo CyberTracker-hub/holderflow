@@ -22,6 +22,8 @@ x-next-args: &next-args
   NEXT_PUBLIC_CREATOR_REFUNDS: ${CREATOR_REFUNDS_ENABLED:-false}
   NEXT_PUBLIC_MAIN_TOKEN_MINT: ${MAIN_TOKEN_MINT:-}
   NEXT_PUBLIC_CENTRAL_FEE_SHARE_BPS: ${CENTRAL_FEE_SHARE_BPS:-3000}
+  # Optional: RPC endpoints a visitor's browser asks in "Check it yourself". Empty: a public mainnet endpoint that answers browsers.
+  NEXT_PUBLIC_VERIFY_RPC_URLS: ${NEXT_PUBLIC_VERIFY_RPC_URLS:-}
 
 x-service: &service
   <<: *services-image
@@ -121,7 +123,8 @@ services:
       dockerfile: infrastructure/docker/Dockerfile.next
       args: { <<: *next-args, APP: web, PORT: "3000" }
     env_file: ../../.env.production
-    environment: { NODE_ENV: production }
+    # The site's own server (link previews, share cards) reads the API over the internal network.
+    environment: { NODE_ENV: production, API_INTERNAL_URL: "http://api:4000" }
     restart: unless-stopped
     depends_on: [api]
     logging: *logging

@@ -4,6 +4,8 @@ import { decToBig, decodeCursor, encodeCursor, getSwitches, ledgerBalance, Prism
 import { feePlanFor, walletEligibility, type CampaignAnalytics } from "@holderflow/engine";
 import { isValidAddress } from "@holderflow/security";
 import { CampaignStateSchema, CursorQuery, SolanaAddress } from "@holderflow/types";
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { PublicKey } from "@solana/web3.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { ApiDeps } from "../deps";
@@ -21,6 +23,15 @@ const LeaderboardQuery = z.object({ window: z.enum(["24h", "7d", "30d", "all"]).
 const NetworkQuery = z.object({ mint: SolanaAddress.optional(), limit: z.coerce.number().int().min(10).max(1_000).default(300), since: z.iso.datetime().optional() });
 const ActivityQuery = z.object({ limit: z.coerce.number().int().min(1).max(100).default(30), before: z.iso.datetime().optional() });
 const MintParams = z.object({ mint: SolanaAddress });
+const BurnsQuery = z.object({ limit: z.coerce.number().int().min(1).max(50).default(12) });
+const IglooBoardQuery = z.object({ by: z.enum(["frozen", "blocks", "spent"]).default("frozen"), limit: z.coerce.number().int().min(1).max(100).default(50) });
+
+/** `part` as millionths of `whole`, rounded down. Null when the whole is zero. Integer maths only. */
+function partsPerMillion(part: bigint, whole: bigint): string | null {
+  return whole > 0n ? ((part * 1_000_000n) / whole).toString() : null;
+}
+
+const DECISION_OF: Record<string, "SEAL" | "FRACTURE"> = { "igloo-seal-v1": "SEAL", "igloo-fracture-v1": "FRACTURE" };
 
 const WINDOW_MS = { "24h": 86_400_000, "7d": 7 * 86_400_000, "30d": 30 * 86_400_000 } as const;
 
@@ -149,7 +160,8 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
 
   app.get("/v1/stats", async () =>
     cached(deps, "stats", 15, async () => {
-      const [reached, tokens, active, received, spent, rounds, campaigns, burns, creatorFees, blocksBuilt] = await Promise.all([
+      const dayAgo = new Date(deps.ctx.now().getTime() - 86_400_000);
+      const [reached, tokens, active, received, spent, rounds, campaigns, burns, creatorFees, blocksBuilt, dayBlocks, dayBurns, dayBuyback, dayFees] = await Promise.all([
         db.distributionRecipient.findMany({ where: { status: "CONFIRMED" }, distinct: ["wallet"], select: { wallet: true } }).then((r) => r.length),
         db.campaign.count({ where: { state: PUBLIC_STATES } }),
         db.campaign.count({ where: { state: { in: ["AWAITING_FUNDS", "READY", "QUOTING", "PURCHASING", "PURCHASE_CONFIRMED", "SELECTING_RECIPIENTS", "DISTRIBUTING", "RECONCILING", "COMPLETED"] } } }),
@@ -160,6 +172,10 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
         db.$queryRaw<Array<{ burns: number; campaigns: number }>>(Prisma.sql`SELECT COUNT(*)::int AS burns, COUNT(DISTINCT "campaignId")::int AS campaigns FROM "LedgerEntry" WHERE "type"::text = 'TOKEN_BURN'`),
         db.feeDeposit.aggregate({ where: { source: "VERIFIED_CREATOR_FEE" }, _sum: { amountLamports: true } }),
         db.distributionRound.count({ where: { selectionAlgorithm: { in: BLOCK_ALGORITHMS } } }),
+        db.distributionRound.count({ where: { selectionAlgorithm: { in: BLOCK_ALGORITHMS }, completedAt: { gte: dayAgo } } }),
+        db.$queryRaw<Array<{ burns: number }>>(Prisma.sql`SELECT COUNT(*)::int AS burns FROM "LedgerEntry" WHERE "type"::text = 'TOKEN_BURN' AND "createdAt" >= ${dayAgo}`),
+        db.ledgerEntry.aggregate({ where: { asset: "SOL", type: "SWAP_SOL_OUT", createdAt: { gte: dayAgo } }, _sum: { amount: true } }),
+        db.feeDeposit.aggregate({ where: { source: "VERIFIED_CREATOR_FEE", processedAt: { gte: dayAgo } }, _sum: { amountLamports: true } }),
       ]);
       const analytics = [...(await latestAnalytics(deps, campaigns.map((c) => c.id))).values()];
       const usdKnown = analytics.length > 0 && analytics.every((a) => a.distributionValueUsdMicros !== null || a.walletsReached === 0);
@@ -177,6 +193,13 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
         // Counts only: amounts of different tokens cannot be added together.
         confirmedBurns: burns[0]?.burns ?? 0,
         campaignsThatBurned: burns[0]?.campaigns ?? 0,
+        /** The same counts and sums for the 24 hours before `asOf`, by the time each was recorded here. */
+        last24h: {
+          blocksBuilt: dayBlocks,
+          confirmedBurns: dayBurns[0]?.burns ?? 0,
+          buybackLamports: (-(decToBig(dayBuyback._sum.amount) ?? 0n)).toString(),
+          creatorFeesLamports: (dayFees._sum.amountLamports ?? 0n).toString(),
+        },
         retainedRecipients: analytics.reduce((n, a) => n + a.retainedRecipients, 0),
         observedRecipients: analytics.reduce((n, a) => n + a.observedRecipients, 0),
         // Summed only when every campaign has timestamped price observations; otherwise unknown.
@@ -273,8 +296,12 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
         balanceObservedAt: campaign.vault.balanceObservedAt,
         bookBalanceLamports: book.sol,
         bookTokenBalance: book.token,
+        /** The account in which the vault holds this token. Anyone can read its balance from Solana. */
+        tokenAccount: getAssociatedTokenAddressSync(new PublicKey(mint), new PublicKey(campaign.vault.address), true, new PublicKey(campaign.token.tokenProgram)).toBase58(),
         solscan: solscanAccount(campaign.vault.address, network),
       },
+      /** Pump.fun's fee-sharing account for this coin, when it has one: where the split and the lock can be read on-chain. */
+      feeSharing: pump?.feeSharing ? { address: pump.feeSharing.address, adminRevoked: pump.feeSharing.adminRevoked, solscan: solscanAccount(pump.feeSharing.address, network) } : null,
       feeRouting: routing && { ...routing, targetShareBps: campaign.settings?.feeAllocationBps ?? null, shareholders: pump?.feeSharing?.shareholders ?? [] },
       bondingCurve: pump && { migrated: pump.migrated, venue: pump.venue, virtualTokenReserves: pump.virtualTokenReserves, virtualQuoteReserves: pump.virtualQuoteReserves },
       settings: campaign.settings,
@@ -513,6 +540,179 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
       .slice(0, take)
       .map((item) => ({ ...item, solscan: item.signature ? solscanTx(item.signature, network) : null }));
     return { items, nextBefore: items.length === take ? items[items.length - 1]!.at.toISOString() : null };
+  });
+
+  /**
+   * What each coin has sent to the central vault: SOL the central vault received in a fee payout
+   * that paid that coin's own vault in the same transaction. A payout is one coin's fee collection,
+   * so each transaction is attributed to exactly one coin.
+   */
+  app.get("/v1/central/contributors", async () => {
+    const mainMint = deps.ctx.central?.mainMint;
+    const main = mainMint && (deps.ctx.central?.shareBps ?? 0) > 0 ? await db.campaign.findUnique({ where: { mint: mainMint }, select: { id: true } }) : null;
+    if (!main) throw notFound("Central vault");
+    return cached(deps, "central:contributors", 30, async () => {
+      const rows = await db.$queryRaw<Array<{ mint: string; symbol: string | null; name: string | null; total: string; payouts: number; last: Date }>>(
+        Prisma.sql`SELECT c."mint", t."symbol", t."name", SUM(a."amountLamports")::text AS total, COUNT(*)::int AS payouts, MAX(a."processedAt") AS last
+          FROM "FeeDeposit" a
+          JOIN "FeeDeposit" b ON b."signature" = a."signature" AND b."campaignId" <> a."campaignId"
+          JOIN "Campaign" c ON c."id" = b."campaignId" JOIN "Token" t ON t."mint" = c."mint"
+          WHERE a."campaignId" = ${main.id} AND c."state"::text <> 'DRAFT'
+          GROUP BY c."mint", t."symbol", t."name" ORDER BY SUM(a."amountLamports") DESC, c."mint" ASC LIMIT 200`,
+      );
+      const total = rows.reduce((sum, r) => sum + BigInt(r.total), 0n);
+      return {
+        items: rows.map((r, index) => ({
+          rank: index + 1,
+          mint: r.mint,
+          symbol: r.symbol,
+          name: r.name,
+          lamports: r.total,
+          /** This coin's part of everything the coins have sent, in millionths. */
+          sharePpm: partsPerMillion(BigInt(r.total), total),
+          payouts: r.payouts,
+          lastAt: r.last,
+        })),
+        totalLamports: total.toString(),
+        coins: rows.length,
+        asOf: deps.ctx.now().toISOString(),
+      };
+    });
+  });
+
+  /** The latest confirmed burns across every coin, newest first. Read from the ledger; nothing is estimated. */
+  app.get("/v1/burns", async (request) => {
+    const query = parse(BurnsQuery, request.query);
+    return cached(deps, `burns:${query.limit}`, 10, async () => {
+      const [rows, totals] = await Promise.all([
+        db.$queryRaw<Array<{ signature: string | null; at: Date; amount: string; mint: string; symbol: string | null; name: string | null; decimals: number; supply: string; algorithm: string | null; round: number | null }>>(
+          Prisma.sql`SELECT l."signature", l."createdAt" AS at, (-l."amount")::text AS amount, c."mint", t."symbol", t."name", t."decimals", t."supply"::text AS supply, r."selectionAlgorithm" AS algorithm, r."number" AS round
+            FROM "LedgerEntry" l JOIN "Campaign" c ON c."id" = l."campaignId" JOIN "Token" t ON t."mint" = c."mint" LEFT JOIN "DistributionRound" r ON r."id" = l."roundId"
+            WHERE l."type"::text = 'TOKEN_BURN' AND c."state"::text <> 'DRAFT' ORDER BY l."createdAt" DESC LIMIT ${query.limit}`,
+        ),
+        db.$queryRaw<Array<{ burns: number; coins: number }>>(
+          Prisma.sql`SELECT COUNT(*)::int AS burns, COUNT(DISTINCT l."campaignId")::int AS coins FROM "LedgerEntry" l JOIN "Campaign" c ON c."id" = l."campaignId" WHERE l."type"::text = 'TOKEN_BURN' AND c."state"::text <> 'DRAFT'`,
+        ),
+      ]);
+      return {
+        items: rows.map((r) => ({
+          mint: r.mint,
+          symbol: r.symbol,
+          name: r.name,
+          decimals: r.decimals,
+          amount: r.amount,
+          /** This burn as millionths of the supply the coin had when it was registered. */
+          supplyPpm: partsPerMillion(BigInt(r.amount), BigInt(r.supply.split(".")[0]!)),
+          decision: r.algorithm ? (DECISION_OF[r.algorithm] ?? null) : null,
+          block: r.round,
+          at: r.at,
+          signature: r.signature,
+          solscan: r.signature ? solscanTx(r.signature, network) : null,
+        })),
+        totals: { burns: totals[0]?.burns ?? 0, coins: totals[0]?.coins ?? 0 },
+        asOf: deps.ctx.now().toISOString(),
+      };
+    });
+  });
+
+  /** Every coin ranked by what its own vault has done. No price, volume or holder figure is part of the ranking. */
+  app.get("/v1/igloos/leaderboard", async (request) => {
+    const query = parse(IglooBoardQuery, request.query);
+    return cached(deps, `igloo-board:${query.by}:${query.limit}`, 20, async () => {
+      const campaigns = await db.campaign.findMany({ where: { state: PUBLIC_STATES }, include: { token: true, vault: true, settings: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 1_000 });
+      const ids = campaigns.map((c) => c.id);
+      const [burned, blocks, spend] = await Promise.all([
+        burnTotals(deps, ids),
+        blockCounts(deps, ids),
+        ids.length ? db.ledgerEntry.groupBy({ by: ["campaignId"], where: { campaignId: { in: ids }, asset: "SOL", type: "SWAP_SOL_OUT" }, _sum: { amount: true } }) : Promise.resolve([]),
+      ]);
+      const spentOf = new Map(spend.map((s) => [s.campaignId, -(decToBig(s._sum.amount ?? null) ?? 0n)]));
+      const rows = campaigns.map((c) => {
+        const summary = summarize(deps, c, undefined, burned, blocks);
+        const frozenPpm = partsPerMillion(BigInt(summary.tokensBurned), BigInt(summary.tokenSupply));
+        return {
+          mint: c.mint,
+          name: summary.name,
+          symbol: summary.symbol,
+          isMain: summary.isMain,
+          state: c.state,
+          blocksBuilt: summary.blocksBuilt,
+          tokensBurned: summary.tokensBurned,
+          tokenSupply: summary.tokenSupply,
+          tokenDecimals: summary.tokenDecimals,
+          frozenPpm,
+          buybackLamports: (spentOf.get(c.id) ?? 0n).toString(),
+          lastRoundAt: c.lastRoundAt,
+          registeredAt: c.createdAt,
+        };
+      });
+      const key = {
+        frozen: (r: (typeof rows)[number]) => BigInt(r.frozenPpm ?? "0"),
+        blocks: (r: (typeof rows)[number]) => BigInt(r.blocksBuilt),
+        spent: (r: (typeof rows)[number]) => BigInt(r.buybackLamports),
+      }[query.by];
+      const compare = (a: bigint, b: bigint) => (a === b ? 0 : a > b ? -1 : 1);
+      const ranked = rows
+        // Ties fall back to blocks built, then to the older coin.
+        .sort((a, b) => compare(key(a), key(b)) || b.blocksBuilt - a.blocksBuilt || a.registeredAt.getTime() - b.registeredAt.getTime())
+        .slice(0, query.limit)
+        .map((row, index) => ({ rank: index + 1, ...row }));
+      return {
+        by: query.by,
+        ranking: { frozen: "Share of the coin's registered supply its own vault has burned.", blocks: "Purchases the coin's vault has made.", spent: "SOL the coin's vault has spent buying its own token." }[query.by],
+        note: "Only what each coin's own vault did is counted. Price, trading volume and holder counts are not part of the ranking, and a high rank says nothing about a coin's future price.",
+        coins: campaigns.length,
+        items: ranked,
+        asOf: deps.ctx.now().toISOString(),
+      };
+    });
+  });
+
+  /** The coins one wallet registered here, each with what is set on-chain for its creator fees. */
+  app.get("/v1/creators/:wallet", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (request) => {
+    const { wallet } = parse(z.object({ wallet: SolanaAddress }), request.params);
+    if (!isValidAddress(wallet)) throw notFound("Creator");
+    const campaigns = await db.campaign.findMany({ where: { creatorWallet: wallet, state: PUBLIC_STATES }, include: { token: true, vault: true, settings: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 50 });
+    if (campaigns.length === 0) throw notFound("Creator");
+    const ids = campaigns.map((c) => c.id);
+    const [burned, blocks] = await Promise.all([burnTotals(deps, ids), blockCounts(deps, ids)]);
+    const coins = await Promise.all(
+      campaigns.map(async (c) => {
+        // Read from Pump.fun's accounts (briefly cached). Null when the chain could not be read just now: never guessed.
+        const pump = await cached(deps, `pump:${c.mint}`, 30, () => deps.ctx.readPumpState(c.mint)).catch(() => null);
+        const routing = pump && c.vault ? evaluateFeeRouting(pump, c.vault.address) : null;
+        const summary = summarize(deps, c, undefined, burned, blocks);
+        return {
+          mint: c.mint,
+          name: summary.name,
+          symbol: summary.symbol,
+          isMain: summary.isMain,
+          state: c.state,
+          registeredAt: c.createdAt,
+          vaultAddress: summary.vaultAddress,
+          blocksBuilt: summary.blocksBuilt,
+          tokensBurned: summary.tokensBurned,
+          tokenSupply: summary.tokenSupply,
+          tokenDecimals: summary.tokenDecimals,
+          frozenPpm: partsPerMillion(BigInt(summary.tokensBurned), BigInt(summary.tokenSupply)),
+          lastRoundAt: c.lastRoundAt,
+          feeRouting: routing && { status: routing.status, vaultShareBps: routing.vaultShareBps, locked: routing.locked },
+          migrated: pump ? pump.migrated : null,
+        };
+      }),
+    );
+    return {
+      wallet,
+      solscan: solscanAccount(wallet, network),
+      coins,
+      totals: {
+        coins: coins.length,
+        lockedToVault: coins.filter((c) => c.feeRouting?.status === "ACTIVE" && c.feeRouting.locked).length,
+        blocksBuilt: coins.reduce((sum, c) => sum + c.blocksBuilt, 0),
+      },
+      note: "Coins this wallet registered on this site, at most the 50 newest. Coins the same wallet created elsewhere are not listed, and a wallet is not a person: one person can use many wallets.",
+      asOf: deps.ctx.now().toISOString(),
+    };
   });
 
   app.get("/v1/wallets/:address", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (request) => {

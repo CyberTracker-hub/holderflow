@@ -14,6 +14,21 @@ export const CENTRAL_SHARE_BPS = Number(process.env.NEXT_PUBLIC_CENTRAL_FEE_SHAR
 /** Whether a creator can close a campaign and be paid what is left in its vault (CREATOR_REFUNDS_ENABLED on the server). */
 export const CREATOR_REFUNDS = process.env.NEXT_PUBLIC_CREATOR_REFUNDS === "true";
 export const RPC_URL = process.env.NEXT_PUBLIC_SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
+/**
+ * The RPC endpoints a visitor's browser asks in "Check it yourself", in order; the first that
+ * answers is used for the whole reading. Solana's own public mainnet endpoint refuses browsers
+ * (403), so on mainnet a public endpoint that answers them comes first. Set
+ * NEXT_PUBLIC_VERIFY_RPC_URLS (comma-separated) to choose others; next.config.ts allows the same list.
+ */
+export const VERIFY_RPC_URLS: string[] = [
+  ...new Set([
+    ...(process.env.NEXT_PUBLIC_VERIFY_RPC_URLS || (NETWORK === "mainnet-beta" ? "https://solana-rpc.publicnode.com" : ""))
+      .split(",")
+      .map((url) => url.trim())
+      .filter((url) => /^https:\/\//.test(url)),
+    RPC_URL,
+  ]),
+];
 
 export class ApiError extends Error {
   constructor(

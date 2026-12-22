@@ -8,6 +8,7 @@ import { useMemo, useState } from "react";
 import { CampaignCard, CampaignTable } from "@/components/campaigns";
 import { BURNS, api } from "@/lib/api";
 import { IglooCard } from "@/components/igloo";
+import { IglooLeaderboard } from "@/components/igloo-extras";
 import type { CampaignSummary, Page } from "@/lib/types";
 
 type View = "all" | "recent" | "active" | "awaiting" | "distributed" | "retention" | "value";
@@ -31,7 +32,8 @@ const VIEWS: ReadonlyArray<readonly [View, string]> = BURNS
 
 const ACTIVE = new Set(["READY", "QUOTING", "PURCHASING", "PURCHASE_CONFIRMED", "SELECTING_RECIPIENTS", "DISTRIBUTING", "RECONCILING", "COMPLETED"]);
 
-export function Explore({ initialSearch }: { initialSearch: string }) {
+export function Explore({ initialSearch, initialBoard = false }: { initialSearch: string; initialBoard?: boolean }) {
+  const [board, setBoard] = useState(initialBoard);
   const [view, setView] = useState<View>("all");
   const [layout, setLayout] = useState<"cards" | "table">("cards");
   const [search, setSearch] = useState(initialSearch);
@@ -71,10 +73,21 @@ export function Explore({ initialSearch }: { initialSearch: string }) {
   return (
     <div className="grid gap-6">
       {BURNS ? (
-        <div className="max-w-sm">
-          <Field label="Find an igloo" htmlFor="q" hint="Name, symbol or exact mint">
-            <Input id="q" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="e.g. FROST" />
-          </Field>
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="flex gap-2" role="tablist" aria-label="Village views">
+            {([[false, "Every igloo"], [true, "Leaderboard"]] as const).map(([value, label]) => (
+              <button key={label} role="tab" aria-selected={board === value} onClick={() => setBoard(value)} className={cn("display rounded-full border-2 px-6 py-2.5 text-lg transition-colors", board === value ? "border-flow bg-flow-dim" : "border-line bg-surface text-muted hover:border-flow")}>
+                {label}
+              </button>
+            ))}
+          </div>
+          {!board && (
+            <div className="w-full max-w-sm">
+              <Field label="Find an igloo" htmlFor="q" hint="Name, symbol or exact mint">
+                <Input id="q" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="e.g. FROST" />
+              </Field>
+            </div>
+          )}
         </div>
       ) : (
         <>
@@ -119,7 +132,9 @@ export function Explore({ initialSearch }: { initialSearch: string }) {
         </>
       )}
 
-      {query.isLoading ? (
+      {BURNS && board ? (
+        <IglooLeaderboard />
+      ) : query.isLoading ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-56" />)}</div>
       ) : query.error ? (
         <ErrorState detail={query.error.message} onRetry={() => void query.refetch()} />
@@ -146,7 +161,7 @@ export function Explore({ initialSearch }: { initialSearch: string }) {
         <CampaignTable items={items} burn={BURNS} />
       )}
 
-      {query.hasNextPage && (
+      {!(BURNS && board) && query.hasNextPage && (
         <Button variant="secondary" className="justify-self-center" loading={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
           Load more
         </Button>
