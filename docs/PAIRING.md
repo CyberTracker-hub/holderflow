@@ -57,6 +57,7 @@ All of it is inert while `PAIRING_ENABLED=false`.
 | Purchase of a paired coin with its pair token | `blockchain/swap/quoteCurve.ts` | test reproduces the mainnet-simulated quote to the unit |
 | Fee collection passes the pair token to the SDK | `blockchain/feeCollection.ts` | test on recorded mainnet state; today's policy accepts it |
 | Waiting fees of a paired coin, read in the pair token (curve counter, curve-side and pool-side vault accounts) | `blockchain/feeCollection.ts` (`pendingPair`) | derived account equals the one the real mainnet payout named |
+| Books per pair token, refusing overdraws, append-only | `database` (`QuoteLedgerEntry`) | 2 tests against a real database, incl. the migration |
 | The SOL purchase routes refuse paired coins | `swap/pumpCurve.ts`, `swap/jupiter.ts` | unit test |
 | Launch builder accepts a pair token from Pump.fun's own lists (not reachable from the API yet) | `blockchain/launch.ts` | test against Pump.fun's recorded global account |
 | Registration: refused with the switch off; with it on, refused until a purchase route exists | `engine/registration.ts` | engine test |
@@ -69,8 +70,13 @@ The mechanism does not run for a paired coin yet. **USDC is the first pair to be
 it is the most liquid and the easiest to convert to $igloo. In the order it should be built:
 
 1. ~~Waiting fees of a paired coin.~~ Done: `pendingPair`.
-2. **Books in two assets.** The ledger, the round budget, the limits in campaign settings and the signer's caps
-   are all in lamports. A paired coin's purchase is budgeted in the pair token, with SOL only for fees and rent.
+2. ~~Books in two assets.~~ Done as books per pair token: table `QuoteLedgerEntry` (migration
+   `20261222000100_quote_ledger`) with helpers `appendQuoteLedger`, `quoteBalance`, `quoteBalances`
+   and `quoteTotals` in `packages/database`. One balance per vault and mint, so the central vault can
+   hold several pair tokens and amounts of different tokens are never added together. An entry that
+   would take a balance below zero is refused; rows are append-only. The SOL and token books and
+   every sum over them are untouched. **Nothing writes to these books yet**: recording a fee payout
+   in a pair token comes with the rounds (step 4).
 3. **The signer.** A `SWAP` that spends the pair token (cap in pair-token units, plus a small SOL cap), the
    buyback recipient's token account as an allowed account creation, and a higher cost cap for the first fee
    collection (it creates the shareholders' pair-token accounts).
@@ -88,3 +94,16 @@ it is the most liquid and the easiest to convert to $igloo. In the order it shou
 - Converting the 30% that reaches the central vault (it arrives in the pair token) into $igloo.
 - A coin paired with another Pump.fun coin (the third kind of pair, with its own extra accounts).
 - Anything with real money.
+
+## Decisions (2026-12-22)
+
+- Every pair on Pump.fun's lists is in scope, not only USDC. The mechanism is written once for any
+  pair token; a pair is offered in the launch form only while it passes three checks: it is on
+  Pump.fun's lists, a vault can hold and spend it (simulated), and Jupiter has a route from it to
+  SOL with enough liquidity. USDC is expected to be the first to pass.
+- The central vault's 30% arrives in the pair token and is exchanged for SOL, which then enters the
+  ordinary mechanism (buy $igloo, seal or fracture, burn). Nothing in the SOL mechanism changes.
+- A vault that only ever receives a pair token exchanges a small part for SOL when its reserve for
+  network fees runs low.
+- Tokenized-stock pairs: the issuer can pause or claw back tokens, and they may be regulated as
+  securities. Not switched on before the owner has had that checked.

@@ -123,6 +123,100 @@ export async function ledgerBalance(tx: DbTx, campaignId: string): Promise<{ sol
   return { sol: pick("SOL"), token: pick("TOKEN") };
 }
 
+/* ─────────────────────────── pair-token books ─────────────────────────── */
+
+/** What can happen to a pair token in a vault. */
+export type QuoteLedgerType =
+  /** Arrived in the vault (creator fees paid in the pair token). */
+  | "DEPOSIT"
+  /** Spent buying the campaign's own coin. */
+  | "SWAP_OUT"
+  /** Exchanged for SOL. */
+  | "CONVERT_OUT"
+  /** A correction, either sign, with a memo saying why. */
+  | "ADJUSTMENT";
+
+export interface QuoteLedgerInput {
+  campaignId: string;
+  roundId?: string | null;
+  type: QuoteLedgerType;
+  /** The pair token's mint. */
+  mint: string;
+  /** Signed base units of `mint`: positive into the vault, negative out of it. */
+  amount: bigint;
+  signature?: string | null;
+  idempotencyKey: string;
+  /** For deposits: how the transaction was classified. */
+  source?: string | null;
+  memo?: string | null;
+}
+
+/** Thrown when an entry would take a vault's book balance of a pair token below zero. */
+export class QuoteOverdrawError extends Error {
+  constructor(
+    readonly campaignId: string,
+    readonly mint: string,
+    readonly balance: bigint,
+    readonly amount: bigint,
+  ) {
+    super(`pair-token books would go negative: balance ${balance} of ${mint}, entry ${amount}`);
+    this.name = "QuoteOverdrawError";
+  }
+}
+
+/**
+ * Appends pair-token ledger entries, in order. An entry whose idempotency key already exists is
+ * skipped, so replays are harmless. An entry that would take the vault's book balance of that
+ * mint below zero is refused with QuoteOverdrawError: the books can never show a vault spending
+ * a pair token it was not recorded as holding. Call it inside the transaction that also records
+ * what the entry belongs to, so a refusal rolls everything back.
+ *
+ * Written with SQL: the table postdates the Prisma client that some build environments carry.
+ */
+export async function appendQuoteLedger(tx: DbTx, entries: QuoteLedgerInput[]): Promise<number> {
+  let written = 0;
+  for (const e of entries) {
+    if (e.amount === 0n) continue;
+    const existing = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT "id" FROM "QuoteLedgerEntry" WHERE "idempotencyKey" = ${e.idempotencyKey}`);
+    if (existing.length > 0) continue;
+    const amount = e.amount.toString();
+    const inserted = await tx.$executeRaw(
+      Prisma.sql`INSERT INTO "QuoteLedgerEntry" ("id", "campaignId", "roundId", "type", "mint", "amount", "signature", "idempotencyKey", "source", "memo")
+        SELECT ${`ql_${randomUUID()}`}, ${e.campaignId}, ${e.roundId ?? null}, ${e.type}, ${e.mint}, ${amount}::decimal, ${e.signature ?? null}, ${e.idempotencyKey}, ${e.source ?? null}, ${e.memo ?? null}
+        WHERE ${amount}::decimal > 0
+           OR (SELECT COALESCE(SUM("amount"), 0) FROM "QuoteLedgerEntry" WHERE "campaignId" = ${e.campaignId} AND "mint" = ${e.mint}) + ${amount}::decimal >= 0
+        ON CONFLICT ("idempotencyKey") DO NOTHING`,
+    );
+    if (inserted === 0) {
+      // Either a concurrent writer used the key first (harmless), or the entry would overdraw.
+      const raced = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT "id" FROM "QuoteLedgerEntry" WHERE "idempotencyKey" = ${e.idempotencyKey}`);
+      if (raced.length === 0) throw new QuoteOverdrawError(e.campaignId, e.mint, await quoteBalance(tx, e.campaignId, e.mint), e.amount);
+      continue;
+    }
+    written += inserted;
+  }
+  return written;
+}
+
+/** A vault's book balance of one pair token, in base units. Zero when it never held any. */
+export async function quoteBalance(tx: DbTx, campaignId: string, mint: string): Promise<bigint> {
+  const rows = await tx.$queryRaw<Array<{ total: string | null }>>(Prisma.sql`SELECT SUM("amount")::text AS total FROM "QuoteLedgerEntry" WHERE "campaignId" = ${campaignId} AND "mint" = ${mint}`);
+  return BigInt(rows[0]?.total ?? "0");
+}
+
+/** A vault's book balances of every pair token it has ever held, by mint. Amounts of different mints are never added together. */
+export async function quoteBalances(tx: DbTx, campaignId: string): Promise<Map<string, bigint>> {
+  const rows = await tx.$queryRaw<Array<{ mint: string; total: string }>>(Prisma.sql`SELECT "mint", SUM("amount")::text AS total FROM "QuoteLedgerEntry" WHERE "campaignId" = ${campaignId} GROUP BY "mint" ORDER BY "mint"`);
+  return new Map(rows.map((r) => [r.mint, BigInt(r.total)]));
+}
+
+/** What a vault has received, spent on its own coin and exchanged for SOL in one pair token (all positive numbers). */
+export async function quoteTotals(tx: DbTx, campaignId: string, mint: string): Promise<{ deposited: bigint; spentOnPurchases: bigint; converted: bigint; adjustments: bigint }> {
+  const rows = await tx.$queryRaw<Array<{ type: string; total: string }>>(Prisma.sql`SELECT "type", SUM("amount")::text AS total FROM "QuoteLedgerEntry" WHERE "campaignId" = ${campaignId} AND "mint" = ${mint} GROUP BY "type"`);
+  const of = (type: QuoteLedgerType) => BigInt(rows.find((r) => r.type === type)?.total ?? "0");
+  return { deposited: of("DEPOSIT"), spentOnPurchases: -of("SWAP_OUT"), converted: -of("CONVERT_OUT"), adjustments: of("ADJUSTMENT") };
+}
+
 const SPEND_TYPES = ["SWAP_SOL_OUT", "NETWORK_FEE", "ACCOUNT_RENT", "PROTOCOL_FEE"] as const;
 
 /** Lamports spent by a campaign since `since` (positive number). */

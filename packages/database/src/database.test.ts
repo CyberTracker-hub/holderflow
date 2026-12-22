@@ -3,19 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import {
-  StaleStateError,
-  acquireCampaignLock,
-  appendLedger,
-  appendTokenBurn,
-  bigToDec,
-  decToBig,
-  lamportsSpentSince,
-  ledgerBalance,
-  releaseCampaignLock,
-  tokensBurned,
-  transitionCampaign,
-} from "./index";
+import { StaleStateError, acquireCampaignLock, appendLedger, appendTokenBurn, bigToDec, decToBig, lamportsSpentSince, ledgerBalance, releaseCampaignLock, tokensBurned, transitionCampaign, QuoteOverdrawError, appendQuoteLedger, quoteBalance, quoteBalances, quoteTotals } from "./index";
 import { startTestDatabase, type TestDatabase } from "./testing";
 
 let t: TestDatabase;
@@ -155,6 +143,64 @@ describe("ledger", () => {
     // The new transaction kind exists for the burn itself.
     const kinds = await t.db.$queryRawUnsafe<Array<{ v: string }>>(`SELECT unnest(enum_range(NULL::"TxKind"))::text AS v`);
     expect(kinds.map((k) => k.v)).toEqual(expect.arrayContaining(["BURN", "FEE_COLLECTION"]));
+  });
+
+  it("keeps pair-token books per mint, apart from the SOL and token books", async () => {
+    const campaign = await seedCampaign("MintQuoteBooks");
+    const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    const OTHER = "pumpCmXqMfrsAkQ5r49WcJnRayYRqmXz6ae8H7H9Dfn";
+    await appendLedger(t.db, [{ campaignId: campaign.id, type: "DEPOSIT", asset: "SOL", amount: 10_000_000n, idempotencyKey: "deposit:starter" }]);
+
+    const entries = [
+      { campaignId: campaign.id, type: "DEPOSIT" as const, mint: USDC, amount: 7_000_000n, signature: "fee1", idempotencyKey: "qdeposit:fee1", source: "VERIFIED_CREATOR_FEE" },
+      { campaignId: campaign.id, type: "DEPOSIT" as const, mint: OTHER, amount: 18_446_744_073_709_551_615n, signature: "fee2", idempotencyKey: "qdeposit:fee2" },
+      { campaignId: campaign.id, type: "SWAP_OUT" as const, mint: USDC, amount: -5_000_000n, signature: "buy1", idempotencyKey: "qswap:buy1" },
+      { campaignId: campaign.id, type: "CONVERT_OUT" as const, mint: USDC, amount: -1_500_000n, signature: "conv1", idempotencyKey: "qconvert:conv1" },
+    ];
+    expect(await appendQuoteLedger(t.db, entries)).toBe(4);
+    expect(await appendQuoteLedger(t.db, entries)).toBe(0); // a replayed job writes nothing twice
+
+    expect(await quoteBalance(t.db, campaign.id, USDC)).toBe(500_000n);
+    expect(await quoteBalances(t.db, campaign.id)).toEqual(new Map([[USDC, 500_000n], [OTHER, 18_446_744_073_709_551_615n]]));
+    expect(await quoteTotals(t.db, campaign.id, USDC)).toEqual({ deposited: 7_000_000n, spentOnPurchases: 5_000_000n, converted: 1_500_000n, adjustments: 0n });
+    expect(await quoteBalance(t.db, campaign.id, "So11111111111111111111111111111111111111112")).toBe(0n);
+    // The SOL and token books did not move.
+    expect(await ledgerBalance(t.db, campaign.id)).toEqual({ sol: 10_000_000n, token: 0n });
+  });
+
+  it("never lets pair-token books go negative, checks signs and types, and is append-only", async () => {
+    const campaign = await seedCampaign("MintQuoteGuard");
+    const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    const base = { campaignId: campaign.id, mint: USDC };
+    // Spending a pair token the vault was never recorded as holding is refused, and nothing is written.
+    await expect(appendQuoteLedger(t.db, [{ ...base, type: "SWAP_OUT", amount: -1n, idempotencyKey: "q:early" }])).rejects.toBeInstanceOf(QuoteOverdrawError);
+    await appendQuoteLedger(t.db, [{ ...base, type: "DEPOSIT", amount: 100n, idempotencyKey: "q:in" }]);
+    await expect(appendQuoteLedger(t.db, [{ ...base, type: "CONVERT_OUT", amount: -101n, idempotencyKey: "q:over" }])).rejects.toMatchObject({ name: "QuoteOverdrawError", balance: 100n, amount: -101n });
+    // Inside a transaction a refusal takes the rest of the batch with it.
+    await expect(
+      t.db.$transaction((tx) =>
+        appendQuoteLedger(tx, [
+          { ...base, type: "SWAP_OUT", amount: -60n, idempotencyKey: "q:a" },
+          { ...base, type: "SWAP_OUT", amount: -60n, idempotencyKey: "q:b" },
+        ]),
+      ),
+    ).rejects.toBeInstanceOf(QuoteOverdrawError);
+    expect(await quoteBalance(t.db, campaign.id, USDC)).toBe(100n);
+    // Exactly the balance may be spent; a correction may go either way but not below zero.
+    expect(await appendQuoteLedger(t.db, [{ ...base, type: "SWAP_OUT", amount: -100n, idempotencyKey: "q:all" }])).toBe(1);
+    expect(await appendQuoteLedger(t.db, [{ ...base, type: "ADJUSTMENT", amount: 5n, idempotencyKey: "q:adj", memo: "reconciled against the chain" }])).toBe(1);
+    await expect(appendQuoteLedger(t.db, [{ ...base, type: "ADJUSTMENT", amount: -6n, idempotencyKey: "q:adj2" }])).rejects.toBeInstanceOf(QuoteOverdrawError);
+    expect(await quoteBalance(t.db, campaign.id, USDC)).toBe(5n);
+
+    // The database itself refuses wrong signs, unknown types and anything that is not a mint address.
+    await expect(appendQuoteLedger(t.db, [{ ...base, type: "DEPOSIT", amount: -5n, idempotencyKey: "q:bad1" }])).rejects.toThrow();
+    await expect(appendQuoteLedger(t.db, [{ ...base, type: "SWAP_OUT", amount: 5n, idempotencyKey: "q:bad2" }])).rejects.toThrow();
+    await expect(appendQuoteLedger(t.db, [{ ...base, type: "TOKEN_BURN" as never, amount: 5n, idempotencyKey: "q:bad3" }])).rejects.toThrow();
+    await expect(appendQuoteLedger(t.db, [{ ...base, mint: "usdc", type: "DEPOSIT", amount: 5n, idempotencyKey: "q:bad4" }])).rejects.toThrow();
+    // And edits and deletes.
+    await expect(t.db.$executeRaw`UPDATE "QuoteLedgerEntry" SET "memo" = 'edited' WHERE "campaignId" = ${campaign.id}`).rejects.toThrow();
+    await expect(t.db.$executeRaw`DELETE FROM "QuoteLedgerEntry" WHERE "campaignId" = ${campaign.id}`).rejects.toThrow();
+    expect(await quoteBalance(t.db, campaign.id, USDC)).toBe(5n);
   });
 
   it("round-trips u64 token amounts through DECIMAL without loss", () => {

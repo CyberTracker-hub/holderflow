@@ -245,6 +245,7 @@ model Campaign {
   swaps                 SwapExecution[]
   transactions          BlockchainTransaction[]
   ledger                LedgerEntry[]
+  quoteLedger           QuoteLedgerEntry[]
   transitions           CampaignStateTransition[]
   analytics             AnalyticsSnapshot[]
 
@@ -339,6 +340,7 @@ model DistributionRound {
   swap               SwapExecution?
   transactions       BlockchainTransaction[]
   ledger             LedgerEntry[]
+  quoteLedger        QuoteLedgerEntry[]
 
   @@unique([campaignId, number])
   @@index([campaignId, startedAt])
@@ -475,6 +477,31 @@ model LedgerEntry {
 
   @@index([campaignId, createdAt])
   @@index([campaignId, asset])
+}
+
+/// Books for pair tokens: what a vault receives and spends in a token other than SOL and other
+/// than the campaign's own coin. Separate from LedgerEntry so the SOL and token books are untouched.
+/// `type` is DEPOSIT, SWAP_OUT, CONVERT_OUT or ADJUSTMENT (checked by the database).
+model QuoteLedgerEntry {
+  id             String             @id
+  campaignId     String
+  campaign       Campaign           @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  roundId        String?
+  round          DistributionRound? @relation(fields: [roundId], references: [id], onDelete: Restrict)
+  type           String
+  /// The pair token's mint.
+  mint           String
+  /// Signed base units of `mint`: positive = into the vault, negative = out of the vault.
+  amount         Decimal            @db.Decimal(40, 0)
+  signature      String?
+  idempotencyKey String             @unique
+  /// For deposits: how the transaction was classified (e.g. VERIFIED_CREATOR_FEE).
+  source         String?
+  memo           String?
+  createdAt      DateTime           @default(now())
+
+  @@index([campaignId, mint])
+  @@index([campaignId, createdAt])
 }
 
 model CampaignStateTransition {
