@@ -969,6 +969,13 @@ describe("burn feed, igloo leaderboard and creator page", () => {
     expect(status.purchaseStatus).toMatchObject({ requiredBalanceLamports: status.requiredBalanceLamports, cooldownSeconds: expect.any(Number) });
     expect(["GATHERING_FEES", "COOLDOWN_ACTIVE", "WAITING_FOR_NEXT_CHECK", "BURN_CONFIRMED", "TEMPORARILY_UNAVAILABLE"]).toContain(status.purchaseStatus.status);
     expect(typeof status.purchaseStatus.reason).toBe("string");
+    // A coin that stopped itself says so, instead of looking ready to buy.
+    await database.db.campaign.update({ where: { id: campaignId }, data: { state: "FAILED" } });
+    cacheClock.ms += 120_000;
+    const stopped = (await app.inject({ method: "GET", url: `/v1/tokens/${MINT}` })).json();
+    expect(stopped.purchaseStatus).toMatchObject({ status: "TEMPORARILY_UNAVAILABLE", reason: expect.stringContaining("stopped after its last block") });
+    await database.db.campaign.update({ where: { id: campaignId }, data: { state: "AWAITING_FUNDS" } });
+    cacheClock.ms += 120_000;
 
     // V2: the same block as the Village's weather, in the Terminal and as the igloo's Wrapped.
     expect((await app.inject({ method: "GET", url: "/v1/village/weather" })).json()).toMatchObject({ kind: "SNOW", seals: 1, fractures: 0, blocks: 1 });
