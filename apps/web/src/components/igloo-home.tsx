@@ -6,6 +6,7 @@ import { fmtBps } from "@/lib/format";
 import { LiveActivity } from "./home";
 import { BurnFeed } from "./igloo-extras";
 import { BlueprintSteps, Eyebrow, FeeSplit, Hills, HomeStats, IglooFigure, SealOrFracture, Sparkle, Village } from "./igloo";
+import { GreatFreezeBar, VillageToday } from "./village-today";
 
 /** A page title in the big display face, centred, with an optional line under it. */
 export function PageTitle({ title, sub, eyebrow, hills = false }: { title: string; sub?: string; eyebrow?: React.ReactNode; hills?: boolean }) {
@@ -64,12 +65,19 @@ export function IglooHome() {
             )}
           </h1>
           <p className="mx-auto mt-6 max-w-[40ch] text-xl text-muted md:text-2xl">{brand.heroSubheadline}</p>
-          <Link href="/launch" className={cn(buttonStyles({ size: "lg" }), "display mt-8 h-[4.5rem] px-10 text-2xl md:px-14 md:text-3xl")}>
-            Build an Igloo
-            <svg viewBox="0 0 24 24" className="size-7" aria-hidden>
-              <path d="M4 12h15m-6-6 6 6-6 6" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </Link>
+          <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
+            <Link href="/launch" className={cn(buttonStyles({ size: "lg" }), "display h-[4.5rem] px-10 text-2xl md:px-14 md:text-3xl")}>
+              Build an Igloo
+              <svg viewBox="0 0 24 24" className="size-7" aria-hidden>
+                <path d="M4 12h15m-6-6 6 6-6 6" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </Link>
+            {CENTRAL_SHARE_BPS > 0 && (
+              <Link href="/central" className={cn(buttonStyles({ size: "lg", variant: "secondary" }), "display h-[4.5rem] border-2 border-flow bg-white px-10 text-2xl text-sky md:px-12 md:text-3xl")}>
+                Explore $IGLOO
+              </Link>
+            )}
+          </div>
         </div>
         <div className="relative mt-6">
           <Hills className="absolute bottom-6 left-0 w-[38%] max-w-[35rem]" />
@@ -86,6 +94,22 @@ export function IglooHome() {
       </section>
 
       <div className="container-page">
+        <section className="grid gap-4 pt-12" aria-label="In the Village now">
+          <VillageToday />
+          <GreatFreezeBar />
+        </section>
+
+        <section className="grid gap-10 pt-20 lg:grid-cols-2 lg:items-start">
+          <div className="min-w-0">
+            <Heading title="The deep freeze" sub="Every burn, as it is confirmed. Each one links to its receipt and its transaction." />
+            <BurnFeed limit={7} />
+          </div>
+          <div className="min-w-0">
+            <Heading title="Live activity" sub="Confirmed transactions only. The list updates without a refresh." />
+            <LiveActivity />
+          </div>
+        </section>
+
         <section className="pt-24">
           <Heading title="How IGLOO works" sub="Creator fees turn trading activity into a self-building ecosystem." />
           <BlueprintSteps />
@@ -116,17 +140,6 @@ export function IglooHome() {
             </Link>
           </div>
           <Village limit={4} />
-        </section>
-
-        <section className="grid gap-10 pt-24 lg:grid-cols-2 lg:items-start">
-          <div className="min-w-0">
-            <Heading title="The deep freeze" sub="Every burn, as it is confirmed. Each one links to its transaction." />
-            <BurnFeed limit={7} />
-          </div>
-          <div className="min-w-0">
-            <Heading title="Live activity" sub="Confirmed transactions only. The list updates without a refresh." />
-            <LiveActivity />
-          </div>
         </section>
 
         <section className="pt-24">

@@ -477,6 +477,10 @@ describe("a coin paired with something other than SOL, shown from real rounds (T
     const receipt = await get(`/v1/tokens/${p.coin}/blocks/1`);
     expect(receipt.block).toEqual(round);
     expect(receipt.built).toBe(1);
+    expect(receipt).toMatchObject({ previous: null, next: null, milestones: ["FIRST_BLOCK"], burnedThrough: receipt.block.burn.burned });
+    expect(receipt.breakdown).toEqual({ purchased: round.tokensPurchased, previouslyLocked: "0", burned: receipt.block.burn.burned, remainingLocked: receipt.block.burn.lockedAfter });
+    // A paired coin buys with its pair token: its SOL balance is not a condition.
+    expect((await get(`/v1/tokens/${p.coin}`)).purchaseStatus).toMatchObject({ requiredBalanceLamports: null, minimumReached: null });
     expect(BigInt(receipt.block.burn.burned)).toBeGreaterThan(0n);
     expect(receipt.burnedPpm).toMatch(/^\d+$/);
     // No SOL went to the purchase, and nothing in the pair token is written under a SOL field.
@@ -930,6 +934,35 @@ describe("burn feed, igloo leaderboard and creator page", () => {
     const race = (await app.inject({ method: "GET", url: "/v1/race/week" })).json();
     expect(race.items).toEqual([expect.objectContaining({ rank: 1, mint: MINT, blocks: 1, tokensBurned: ledger[0]!.total })]);
     expect(race).toMatchObject({ central: null, coins: 1, previous: { podium: [] } });
+
+    // The calendar's day carries what its blocks spent and which blocks they were.
+    expect(calendar.days[0]).toMatchObject({ solSpentLamports: (SOL / 2n).toString(), blocks: [1] });
+    expect(calendar).toMatchObject({ tokenSupply: "1000000000" });
+    // The receipt knows its neighbours. Without the round's own decision record there is no breakdown and no milestone.
+    expect(receipt).toMatchObject({ built: 1, previous: null, next: null, breakdown: null, milestones: [], burnedThrough: "0" });
+
+    // Since an hour ago: one block, one burn, one new igloo, and first place in the week's race.
+    const hourAgo = new Date(Date.now() - 3_600_000).toISOString();
+    const since = (await app.inject({ method: "GET", url: `/v1/village/since?since=${encodeURIComponent(hourAgo)}` })).json();
+    expect(since).toMatchObject({ scope: "village", blocks: 1, burns: 1, newIgloos: 1 });
+    expect(since.coins).toEqual([expect.objectContaining({ mint: MINT, blocks: 1, burns: 1, tokensBurned: ledger[0]!.total, placeNow: 1, registeredSince: true })]);
+    const followedOnly = (await app.inject({ method: "GET", url: `/v1/village/since?since=${encodeURIComponent(hourAgo)}&mints=${MINT},not-an-address` })).json();
+    expect(followedOnly).toMatchObject({ scope: "followed", blocks: 1, newIgloos: 0 });
+    // A time in the future is read as now, and a time that is not a time is refused. (Blocks only: this test database stamps
+    // ledger rows with its own clock, which need not agree with the test's to the second.)
+    const nothing = (await app.inject({ method: "GET", url: `/v1/village/since?since=${encodeURIComponent(new Date(Date.now() + 60_000).toISOString())}` })).json();
+    expect(nothing).toMatchObject({ blocks: 0, newIgloos: 0 });
+    expect(new Date(nothing.since).getTime()).toBeLessThanOrEqual(Date.now());
+    expect((await app.inject({ method: "GET", url: "/v1/village/since?since=yesterday" })).statusCode).toBe(400);
+    // No main token is set in this test, so there is no Great Freeze to report.
+    expect((await app.inject({ method: "GET", url: "/v1/great-freeze" })).statusCode).toBe(404);
+
+    // The vault's way to its next purchase: the balance it really needs is the round minimum plus the fee reserve.
+    const status = (await app.inject({ method: "GET", url: `/v1/tokens/${MINT}` })).json();
+    expect(status.requiredBalanceLamports).toBe((BigInt(status.minRoundLamports) + ctx.limits.operationalReserveLamports).toString());
+    expect(status.purchaseStatus).toMatchObject({ requiredBalanceLamports: status.requiredBalanceLamports, cooldownSeconds: expect.any(Number) });
+    expect(["GATHERING_FEES", "COOLDOWN_ACTIVE", "WAITING_FOR_NEXT_CHECK", "BURN_CONFIRMED", "TEMPORARILY_UNAVAILABLE"]).toContain(status.purchaseStatus.status);
+    expect(typeof status.purchaseStatus.reason).toBe("string");
     expect(new Date(race.week.start).getUTCDay()).toBe(1);
     expect(new Date(race.week.start).getTime()).toBeLessThanOrEqual(Date.now());
     expect(new Date(race.week.end).getTime() - new Date(race.week.start).getTime()).toBe(7 * 86_400_000);

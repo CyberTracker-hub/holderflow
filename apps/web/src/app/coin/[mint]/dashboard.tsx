@@ -430,7 +430,7 @@ export function Dashboard({ mint }: { mint: string }) {
             <Blocks mint={mint} decimals={c.decimals} pair={c.pair ?? null} />
           </section>
           <section>
-            <SectionHeading title="Burn calendar" description="The days on which this coin's vault burned, over the last 26 weeks." />
+            <SectionHeading title="Burn calendar" description="The days on which this coin's vault burned. Pick a period, and a day for its figures and receipts." />
             <BurnCalendar mint={mint} decimals={c.decimals} symbol={c.symbol} registeredAt={c.registeredAt} />
           </section>
           <ShareIgloo c={c} />

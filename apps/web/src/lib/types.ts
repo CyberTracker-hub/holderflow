@@ -24,6 +24,8 @@ export interface CampaignSummary {
   liquidityUsd: number | null;
   /** True for the platform's main token, whose vault is the central vault. */
   isMain?: boolean;
+  /** Round minimum plus the fee reserve: what a SOL-paired vault has to hold before it buys. */
+  requiredBalanceLamports?: string | null;
   /** Purchases this vault made in buy-lock-burn mode. */
   blocksBuilt?: number;
   /** Base units of the token this campaign's vault has burned. */
@@ -136,6 +138,8 @@ export interface CampaignDetail extends CampaignSummary {
   pairTokens?: PairHolding[];
   /** What the lock sends to the vault when it holds less than `below`, in lamports. */
   vaultStarter?: { lamports: string; below: string };
+  /** Where the vault is on the way to its next purchase. Absent from an older API. */
+  purchaseStatus?: PurchaseStatus;
   /** False when the site owner has taken this coin out of the Village, the feeds and the leaderboards. */
   listed?: boolean;
   /** SOL the vault got by exchanging pair tokens. Not part of any fee figure. */
@@ -376,6 +380,13 @@ export interface BlockReceipt {
   block: Round;
   /** How many blocks the vault had built once this one was laid. */
   built: number;
+  /** The numbers of the blocks before and after this one, or null at either end. */
+  previous?: number | null;
+  next?: number | null;
+  /** Why a block can burn more than it bought: a seal also burns what earlier fractures left locked. */
+  breakdown?: { purchased: string; previouslyLocked: string; burned: string; remainingLocked: string | null } | null;
+  burnedThrough?: string;
+  milestones?: string[];
   /** What this block burned, as millionths of the registered supply. Null until something has been burned. */
   burnedPpm: string | null;
   asOf: string;
@@ -388,7 +399,9 @@ export interface BurnDays {
   from: string;
   to: string;
   timezone: "UTC";
-  days: Array<{ day: string; burns: number; amount: string }>;
+  tokenSupply?: string;
+  registeredAt?: string;
+  days: Array<{ day: string; burns: number; amount: string; solSpentLamports?: string; blocks?: number[] }>;
   asOf: string;
 }
 
@@ -411,6 +424,66 @@ export interface WeekRace {
   central: Omit<RaceEntry, "rank"> | null;
   previous: { start: string; end: string; podium: RaceEntry[] };
   coins: number;
+  note: string;
+  asOf: string;
+}
+
+export type PurchaseState = "GATHERING_FEES" | "COOLDOWN_ACTIVE" | "WAITING_FOR_NEXT_CHECK" | "READY_FOR_EVALUATION" | "PURCHASE_SUBMITTED" | "PURCHASE_CONFIRMED" | "BURN_CONFIRMED" | "TEMPORARILY_UNAVAILABLE" | "CLOSED";
+
+export interface PurchaseStatus {
+  status: PurchaseState;
+  reason: string;
+  balanceLamports: string | null;
+  balanceObservedAt: string | null;
+  requiredBalanceLamports: string | null;
+  remainingLamports: string | null;
+  minimumReached: boolean | null;
+  lastPurchaseAt: string | null;
+  cooldownEndsAt: string | null;
+  cooldownSeconds: number | null;
+  lastEvaluatedAt: string | null;
+  serviceSeenAt: string | null;
+  serviceSilent: boolean;
+}
+
+export interface SinceCoin {
+  mint: string;
+  name: string | null;
+  symbol: string | null;
+  tokenDecimals: number;
+  blocks: number;
+  burns: number;
+  tokensBurned: string;
+  lastBlockAt: string | null;
+  placeNow: number | null;
+  placeThen: number | null;
+  registeredSince: boolean;
+}
+
+/** What has happened since a visitor's last visit. */
+export interface VillageSince {
+  since: string;
+  until: string;
+  scope: "village" | "followed";
+  blocks: number;
+  burns: number;
+  newIgloos: number;
+  placesCompared: boolean;
+  coins: SinceCoin[];
+  asOf: string;
+}
+
+export interface GreatFreeze {
+  mint: string;
+  symbol: string | null;
+  burnedPpm: string | null;
+  tokensBurned: string;
+  supplyBurned: string | null;
+  burnedByOthers: string | null;
+  tokenSupply: string;
+  tokenDecimals: number;
+  milestones: Array<{ percent: number; title: string; description: string; reached: boolean | null }>;
+  next: { percent: number; title: string; description: string } | null;
   note: string;
   asOf: string;
 }

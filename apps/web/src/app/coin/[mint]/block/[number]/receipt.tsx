@@ -2,10 +2,11 @@
 
 import { Button } from "@holderflow/ui";
 import { buttonStyles } from "@holderflow/ui/variants";
-import { ArrowLeft, Check, Copy, Download, ExternalLink } from "lucide-react";
+import { ArrowLeft, Award, Check, Copy, Download, ExternalLink } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { fmtCompactToken, fmtPair, fmtPpm, fmtSol, fmtToken } from "@/lib/format";
+import { milestonesOf } from "@/lib/milestones";
 import type { BlockReceipt } from "@/lib/types";
 
 const utc = (iso: string | null): string => (iso ? `${new Date(iso).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" })} UTC` : "—");
@@ -33,6 +34,8 @@ export function Receipt({ r }: { r: BlockReceipt }) {
       /* the address is visible in the browser's address bar */
     }
   };
+  const badges = milestonesOf(r.milestones);
+  const split = r.breakdown && BigInt(r.breakdown.previouslyLocked) > 0n ? r.breakdown : null;
   const spent = b.pair ? (b.pair.spent === null ? "—" : fmtPair(b.pair.spent, b.pair, 6)) : fmtSol(b.solSpentLamports);
   const rows: Array<[string, string]> = [
     ["Purchased", utc(b.completedAt ?? b.startedAt)],
@@ -53,6 +56,15 @@ export function Receipt({ r }: { r: BlockReceipt }) {
           {name} block #{b.number}
         </h1>
         <p className="mt-1 text-lg text-muted">A receipt for one purchase by this coin's vault and the burn that followed. Every figure is from the vault's ledger; the transactions are on Solana.</p>
+        {badges.length > 0 && (
+          <ul className="mt-4 flex flex-wrap gap-2" aria-label="Milestones of this block">
+            {badges.map((m) => (
+              <li key={m.code} title={m.note} className="inline-flex items-center gap-2 rounded-full border-2 border-flow bg-flow-dim px-4 py-1.5 font-semibold text-sky">
+                <Award className="size-4" aria-hidden /> {m.label}
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[1.2fr_1fr] lg:items-start">
@@ -66,6 +78,22 @@ export function Receipt({ r }: { r: BlockReceipt }) {
               </div>
             ))}
           </dl>
+          {split && (
+            <div className="mt-4 rounded-lg border border-line bg-ink px-4 py-3" aria-label="Why this block burned more than it bought">
+              <p className="font-bold">Why it burned more than it bought</p>
+              <p className="mt-0.5 text-sm text-muted">A seal burns everything the vault holds: this purchase, and what earlier fractures left locked.</p>
+              <dl className="tabular mt-3 grid grid-cols-[1fr_auto] gap-x-4 gap-y-1.5 text-sm">
+                <dt>Bought in this block</dt>
+                <dd className="text-right">{fmtToken(split.purchased, r.decimals)}</dd>
+                <dt>Locked from earlier blocks</dt>
+                <dd className="text-right">+ {fmtToken(split.previouslyLocked, r.decimals)}</dd>
+                <dt className="border-t border-line-soft pt-1.5 font-bold">Burned</dt>
+                <dd className="border-t border-line-soft pt-1.5 text-right font-bold">{fmtToken(split.burned, r.decimals)}</dd>
+                <dt className="text-muted">Left locked</dt>
+                <dd className="text-right text-muted">{split.remainingLocked === null ? "—" : fmtToken(split.remainingLocked, r.decimals)}</dd>
+              </dl>
+            </div>
+          )}
           <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm">
             {b.purchase?.solscan && (
               <a href={b.purchase.solscan} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 font-semibold text-sky hover:underline">
@@ -101,17 +129,24 @@ export function Receipt({ r }: { r: BlockReceipt }) {
         </div>
       </section>
 
-      <nav aria-label="Other blocks" className="flex flex-wrap justify-between gap-3 text-sm font-semibold">
-        {b.number > 1 ? (
-          <Link href={`/coin/${r.mint}/block/${b.number - 1}`} className="text-sky hover:underline">
-            ← Block #{b.number - 1}
+      <nav aria-label="Other blocks" className="grid grid-cols-3 items-center gap-3 text-sm font-semibold">
+        {typeof r.previous === "number" ? (
+          <Link href={`/coin/${r.mint}/block/${r.previous}`} className="text-sky hover:underline">
+            ← Block #{r.previous}
           </Link>
         ) : (
           <span />
         )}
-        <Link href={`/coin/${r.mint}`} className="text-sky hover:underline">
+        <Link href={`/coin/${r.mint}`} className="text-center text-sky hover:underline">
           Every block of this igloo
         </Link>
+        {typeof r.next === "number" ? (
+          <Link href={`/coin/${r.mint}/block/${r.next}`} className="text-right text-sky hover:underline">
+            Block #{r.next} →
+          </Link>
+        ) : (
+          <span className="text-right font-normal text-muted">Latest block</span>
+        )}
       </nav>
     </div>
   );

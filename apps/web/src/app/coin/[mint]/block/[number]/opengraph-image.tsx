@@ -4,6 +4,7 @@ import { BURNS } from "@/lib/api";
 import { GEIST_SEMIBOLD_TTF_BASE64, TITAN_ONE_TTF_BASE64 } from "@/lib/card-fonts";
 import { fmtCompactToken, fmtPpm } from "@/lib/format";
 import { CX, DOME, DOOR, GROUND, RX, RY, SLOTS } from "@/lib/igloo-geometry";
+import { milestonesOf } from "@/lib/milestones";
 import { fetchBlock } from "@/lib/server-api";
 
 export const alt = "A receipt for one block of an igloo: what the vault bought and burned.";
@@ -48,6 +49,8 @@ export default async function Image({ params }: { params: Promise<{ mint: string
         ...(r.burnedPpm && r.burnedPpm !== "0" ? ([[fmtPpm(r.burnedPpm), "of supply"]] as Array<[string, string]>) : []),
       ]
     : [];
+  // A milestone block says so on its card, in place of the plain seal or fracture mark.
+  const milestone = milestonesOf(r?.milestones)[0]?.label ?? null;
   const signature = burn?.signature ? `burn tx ${burn.signature.slice(0, 6)}...${burn.signature.slice(-6)}` : "";
   const igloo = `data:image/svg+xml;base64,${Buffer.from(iglooSvg(r ? Math.max(1, r.built ?? r.block.number) : SLOTS.length)).toString("base64")}`;
 
@@ -56,11 +59,14 @@ export default async function Image({ params }: { params: Promise<{ mint: string
       <div style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column", justifyContent: "space-between", background: C.paper, padding: "52px 64px", fontFamily: "Geist", color: C.text }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div style={{ display: "flex", fontFamily: "Titan One", fontSize: 40, color: C.sky }}>{brand.name.toLowerCase()}.</div>
-          {burn && (
-            <div style={{ display: "flex", border: `3px solid ${burn.decision === "SEAL" ? C.flow : C.fracture}`, borderRadius: 999, padding: "8px 22px", fontSize: 24, color: burn.decision === "SEAL" ? C.sky : C.fracture }}>
-              {burn.decision === "SEAL" ? "Seal" : "Fracture"}
-            </div>
-          )}
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            {milestone && <div style={{ display: "flex", background: C.flow, borderRadius: 999, padding: "10px 24px", fontSize: 24, color: "#fff" }}>{milestone}</div>}
+            {burn && (
+              <div style={{ display: "flex", border: `3px solid ${burn.decision === "SEAL" ? C.flow : C.fracture}`, borderRadius: 999, padding: "8px 22px", fontSize: 24, color: burn.decision === "SEAL" ? C.sky : C.fracture }}>
+                {burn.decision === "SEAL" ? "Seal" : "Fracture"}
+              </div>
+            )}
+          </div>
         </div>
 
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 24 }}>

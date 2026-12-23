@@ -90,6 +90,8 @@ const EnvSchema = z.object({
   MAX_SLIPPAGE_BPS: bps(300),
   MAX_PRICE_IMPACT_BPS: bps(500),
   OPERATIONAL_RESERVE_SOL: solAmount("0.02"),
+  /** Optional JSON list of {percent, title, description} for the Great Freeze page. The site's defaults apply when unset. Cosmetic only. */
+  GREAT_FREEZE_MILESTONES: z.string().max(4000).optional(),
   MAX_PRIORITY_FEE_MICROLAMPORTS: z.coerce.number().int().min(0).default(200_000),
 
   API_PORT: z.coerce.number().int().default(4000),

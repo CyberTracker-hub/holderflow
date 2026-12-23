@@ -131,3 +131,38 @@
     animation: none;
   }
 }
+
+/* ─────────────── a block that has just been built (see LiveIgloo) ─────────────── */
+.igloo-block-new {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: igloo-block-in 0.7s cubic-bezier(0.2, 0.9, 0.3, 1.25) both;
+}
+.igloo-block-seal rect {
+  animation: igloo-seal-glow 2.4s ease-out 0.5s both;
+}
+@keyframes igloo-block-in {
+  from {
+    opacity: 0;
+    transform: translateY(-18px) scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes igloo-seal-glow {
+  0%,
+  100% {
+    filter: none;
+  }
+  35% {
+    filter: drop-shadow(0 0 7px var(--color-flow));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .igloo-block-new,
+  .igloo-block-seal rect {
+    animation: none;
+  }
+}

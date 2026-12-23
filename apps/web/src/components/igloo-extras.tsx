@@ -56,11 +56,18 @@ export function BurnFeed({ limit = 8 }: { limit?: number }) {
             </span>
             <span className="flex w-full items-center justify-between gap-3 text-xs text-muted sm:w-auto sm:justify-end">
               <span className="whitespace-nowrap">{timeAgo(b.at, now)}</span>
-              {b.solscan && (
-                <a href={b.solscan} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-sky hover:underline" aria-label={`Burn transaction of ${coinName(b)} on Solscan`}>
-                  proof <ExternalLink className="size-3" aria-hidden />
-                </a>
-              )}
+              <span className="flex items-center gap-3">
+                {b.block !== null && (
+                  <Link href={`/coin/${b.mint}/block/${b.block}`} className="text-sky hover:underline" aria-label={`Receipt of block ${b.block} of ${coinName(b)}`}>
+                    receipt
+                  </Link>
+                )}
+                {b.solscan && (
+                  <a href={b.solscan} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-sky hover:underline" aria-label={`Burn transaction of ${coinName(b)} on Solscan`}>
+                    proof <ExternalLink className="size-3" aria-hidden />
+                  </a>
+                )}
+              </span>
             </span>
           </li>
         ))}

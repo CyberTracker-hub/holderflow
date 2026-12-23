@@ -5,6 +5,7 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { Clock, ExternalLink } from "lucide-react";
 import Link from "next/link";
 import { IglooLegend, LiveIgloo } from "@/components/igloo";
+import { PurchaseStatusPanel } from "@/components/purchase-status";
 import { api } from "@/lib/api";
 import { fmtCompactToken, fmtCount, fmtDate, fmtPair, fmtPpm, fmtSol, fmtToken, timeAgo } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
@@ -47,6 +48,7 @@ const clock = (seconds: number): string => {
 };
 
 /**
+ * Shown only when an older API answers without `purchaseStatus` (see PurchaseStatusPanel).
  * When the vault may buy next. The time comes from the campaign (`nextEligibleAt`): after every
  * purchase the vault waits a set interval. Being past that time does not mean a purchase follows;
  * the vault also has to hold enough for a block.
@@ -142,7 +144,7 @@ export function IglooPanel({ c, now }: { c: CampaignDetail; now: number }) {
             : ""}
           What this vault burned and holds comes from the vault's ledger, which is checked against the chain after every transaction. The drawing shows the latest purchases, one block each.
         </p>
-        <NextPurchase c={c} />
+        {c.purchaseStatus ? <PurchaseStatusPanel c={c} /> : <NextPurchase c={c} />}
         {(pair || others.length > 0 || exchangedSol) && (
           <div className="mt-3 rounded-lg border border-line bg-ink px-4 py-3 text-sm" aria-label="Pair tokens">
             {pair && own && (

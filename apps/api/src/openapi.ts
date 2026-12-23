@@ -26,6 +26,8 @@ const ROUTES: Route[] = [
   { method: "get", path: "/v1/tokens/{mint}/blocks/{number}", tag: "Public", summary: "One block of one coin: the purchase, the decision, what was burned and the transactions." },
   { method: "get", path: "/v1/tokens/{mint}/burn-days", tag: "Public", summary: "The UTC days on which this coin's vault burned, with the count and amount per day.", query: ["days"] },
   { method: "get", path: "/v1/race/week", tag: "Public", summary: "This week's race: blocks each coin's own vault has built since Monday 00:00 UTC, and last week's top three. No prize." },
+  { method: "get", path: "/v1/village/since", tag: "Public", summary: "What has happened since a given time: blocks, burns, new igloos and changes of place in the week's race. For a visitor's 'while you were away'.", query: ["since", "mints"] },
+  { method: "get", path: "/v1/great-freeze", tag: "Public", summary: "Share of the main token's supply that is burned, against the site's cosmetic milestones." },
   { method: "get", path: "/v1/burns", tag: "Public", summary: "Latest confirmed burns across every coin, with each burn's share of the registered supply.", query: ["limit"] },
   { method: "get", path: "/v1/igloos/leaderboard", tag: "Public", summary: "Coins ranked by share of supply burned (read from Solana: every burn of the coin, with the vault's own part beside it), by blocks their vault built, or by SOL their vault spent on purchases.", query: ["by", "limit"] },
   { method: "get", path: "/v1/creators/{wallet}", tag: "Public", summary: "Coins a wallet registered here, each with the fee split and lock read from Pump.fun." },

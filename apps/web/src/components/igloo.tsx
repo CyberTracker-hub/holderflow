@@ -1,14 +1,17 @@
 "use client";
 
 import { HolidayLights } from "./holiday";
+import { PurchaseStatusPanel } from "./purchase-status";
 import { StarButton } from "./watch";
 import { CX, DOME, DOOR, GROUND, RX, RY, SLOTS } from "@/lib/igloo-geometry";
 import { Address, EmptyState, ErrorState, Skeleton } from "@holderflow/ui";
 import { buttonStyles } from "@holderflow/ui/variants";
 import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { CENTRAL_SHARE_BPS, MAIN_TOKEN_MINT, api } from "@/lib/api";
 import { fmtBps, fmtCount, fmtSol, iglooState, timeAgo } from "@/lib/format";
+import { useNow } from "@/lib/hooks";
 import { burnFigures } from "@/lib/supply";
 import type { CampaignDetail, CampaignSummary, Page, Round, Stats } from "@/lib/types";
 
@@ -45,7 +48,7 @@ export function blocksOf(rounds: Round[]): Block[] {
  * With `count` it shows that many plain blocks (how many purchases, nothing about their state).
  * With `art` it is the finished mascot, an illustration that stands for no data at all.
  */
-export function IglooFigure({ blocks, count, art = false, face = false, className, label }: { blocks?: Block[]; count?: number; art?: boolean; face?: boolean; className?: string; label?: string }) {
+export function IglooFigure({ blocks, count, art = false, face = false, className, label, fresh }: { blocks?: Block[]; count?: number; art?: boolean; face?: boolean; className?: string; label?: string; /** Round numbers of blocks that have just been built: they are animated in once. */ fresh?: ReadonlySet<number> }) {
   const shown: Block[] = art
     ? SLOTS.map((_, i) => ({ round: i + 1, decision: "SEAL", state: "frozen" }))
     : blocks
@@ -80,7 +83,7 @@ export function IglooFigure({ blocks, count, art = false, face = false, classNam
           const mid = slot.x + slot.w / 2;
           const crack = `M${mid} ${slot.y}l-5 ${slot.h * 0.3}l7 ${slot.h * 0.25}l-6 ${slot.h * 0.2}l4 ${slot.h * 0.25}`;
           return (
-            <g key={i}>
+            <g key={i} className={fresh?.has(block.round) ? `igloo-block-new${block.decision === "SEAL" ? " igloo-block-seal" : ""}` : undefined}>
               {blocks && <title>{`Block ${block.round}: ${block.state === "frozen" ? "burned" : block.state === "half" ? "fractured — half burned, half locked" : "locked, waiting to be burned"}`}</title>}
               <rect x={slot.x} y={slot.y} width={slot.w} height={slot.h} rx="9" fill={block.state === "locked" ? "var(--color-flow-dim)" : "#fff"} stroke="var(--color-ice-edge)" strokeWidth="3" />
               {block.state === "half" && (
@@ -126,8 +129,23 @@ export function IglooLegend() {
 /** Loads a coin's recent purchases and draws its igloo. */
 export function LiveIgloo({ mint, className }: { mint: string; className?: string }) {
   const { data, isLoading } = useQuery({ queryKey: ["token", mint, "igloo"], queryFn: () => api<Page<Round>>(`/v1/tokens/${mint}/rounds?limit=100`), refetchInterval: 60_000 });
+  const blocks = blocksOf(data?.items ?? []);
+  const newest = blocks.length ? blocks[blocks.length - 1]!.round : 0;
+  const seen = useRef<number | null>(null);
+  const [fresh, setFresh] = useState<ReadonlySet<number>>(() => new Set());
+  // A block that arrives while the page is open is animated in. Blocks already there when the page loaded are not.
+  useEffect(() => {
+    if (isLoading) return;
+    const before = seen.current;
+    seen.current = newest;
+    if (before === null || newest <= before) return;
+    setFresh(new Set(blocks.filter((b) => b.round > before).map((b) => b.round)));
+    const timer = setTimeout(() => setFresh(new Set()), 4_000);
+    return () => clearTimeout(timer);
+    // Keyed on the newest block alone: `blocks` is derived from the same data.
+  }, [newest, isLoading]);
   if (isLoading) return <Skeleton className={className ?? "aspect-[400/240]"} />;
-  return <IglooFigure blocks={blocksOf(data?.items ?? [])} className={className} />;
+  return <IglooFigure blocks={blocks} className={className} fresh={fresh} />;
 }
 
 /* ─────────────────────────── decoration ─────────────────────────── */
@@ -338,6 +356,89 @@ export function HomeStats() {
   );
 }
 
+function CopyCa({ value }: { value: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1_500);
+    } catch {
+      /* the address is on the page and can be selected by hand */
+    }
+  };
+  return (
+    <button type="button" onClick={() => void copy()} className="shrink-0 rounded-full bg-sky-dim px-4 py-1.5 text-sm font-semibold text-sky hover:bg-flow-dim" aria-live="polite">
+      {copied ? "Copied" : "Copy CA"}
+    </button>
+  );
+}
+
+/** How much of the supply is gone, split into what this vault burned and what anyone else burned. From the supply on Solana. */
+function SupplySplit({ c }: { c: CampaignDetail }) {
+  const gone = burnFigures(c);
+  const supply = BigInt(c.tokenSupply ?? "0");
+  const share = (units: bigint) => (supply > 0n ? Number((units * 10_000n) / supply) / 100 : 0);
+  const others = gone.byOthers ?? 0n;
+  const unit = c.symbol ? ` ${c.symbol}` : "";
+  return (
+    <div className="rounded-[22px] border-2 border-line bg-surface px-6 py-5">
+      <p className="font-semibold text-muted">Supply burned</p>
+      <p className="mt-1 flex flex-wrap items-baseline justify-between gap-x-4">
+        <span className="display tabular text-4xl">{compact(gone.total.toString(), c.decimals, null)}</span>
+        <span className="display tabular text-3xl text-sky">{gone.ppm === null ? "—" : fmtBps((BigInt(gone.ppm) / 100n).toString())}</span>
+      </p>
+      <div className="mt-3 flex h-4 overflow-hidden rounded-full bg-line-soft" role="img" aria-label={`Of the supply: ${share(gone.byVault)}% burned by this vault, ${share(others)}% burned by other holders.`}>
+        <div className="h-full bg-flow" style={{ width: `${share(gone.byVault)}%` }} />
+        <div className="h-full bg-[var(--color-ice-edge)]" style={{ width: `${share(others)}%` }} />
+      </div>
+      <dl className="mt-3 grid gap-1.5 text-sm">
+        <div className="flex items-center justify-between gap-3">
+          <dt className="flex items-center gap-2">
+            <span className="size-3 rounded-full bg-flow" aria-hidden /> Burned by this vault
+          </dt>
+          <dd className="tabular font-semibold">
+            {compact(gone.byVault.toString(), c.decimals, null)}
+            {unit}
+          </dd>
+        </div>
+        <div className="flex items-center justify-between gap-3">
+          <dt className="flex items-center gap-2">
+            <span className="size-3 rounded-full bg-[var(--color-ice-edge)]" aria-hidden /> Burned by other holders
+          </dt>
+          <dd className="tabular font-semibold">{gone.byOthers === null ? "could not be read" : `${compact(others.toString(), c.decimals, null)}${unit}`}</dd>
+        </div>
+      </dl>
+      <p className="mt-2 text-xs text-muted">{gone.fromChain ? "The bar is drawn against the whole registered supply. The total is how far the supply has fallen on Solana." : "The supply on Solana could not be read just now, so only this vault's own burns are shown."}</p>
+    </div>
+  );
+}
+
+/** The newest block of a coin, from the same rounds its igloo is drawn from. */
+function LatestBlock({ mint, decimals, symbol }: { mint: string; decimals: number; symbol: string | null }) {
+  const now = useNow(15_000);
+  const { data } = useQuery({ queryKey: ["token", mint, "igloo"], queryFn: () => api<Page<Round>>(`/v1/tokens/${mint}/rounds?limit=100`), refetchInterval: 60_000 });
+  const latest = data?.items.find((r) => r.burn) ?? null;
+  if (!latest) return null;
+  const burn = latest.burn!;
+  return (
+    <div className="rounded-lg border border-line bg-ink px-4 py-3">
+      <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="font-bold">Latest block</span>
+        <Link href={`/coin/${mint}/block/${latest.number}`} className="tabular font-semibold text-sky hover:underline">
+          #{latest.number}
+        </Link>
+        <span className={`rounded-full border px-2 py-0.5 text-xs ${burn.decision === "SEAL" ? "border-flow text-flow" : "border-fracture text-fracture"}`}>{burn.decision === "SEAL" ? "Seal" : "Fracture"}</span>
+        <span className="text-sm text-muted">{timeAgo(latest.completedAt ?? latest.startedAt, now)}</span>
+      </p>
+      <p className="mt-1 text-sm text-muted">
+        Bought {compact(latest.tokensPurchased, decimals, symbol)}, burned {burn.burned === "0" ? "nothing yet" : compact(burn.burned, decimals, symbol)}
+        {burn.lockedAfter && burn.lockedAfter !== "0" ? `, ${compact(burn.lockedAfter, decimals, symbol)} left locked` : ""}.
+      </p>
+    </div>
+  );
+}
+
 function Tile({ label, sub, value, strong = false }: { label: string; sub?: string; value: string; strong?: boolean }) {
   return (
     <div className={`rounded-[22px] px-6 py-5 ${strong ? "bg-flow-dim" : "border-2 border-line bg-surface"}`}>
@@ -392,12 +493,30 @@ export function CentralIgloo() {
   const ownsFees = routing?.status === "ACTIVE" && routing.vaultShareBps === 10_000 && routing.locked;
   return (
     <>
-      <figure className="mx-auto max-w-2xl">
-        <LiveIgloo mint={c.mint} className="w-full" />
-        <figcaption className="mt-3">
-          <IglooLegend />
-        </figcaption>
-      </figure>
+      <div className="mx-auto mb-6 max-w-2xl text-center">
+        <p className="display text-3xl">
+          {c.name ?? "Unnamed token"} {c.symbol && <span className="text-muted">${c.symbol}</span>}
+        </p>
+        <div className="mt-3 inline-flex max-w-full items-center gap-3 rounded-full border-2 border-line bg-surface py-1.5 pr-1.5 pl-5">
+          <span className="tabular min-w-0 truncate text-sm" title="Contract address (mint)">
+            {c.mint}
+          </span>
+          <CopyCa value={c.mint} />
+        </div>
+      </div>
+      <div className="grid gap-6 lg:grid-cols-[1.15fr_1fr] lg:items-center">
+        <figure className="min-w-0">
+          <LiveIgloo mint={c.mint} className="w-full" />
+          <figcaption className="mt-3">
+            <IglooLegend />
+          </figcaption>
+        </figure>
+        <div className="grid gap-3">
+          <SupplySplit c={c} />
+          <LatestBlock mint={c.mint} decimals={c.decimals} symbol={c.symbol} />
+          <PurchaseStatusPanel c={c} compact />
+        </div>
+      </div>
       <dl className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-[1.7fr_1fr_1fr_1fr_1fr]">
         <Tile strong label="Central Vault Balance" value={fmtSol(c.vault?.confirmedBalanceLamports, 2)} />
         <Tile label="Ecosystem" sub="Contributions" value={`+${fmtSol(c.sharedPayouts?.lamports ?? "0", 2)}`} />
@@ -419,6 +538,7 @@ export function CentralIgloo() {
         ))}
       </dl>
       <div className="mx-auto mt-6 grid max-w-[90ch] gap-2 text-center text-sm text-muted">
+        <p>The vault is an ordinary Solana account whose key is held by the platform's signing service. What it holds is "locked" by rules in the platform's software and by its operator, not by an on-chain program.</p>
         <p>
           {ownsFees ? "All of this token's creator fees are locked to this vault on Pump.fun." : "This token's own creator fees are not locked to this vault yet."} Ecosystem contributions are SOL that arrived in fee payouts shared with other coins. Buybacks are everything the vault has bought: what it burned plus what it still holds.
         </p>
@@ -442,7 +562,8 @@ export function CentralIgloo() {
 
 /** How close a vault's stockpile is to its next purchase, 0–100. Null when the minimum is unknown. */
 function nextBlockPercent(c: CampaignSummary): number | null {
-  const need = BigInt(c.minRoundLamports ?? "0");
+  // What the vault really has to hold: the round minimum plus its fee reserve. An older API sends the minimum only.
+  const need = BigInt(c.requiredBalanceLamports ?? c.minRoundLamports ?? "0");
   if (need === 0n) return null;
   const have = BigInt(c.stockpileLamports ?? "0");
   return Number(have >= need ? 100n : (have * 100n) / need);
@@ -458,7 +579,7 @@ export function IglooCard({ c }: { c: CampaignSummary }) {
       <Link href={`/coin/${c.mint}`} className="flex h-full min-w-0 flex-col items-center rounded-[26px] border-2 border-line bg-surface px-6 py-6 text-center transition-colors hover:border-flow">
         <IglooFigure count={blocks} className="h-24" label={`${blocks} block${blocks === 1 ? "" : "s"} built.`} />
         <p className="display mt-3 max-w-full truncate text-2xl">{name}</p>
-        <div className="mt-3 flex w-full items-center gap-3" title="SOL in the vault against the minimum it needs for its next purchase">
+        <div className="mt-3 flex w-full items-center gap-3" title="SOL in the vault against what it has to hold before its next purchase">
           <div className="h-3 flex-1 overflow-hidden rounded-full bg-line-soft" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? 0} aria-label="Stockpile towards the next block">
             <div className="h-full rounded-full bg-[var(--color-ice-edge)]" style={{ width: `${percent ?? 0}%` }} />
           </div>

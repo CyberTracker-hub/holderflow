@@ -39,6 +39,98 @@ function partsPerMillion(part: bigint, whole: bigint): string | null {
   return whole > 0n ? ((part * 1_000_000n) / whole).toString() : null;
 }
 
+/** Seconds without a sign of life from the worker after which the site says so. The worker reports every 15 seconds. */
+const WORKER_SILENT_AFTER_MS = 120_000;
+const IN_PURCHASE = new Set(["QUOTING", "PURCHASING"]);
+const AFTER_PURCHASE = new Set(["PURCHASE_CONFIRMED", "SELECTING_RECIPIENTS", "DISTRIBUTING", "RECONCILING"]);
+const DEFER_REASON: Record<string, string> = {
+  BELOW_MINIMUM_BALANCE: "At the last check the vault held less than it needs for a block.",
+  DAILY_LIMIT_REACHED: "The vault has reached its spending limit for the day.",
+  NO_SUPPORTED_ROUTE: "At the last check there was no supported way to buy the coin.",
+  PURCHASE_REJECTED: "The last purchase was refused before it was sent, and nothing was spent. It is tried again.",
+  PRICE_IMPACT_TOO_HIGH: "At the last check the purchase would have moved the price more than the vault allows.",
+};
+
+/**
+ * Where a vault is on the way to its next purchase, from what is already recorded: the campaign's
+ * state, the vault's observed balance, the time of the last purchase and the worker's last sign of
+ * life. Nothing here promises a purchase at a set time: a vault buys only when a check finds every
+ * condition met.
+ */
+function purchaseStatus(
+  deps: ApiDeps,
+  c: { state: string; pauseRequested: boolean; nextEligibleAt: Date | null; lastEvaluatedAt: Date | null; lastDeferReason: string | null; lastRoundAt: Date | null },
+  input: { balance: bigint | null; observedAt: Date | null; minRound: bigint | null; intervalSeconds: number | null; paired: boolean; workerAt: string | null; executionPaused: boolean },
+) {
+  const now = deps.ctx.now().getTime();
+  const reserve = deps.ctx.limits.operationalReserveLamports;
+  // A paired coin buys with its pair token, so its SOL balance says nothing about the next block.
+  const required = input.paired || input.minRound === null ? null : input.minRound + reserve;
+  const remaining = required === null || input.balance === null ? null : input.balance >= required ? 0n : required - input.balance;
+  const cooldownEndsAt = c.nextEligibleAt && c.nextEligibleAt.getTime() > now ? c.nextEligibleAt : null;
+  const workerAt = input.workerAt ? new Date(input.workerAt) : null;
+  const workerSilent = !workerAt || now - workerAt.getTime() > WORKER_SILENT_AFTER_MS;
+  let status: "GATHERING_FEES" | "COOLDOWN_ACTIVE" | "WAITING_FOR_NEXT_CHECK" | "READY_FOR_EVALUATION" | "PURCHASE_SUBMITTED" | "PURCHASE_CONFIRMED" | "BURN_CONFIRMED" | "TEMPORARILY_UNAVAILABLE" | "CLOSED";
+  let reason: string;
+  if (c.state === "CLOSED") [status, reason] = ["CLOSED", "This campaign is closed. Its vault no longer buys."];
+  else if (c.state === "PAUSED" || c.pauseRequested) [status, reason] = ["TEMPORARILY_UNAVAILABLE", "This campaign is paused. Nothing is bought until it is resumed."];
+  else if (input.executionPaused) [status, reason] = ["TEMPORARILY_UNAVAILABLE", "Purchases are switched off for the whole site right now. Funds stay in the vault."];
+  else if (workerSilent) [status, reason] = ["TEMPORARILY_UNAVAILABLE", workerAt ? "The service that checks the vaults has not reported for a while, so the times here may be out of date." : "The service that checks the vaults has not reported yet."];
+  else if (IN_PURCHASE.has(c.state)) [status, reason] = ["PURCHASE_SUBMITTED", "A purchase is being made right now."];
+  else if (AFTER_PURCHASE.has(c.state)) [status, reason] = ["PURCHASE_CONFIRMED", "The purchase has landed. The burn decision follows."];
+  else if (c.lastRoundAt && now - c.lastRoundAt.getTime() < 120_000) [status, reason] = ["BURN_CONFIRMED", "A block was just built and its burn is confirmed."];
+  else if (remaining !== null && remaining > 0n) [status, reason] = ["GATHERING_FEES", "The vault does not hold enough for a block yet. Creator fees are collected every few minutes."];
+  else if (c.state === "AWAITING_FUNDS") [status, reason] = ["GATHERING_FEES", input.paired ? "The vault is waiting for creator fees in its pair token. They are collected every few minutes." : "The vault is waiting for its balance to be confirmed at the next fee collection."];
+  else if (cooldownEndsAt) [status, reason] = ["COOLDOWN_ACTIVE", "The vault waits a set time after each purchase or check before it may buy again."];
+  else if (c.lastDeferReason) [status, reason] = ["READY_FOR_EVALUATION", DEFER_REASON[c.lastDeferReason] ?? `The last check put the purchase off: ${c.lastDeferReason.toLowerCase().replace(/_/g, " ")}.`];
+  else [status, reason] = ["WAITING_FOR_NEXT_CHECK", "Every condition is met. The vault is evaluated at the next check, and buys if the purchase passes its price rules."];
+  return {
+    status,
+    /** One sentence on why no purchase has happened yet, or what is happening. */
+    reason,
+    /** The vault's observed SOL balance. For a paired coin this pays network fees only. */
+    balanceLamports: input.balance === null ? null : input.balance.toString(),
+    balanceObservedAt: input.observedAt,
+    /** Round minimum plus the reserve kept for network fees. Null for a paired coin, which buys with its pair token. */
+    requiredBalanceLamports: required === null ? null : required.toString(),
+    remainingLamports: remaining === null ? null : remaining.toString(),
+    minimumReached: remaining === null ? null : remaining === 0n,
+    lastPurchaseAt: c.lastRoundAt,
+    /** Set while the wait after the last purchase or check is still running. */
+    cooldownEndsAt,
+    cooldownSeconds: input.intervalSeconds,
+    /** The last time this vault itself was evaluated for a purchase. */
+    lastEvaluatedAt: c.lastEvaluatedAt,
+    /** The last sign of life from the service that checks every vault, about twice a minute. No single next check time is known. */
+    serviceSeenAt: workerAt,
+    serviceSilent: workerSilent,
+  };
+}
+
+interface FreezeMilestone {
+  percent: number;
+  title: string;
+  description: string;
+}
+const DEFAULT_FREEZE_MILESTONES: FreezeMilestone[] = [
+  { percent: 15, title: "Frost Bay", description: "A new part of the Village opens: a frozen lake and new decorations." },
+  { percent: 20, title: "Rare Penguin Collection", description: "New cosmetic penguins for Residents." },
+  { percent: 25, title: "A new mini game", description: "A new game in the Village, with achievements of its own." },
+  { percent: 30, title: "Village Season", description: "A new season: new areas and contests." },
+  { percent: 40, title: "The Ice Palace", description: "The Central Igloo grows into a larger palace of ice." },
+  { percent: 50, title: "The Great Freeze", description: "The whole Village gets its largest change of scenery." },
+];
+/** The milestones from GREAT_FREEZE_MILESTONES (a JSON list of {percent, title, description}), or the defaults when it is unset or not usable. */
+function greatFreezeMilestones(raw: string | undefined): FreezeMilestone[] {
+  if (!raw) return DEFAULT_FREEZE_MILESTONES;
+  try {
+    const parsed = z.array(z.object({ percent: z.number().int().min(1).max(100), title: z.string().min(1).max(60), description: z.string().max(200).default("") })).min(1).max(20).parse(JSON.parse(raw));
+    return [...parsed].sort((a, b) => a.percent - b.percent);
+  } catch {
+    return DEFAULT_FREEZE_MILESTONES;
+  }
+}
+
 const WEEK_MS = 7 * 86_400_000;
 /** Monday 00:00 UTC of the week `now` falls in. */
 function weekStart(now: Date): Date {
@@ -203,6 +295,11 @@ function summarize(deps: ApiDeps, c: CampaignWithToken, a: CampaignAnalytics | u
     /** SOL in the vault (finalized, last observed) and the least it must hold before it buys. */
     stockpileLamports: (c.vault?.confirmedBalanceLamports ?? 0n).toString(),
     minRoundLamports: c.settings ? c.settings.minRoundLamports.toString() : null,
+    /**
+     * What a SOL-paired vault has to hold before it buys: the round minimum plus the reserve it
+     * always keeps for network fees. Progress towards the next block is `stockpileLamports` against this.
+     */
+    requiredBalanceLamports: c.settings ? (c.settings.minRoundLamports + deps.ctx.limits.operationalReserveLamports).toString() : null,
     campaignId: c.id,
     mint: c.mint,
     name: c.token.name,
@@ -377,6 +474,10 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
     const campaign = await db.campaign.findUnique({ where: { mint }, include: { token: true, vault: true, settings: true } });
     if (!campaign || campaign.state === "DRAFT") throw notFound("Campaign");
     const listed = !(await hiddenMints(deps)).includes(mint);
+    const [heartbeats, executionBlocks] = await Promise.all([
+      cached(deps, "heartbeats", 10, () => deps.health.heartbeats().catch(() => ({}) as Record<string, string | null>)),
+      cached(deps, "execution-blocks", 10, () => deps.ctx.executionBlocks().catch(() => ["UNKNOWN"])),
+    ]);
     const creatorRefunds = deps.env.CREATOR_REFUNDS_ENABLED;
     // Asked of the signing service itself, so the page only says "refuses" when it does.
     const signerRefusesRefunds = await cached(deps, "signer:refuses-refunds", 60, async () => (await deps.ctx.signer.refusesRefunds?.()) === true).catch(() => false);
@@ -436,6 +537,16 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
       lastDeferReason: campaign.lastDeferReason,
       lastEvaluatedAt: campaign.lastEvaluatedAt,
       nextEligibleAt: campaign.nextEligibleAt,
+      /** Where the vault is on the way to its next purchase, and why none has happened yet. */
+      purchaseStatus: purchaseStatus(deps, campaign, {
+        balance: campaign.vault?.confirmedBalanceLamports ?? null,
+        observedAt: campaign.vault?.balanceObservedAt ?? null,
+        minRound: campaign.settings?.minRoundLamports ?? null,
+        intervalSeconds: campaign.settings?.intervalSeconds ?? null,
+        paired: ownPair !== null,
+        workerAt: heartbeats.worker ?? null,
+        executionPaused: executionBlocks.length > 0,
+      }),
       vault: campaign.vault && {
         address: campaign.vault.address,
         custody: campaign.vault.custody,
@@ -568,8 +679,32 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
     if (!campaign || campaign.state === "DRAFT") throw notFound("Campaign");
     const round = await db.distributionRound.findFirst({ where: { campaignId: campaign.id, number }, include: ROUND_INCLUDE });
     if (!round) throw notFound("Block");
-    const [[block], built] = await Promise.all([presentRounds([round]), db.distributionRound.count({ where: { campaignId: campaign.id, selectionAlgorithm: { in: BLOCK_ALGORITHMS }, number: { lte: number } } })]);
+    const isBlock = { campaignId: campaign.id, selectionAlgorithm: { in: BLOCK_ALGORITHMS } };
+    const [[block], built, before, after, sums] = await Promise.all([
+      presentRounds([round]),
+      db.distributionRound.count({ where: { ...isBlock, number: { lte: number } } }),
+      db.distributionRound.findFirst({ where: { ...isBlock, number: { lt: number } }, orderBy: { number: "desc" }, select: { number: true } }),
+      db.distributionRound.findFirst({ where: { ...isBlock, number: { gt: number } }, orderBy: { number: "asc" }, select: { number: true } }),
+      // What each block of this coin burned, from the ledger: the total before this block, the largest before it, the largest of all, and this block's own.
+      db.$queryRaw<Array<{ before: string; maxBefore: string; maxAll: string; own: string }>>(
+        Prisma.sql`SELECT COALESCE(SUM(x.b) FILTER (WHERE x.n < ${number}), 0)::text AS before, COALESCE(MAX(x.b) FILTER (WHERE x.n < ${number}), 0)::text AS "maxBefore", COALESCE(MAX(x.b), 0)::text AS "maxAll", COALESCE(SUM(x.b) FILTER (WHERE x.n = ${number}), 0)::text AS own
+          FROM (SELECT r."number" AS n, -SUM(l."amount") AS b FROM "LedgerEntry" l JOIN "DistributionRound" r ON r."id" = l."roundId" WHERE l."campaignId" = ${campaign.id} AND l."type"::text = 'TOKEN_BURN' GROUP BY r."number") x`,
+      ),
+    ]);
+    const whole = (value: string | undefined) => BigInt((value ?? "0").split(".")[0]!);
     const burned = BigInt(block!.burn?.burned ?? "0");
+    const supply = decToBig(campaign.token.supply) ?? 0n;
+    const burnedBefore = whole(sums[0]?.before);
+    const purchased = BigInt(block!.tokensPurchased?.toString() ?? "0");
+    const lockedBefore = block!.burn?.lockedBefore ? BigInt(block!.burn.lockedBefore) : null;
+    // Milestones this block reached, each from the ledger. They are labels on a receipt and change nothing else.
+    const milestones: string[] = [];
+    if (block!.burn) {
+      const count = ({ 1: "FIRST_BLOCK", 10: "BLOCK_10", 50: "BLOCK_50", 100: "BLOCK_100", 500: "BLOCK_500", 1000: "BLOCK_1000" } as Record<number, string>)[built];
+      if (count) milestones.push(count);
+      if (supply > 0n && burned > 0n) for (const percent of [1n, 5n, 10n]) if (burnedBefore * 100n < supply * percent && (burnedBefore + burned) * 100n >= supply * percent) milestones.push(`SUPPLY_${percent}`);
+      if (burned > 0n && built > 1 && burned > whole(sums[0]?.maxBefore)) milestones.push(burned >= whole(sums[0]?.maxAll) ? "LARGEST_BURN" : "RECORD_AT_THE_TIME");
+    }
     return {
       mint,
       name: campaign.token.name,
@@ -579,8 +714,19 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
       block: block!,
       /** How many blocks the vault had built once this one was laid. Round numbers also count rounds that bought nothing, so this can be lower than the number. */
       built,
+      /** The numbers of the blocks before and after this one, or null at either end. */
+      previous: before?.number ?? null,
+      next: after?.number ?? null,
+      /**
+       * Why a block can burn more than it bought: a seal also burns what earlier fractures left
+       * locked. `previouslyLocked` is what the vault held before this purchase. Null until the burn decision exists.
+       */
+      breakdown: block!.burn && lockedBefore !== null ? { purchased: purchased.toString(), previouslyLocked: (lockedBefore > purchased ? lockedBefore - purchased : 0n).toString(), burned: burned.toString(), remainingLocked: block!.burn.lockedAfter } : null,
+      /** What this vault had burned in all once this block's burn landed. */
+      burnedThrough: (burnedBefore + burned).toString(),
+      milestones,
       /** What this block burned, as millionths of the supply the coin had when it was registered. Null until something has been burned. */
-      burnedPpm: burned > 0n ? partsPerMillion(burned, decToBig(campaign.token.supply) ?? 0n) : null,
+      burnedPpm: burned > 0n ? partsPerMillion(burned, supply) : null,
       asOf: deps.ctx.now().toISOString(),
     };
   });
@@ -589,14 +735,14 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
   app.get("/v1/tokens/:mint/burn-days", async (request) => {
     const { mint } = parse(MintParams, request.params);
     const query = parse(z.object({ days: z.coerce.number().int().min(7).max(371).default(182) }), request.query);
-    const campaign = await db.campaign.findUnique({ where: { mint }, include: { token: { select: { decimals: true } } } });
+    const campaign = await db.campaign.findUnique({ where: { mint }, include: { token: { select: { decimals: true, supply: true } } } });
     if (!campaign || campaign.state === "DRAFT") throw notFound("Campaign");
     return cached(deps, `burn-days:${mint}:${query.days}`, 30, async () => {
       const now = deps.ctx.now();
       const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - (query.days - 1)));
-      const rows = await db.$queryRaw<Array<{ day: string; burns: number; amount: string }>>(
-        Prisma.sql`SELECT to_char("createdAt", 'YYYY-MM-DD') AS day, COUNT(*)::int AS burns, (-SUM("amount"))::text AS amount
-          FROM "LedgerEntry" WHERE "campaignId" = ${campaign.id} AND "type"::text = 'TOKEN_BURN' AND "createdAt" >= ${from} GROUP BY 1 ORDER BY 1`,
+      const rows = await db.$queryRaw<Array<{ day: string; burns: number; amount: string; sol: string | null; blocks: number[] | null }>>(
+        Prisma.sql`SELECT to_char(l."createdAt", 'YYYY-MM-DD') AS day, COUNT(*)::int AS burns, (-SUM(l."amount"))::text AS amount, SUM(r."solSpentLamports")::text AS sol, array_remove(array_agg(r."number" ORDER BY r."number"), NULL) AS blocks
+          FROM "LedgerEntry" l LEFT JOIN "DistributionRound" r ON r."id" = l."roundId" WHERE l."campaignId" = ${campaign.id} AND l."type"::text = 'TOKEN_BURN' AND l."createdAt" >= ${from} GROUP BY 1 ORDER BY 1`,
       );
       return {
         mint,
@@ -604,7 +750,11 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
         from: from.toISOString().slice(0, 10),
         to: now.toISOString().slice(0, 10),
         timezone: "UTC",
-        days: rows.map((r) => ({ day: r.day, burns: r.burns, amount: r.amount.split(".")[0]! })),
+        /** The coin's supply when it was registered, to show a day's burn as a share of it. */
+        tokenSupply: campaign.token.supply.toFixed(0),
+        registeredAt: campaign.createdAt,
+        /** Per day: `solSpentLamports` is what that day's blocks spent buying (0 for a paired coin, which spends its pair token), `blocks` their numbers. */
+        days: rows.map((r) => ({ day: r.day, burns: r.burns, amount: r.amount.split(".")[0]!, solSpentLamports: (r.sol ?? "0").split(".")[0]!, blocks: r.blocks ?? [] })),
         asOf: now.toISOString(),
       };
     });
@@ -878,6 +1028,117 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
         coins: campaigns.filter((c) => c.mint !== deps.ctx.central?.mainMint).length,
         note: "Counts the purchases each coin's own vault made in the week, Monday 00:00 UTC to the next Monday. A coin with no block this week is not listed. There is no prize. Price, trading volume and holder counts are not part of it, and a high place says nothing about a coin's future price.",
         asOf: now.toISOString(),
+      };
+    }),
+  );
+
+  /**
+   * What has happened since a visitor was last here: blocks built, burns, new igloos and changes
+   * of place in this week's race. With `mints` it covers those coins only. The time is the
+   * visitor's own, kept in their browser; nothing about the visitor is stored here.
+   */
+  app.get("/v1/village/since", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (request) => {
+    const query = parse(z.object({ since: z.string().datetime(), mints: z.string().max(30 * 45).optional() }), request.query);
+    const now = deps.ctx.now();
+    // Not before 30 days ago, and never in the future.
+    const since = new Date(Math.min(now.getTime(), Math.max(new Date(query.since).getTime(), now.getTime() - 30 * 86_400_000)));
+    const wanted = query.mints ? [...new Set(query.mints.split(",").filter((m) => isValidAddress(m)))].slice(0, 30) : null;
+    // Whole minutes, so that visitors arriving together share one answer.
+    const key = `since:${Math.floor(since.getTime() / 60_000)}:${wanted ? wanted.join(",") : "*"}`;
+    return cached(deps, key, 15, async () => {
+      const listed = await db.campaign.findMany({ where: { state: PUBLIC_STATES, ...notHidden(await hiddenMints(deps)) }, include: { token: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 1_000 });
+      // A followed coin is reported even when it is hidden from the lists: its own page is public.
+      const followed = wanted ? await db.campaign.findMany({ where: { state: PUBLIC_STATES, mint: { in: wanted } }, include: { token: true } }) : null;
+      const scope = followed ?? listed;
+      const ids = scope.map((c) => c.id);
+      const main = deps.ctx.central?.mainMint;
+      const [blocks, burned] = ids.length
+        ? await Promise.all([
+            db.distributionRound.groupBy({ by: ["campaignId"], where: { campaignId: { in: ids }, selectionAlgorithm: { in: BLOCK_ALGORITHMS }, completedAt: { gte: since } }, _count: { _all: true }, _max: { completedAt: true } }),
+            db.$queryRaw<Array<{ campaignId: string; total: string; burns: number }>>(
+              Prisma.sql`SELECT "campaignId", (-SUM("amount"))::text AS total, COUNT(*)::int AS burns FROM "LedgerEntry" WHERE "type"::text = 'TOKEN_BURN' AND "createdAt" >= ${since} AND "campaignId" IN (${Prisma.join(ids)}) GROUP BY "campaignId"`,
+            ),
+          ])
+        : [[], []];
+      // Places in this week's race, among every listed coin but the main token: now, and as they stood at `since`.
+      const start = weekStart(now);
+      const racers = listed.filter((c) => c.mint !== main);
+      const placesAt = async (to: Date): Promise<Map<string, number>> => {
+        if (racers.length === 0 || to <= start) return new Map();
+        const rows = await db.distributionRound.groupBy({ by: ["campaignId"], where: { campaignId: { in: racers.map((c) => c.id) }, selectionAlgorithm: { in: BLOCK_ALGORITHMS }, completedAt: { gte: start, lt: to } }, _count: { _all: true }, _max: { completedAt: true } });
+        const of = new Map(rows.map((r) => [r.campaignId, r]));
+        return new Map(
+          racers
+            .filter((c) => (of.get(c.id)?._count._all ?? 0) > 0)
+            .sort((a, b) => of.get(b.id)!._count._all - of.get(a.id)!._count._all || (of.get(a.id)!._max.completedAt?.getTime() ?? 0) - (of.get(b.id)!._max.completedAt?.getTime() ?? 0) || a.createdAt.getTime() - b.createdAt.getTime())
+            .map((c, index) => [c.mint, index + 1]),
+        );
+      };
+      const [placesNow, placesThen] = await Promise.all([placesAt(new Date(now.getTime() + 1)), since > start ? placesAt(since) : Promise.resolve(null)]);
+      const blocksOf = new Map(blocks.map((b) => [b.campaignId, b]));
+      const burnedOf = new Map(burned.map((b) => [b.campaignId, b]));
+      const coins = scope
+        .map((c) => ({
+          mint: c.mint,
+          name: c.token.name,
+          symbol: c.token.symbol,
+          tokenDecimals: c.token.decimals,
+          blocks: blocksOf.get(c.id)?._count._all ?? 0,
+          burns: burnedOf.get(c.id)?.burns ?? 0,
+          /** In the coin's own base units. Amounts of different coins are never added together. */
+          tokensBurned: (burnedOf.get(c.id)?.total ?? "0").split(".")[0]!,
+          lastBlockAt: blocksOf.get(c.id)?._max.completedAt ?? null,
+          /** Place in this week's race now, and at `since`. Null when the coin had built no block this week at that time, when it is the main token, or when `since` is before this week began. */
+          placeNow: placesNow.get(c.mint) ?? null,
+          placeThen: placesThen ? (placesThen.get(c.mint) ?? null) : null,
+          registeredSince: c.createdAt >= since,
+        }))
+        .filter((c) => c.blocks > 0 || c.burns > 0 || c.registeredSince || (c.placeNow !== null && placesThen !== null && c.placeNow !== c.placeThen))
+        .sort((a, b) => b.blocks - a.blocks || (b.lastBlockAt?.getTime() ?? 0) - (a.lastBlockAt?.getTime() ?? 0));
+      return {
+        since: since.toISOString(),
+        until: now.toISOString(),
+        scope: followed ? "followed" : "village",
+        blocks: coins.reduce((n, c) => n + c.blocks, 0),
+        burns: coins.reduce((n, c) => n + c.burns, 0),
+        /** Igloos registered since then. For the whole village only: a visitor's own list does not grow by itself. */
+        newIgloos: followed ? 0 : listed.filter((c) => c.createdAt >= since).length,
+        /** True when places could be compared: `since` falls inside the current race week. */
+        placesCompared: placesThen !== null,
+        coins,
+        asOf: now.toISOString(),
+      };
+    });
+  });
+
+  /**
+   * The Great Freeze: how much of the main token's supply is burned, read from Solana, against a
+   * list of milestones. The milestones are labels for the site to draw; reaching one changes
+   * nothing about the token, its supply or the fees.
+   */
+  app.get("/v1/great-freeze", async () =>
+    cached(deps, "great-freeze", 30, async () => {
+      const mainMint = deps.ctx.central?.mainMint;
+      const campaign = mainMint ? await db.campaign.findUnique({ where: { mint: mainMint }, include: { token: true, vault: true, settings: true } }) : null;
+      if (!campaign || campaign.state === "DRAFT") throw notFound("Main token");
+      const [burned, supplies] = await Promise.all([burnTotals(deps, [campaign.id]), currentSupplies(deps, [campaign.mint])]);
+      const summary = summarize(deps, campaign, undefined, burned, undefined, supplies);
+      const ppm = summary.frozenPpm === null ? null : BigInt(summary.frozenPpm);
+      const milestones = greatFreezeMilestones(deps.env.GREAT_FREEZE_MILESTONES).map((m) => ({ ...m, reached: ppm === null ? null : ppm >= BigInt(m.percent) * 10_000n }));
+      return {
+        mint: campaign.mint,
+        symbol: campaign.token.symbol,
+        /** Millionths of the registered supply that are gone, from the supply on Solana. Null when the chain could not be read just now. */
+        burnedPpm: summary.frozenPpm,
+        tokensBurned: summary.tokensBurned,
+        supplyBurned: summary.supplyBurned,
+        burnedByOthers: summary.burnedByOthers,
+        tokenSupply: summary.tokenSupply,
+        tokenDecimals: summary.tokenDecimals,
+        milestones,
+        next: milestones.find((m) => m.reached === false) ?? null,
+        note: "Milestones open new parts of the site. They are cosmetic: nothing is burned, minted or changed about the fees to reach one.",
+        asOf: deps.ctx.now().toISOString(),
       };
     }),
   );

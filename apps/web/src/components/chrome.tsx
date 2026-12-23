@@ -12,6 +12,7 @@ import { API_URL, BURNS, NETWORK, PAYS_HOLDERS, api, solscanTx } from "@/lib/api
 import { EVENT_LABEL, fmtSol, timeAgo } from "@/lib/format";
 import { useLiveEvents, useNow, type LiveStatus } from "@/lib/hooks";
 import type { ActivityItem, Health } from "@/lib/types";
+import { useLastVisit } from "@/lib/last-visit";
 import { useWatchlist } from "@/lib/watchlist";
 import { HolidayToggle } from "./holiday";
 import { WalletButton } from "./wallet-button";
@@ -175,6 +176,8 @@ export function Chrome() {
   const activity = useQuery({ queryKey: ["activity", "ticker"], queryFn: () => api<{ items: ActivityItem[] }>("/v1/activity?limit=20") });
 
   const followed = useWatchlist().mints.length;
+  // Read on every page, so that "while you were away" measures from the last time the site was open.
+  useLastVisit();
   const onEvent = useCallback(
     (event: RealtimeEvent) => {
       notifyBlock(event);

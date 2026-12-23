@@ -13,9 +13,11 @@ const MINT = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 export interface Watchlist {
   mints: string[];
   notify: boolean;
+  /** Followed coins the visitor does not want notifications about. */
+  muted: string[];
 }
 
-const EMPTY: Watchlist = { mints: [], notify: false };
+const EMPTY: Watchlist = { mints: [], notify: false, muted: [] };
 const listeners = new Set<() => void>();
 /** Used when the browser refuses storage (private windows in some browsers): the list then lasts until the tab closes. */
 let memory: string | null = null;
@@ -37,9 +39,10 @@ export function readWatchlist(): Watchlist {
   if (text === seen) return current;
   seen = text;
   try {
-    const value = JSON.parse(text ?? "null") as { mints?: unknown; notify?: unknown } | null;
+    const value = JSON.parse(text ?? "null") as { mints?: unknown; notify?: unknown; muted?: unknown } | null;
     const mints = Array.isArray(value?.mints) ? [...new Set(value.mints.filter((m): m is string => typeof m === "string" && MINT.test(m)))].slice(0, MAX_FOLLOWED) : [];
-    current = { mints, notify: value?.notify === true };
+    const muted = Array.isArray(value?.muted) ? value.muted.filter((m): m is string => typeof m === "string" && mints.includes(m)) : [];
+    current = { mints, notify: value?.notify === true, muted };
   } catch {
     current = EMPTY;
   }
@@ -74,9 +77,13 @@ export function useWatchlist() {
   const list = useSyncExternalStore(subscribe, readWatchlist, () => EMPTY);
   const toggle = useCallback((mint: string) => {
     const now = readWatchlist();
-    if (now.mints.includes(mint)) save({ ...now, mints: now.mints.filter((m) => m !== mint) });
+    if (now.mints.includes(mint)) save({ ...now, mints: now.mints.filter((m) => m !== mint), muted: now.muted.filter((m) => m !== mint) });
     else if (now.mints.length < MAX_FOLLOWED && MINT.test(mint)) save({ ...now, mints: [...now.mints, mint] });
   }, []);
   const setNotify = useCallback((notify: boolean) => save({ ...readWatchlist(), notify }), []);
-  return { mints: list.mints, notify: list.notify, full: list.mints.length >= MAX_FOLLOWED, has: (mint: string) => list.mints.includes(mint), toggle, setNotify };
+  const toggleMuted = useCallback((mint: string) => {
+    const now = readWatchlist();
+    save({ ...now, muted: now.muted.includes(mint) ? now.muted.filter((m) => m !== mint) : [...now.muted, mint] });
+  }, []);
+  return { mints: list.mints, notify: list.notify, muted: list.muted, full: list.mints.length >= MAX_FOLLOWED, has: (mint: string) => list.mints.includes(mint), toggle, setNotify, toggleMuted };
 }

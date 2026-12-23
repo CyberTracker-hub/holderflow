@@ -85,7 +85,7 @@ export function notifyBlock(event: RealtimeEvent): void {
   if (event.type !== "burn.confirmed" || !event.mint) return;
   if (permissionNow() !== "granted") return;
   const watch = readWatchlist();
-  if (!watch.notify || !watch.mints.includes(event.mint)) return;
+  if (!watch.notify || !watch.mints.includes(event.mint) || watch.muted.includes(event.mint)) return;
   // The stream replays what a reconnecting tab missed. Old news is not announced as new.
   if (Date.now() - new Date(event.at).getTime() > 5 * 60_000) return;
   const round = event.data?.round;
