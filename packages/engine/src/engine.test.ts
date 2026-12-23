@@ -1038,6 +1038,59 @@ describe("buy, lock and burn: Seal and Fracture", () => {
     await expectBooks(g);
   });
 
+  it("asks again when the signer refuses a burn only because the vault's balance moved during its check", async () => {
+    const g = await igloo();
+    await purchased(g, 1_000_000n, 500_000n);
+    const real = g.w.ctx.signer;
+    let refusals = 2;
+    let asked = 0;
+    // What the live signer answered on 2026-12-23 when another coin's fee share landed in the
+    // Central Igloo's vault between its balance read and its simulation. Nothing is signed.
+    g.w.ctx.signer = {
+      createVault: (label, refundAddress) => real.createVault(label, refundAddress),
+      supports: async () => true,
+      sign: async (request) => {
+        if (request.intent.kind === "BURN") {
+          asked += 1;
+          if (refusals-- > 0) throw new Error("Signing rejected: a burn would cost the vault more than a network fee");
+        }
+        return real.sign(request);
+      },
+    };
+    expect(await go(g)).toMatchObject({ outcome: "COMPLETED" });
+    expect(asked).toBe(3);
+    // Burned once, in full, on the third ask.
+    expect(await tokensBurned(database.db, g.campaignId)).toBe(500_000n);
+    expect(await locked(g)).toBe(0n);
+    expect(await database.db.$queryRaw<Array<{ n: number }>>`SELECT COUNT(*)::int AS n FROM "BlockchainTransaction" WHERE "campaignId" = ${g.campaignId} AND "kind"::text = 'BURN'`).toEqual([{ n: 1 }]);
+    await expectBooks(g);
+  });
+
+  it("stops the coin when the signer keeps refusing a burn on cost", async () => {
+    const g = await igloo();
+    await purchased(g, 1_000_000n, 500_000n);
+    const real = g.w.ctx.signer;
+    let asked = 0;
+    g.w.ctx.signer = {
+      createVault: (label, refundAddress) => real.createVault(label, refundAddress),
+      supports: async () => true,
+      sign: async (request) => {
+        if (request.intent.kind === "BURN") {
+          asked += 1;
+          throw new Error("Signing rejected: a burn would cost the vault more than a network fee");
+        }
+        return real.sign(request);
+      },
+    };
+    expect(await go(g)).toMatchObject({ outcome: "FAILED" });
+    // Three asks, no more, and nothing burned: the tokens stay in the vault.
+    expect(asked).toBe(3);
+    expect(await tokensBurned(database.db, g.campaignId)).toBe(0n);
+    expect(await locked(g)).toBe(500_000n);
+    expect(await stateOf(g.campaignId)).toBe("FAILED");
+    await expectBooks(g);
+  });
+
   it("buys nothing while the signing service is too old to burn", async () => {
     const w = world();
     w.ctx.recipientMode = "BURN";

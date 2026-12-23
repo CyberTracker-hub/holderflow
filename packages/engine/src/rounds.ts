@@ -69,6 +69,11 @@ const LOCK_TTL_MS = 10 * 60_000;
 const MAX_STEPS = 60;
 const MAX_EXPIRED_BATCHES = 3;
 /** Recorded on rounds that burn what they bought: the whole locked block (Seal) or half of the new one (Fracture). */
+/** How often a burn is offered to the signer when it is refused only because the vault's balance moved during the signer's cost check. */
+const BURN_SIGN_ATTEMPTS = 3;
+const BURN_SIGN_RETRY_MS = 4_000;
+/** The signer's words for "this burn would cost the vault more than a network fee" (packages/blockchain/src/signer.ts). */
+const BURN_COST_REFUSAL = "a burn would cost the vault more than a network fee";
 export const SEAL_ALGORITHM = "igloo-seal-v1";
 export const FRACTURE_ALGORITHM = "igloo-fracture-v1";
 const BURN_CU_ESTIMATE = 60_000;
@@ -936,7 +941,8 @@ class RoundRunner {
     }
     if (amount <= 0n) return toReconciling(null);
 
-    const sent = await sendBurn({
+    const send = () =>
+      sendBurn({
       runtime: { reader: ctx.reader, signer: ctx.signer, sleep: ctx.sleep },
       params: { vault, mint, tokenProgram, decimals: c.token.decimals, amount, computeUnitPriceMicroLamports: ctx.limits.priorityFeeMicroLamports, maxPriorityFeeMicroLamports: ctx.limits.maxPriorityFeeMicroLamports, maxComputeUnits: ctx.limits.maxComputeUnits },
       keyId: c.vault!.signerKeyId,
@@ -949,6 +955,17 @@ class RoundRunner {
         await ctx.checkpoint?.("burn:signed");
       },
     });
+    // The signer checks what a burn costs the vault by reading the balance and then simulating,
+    // two separate reads. When the vault's balance moves between them (the purchase settling, or
+    // another coin's fee share arriving in the Central Igloo's vault), the burn looks costly when
+    // it is not, and the signer refuses. Nothing was signed, so asking again a few seconds later,
+    // with a fresh transaction, is safe. A refusal that persists still stops the coin, as before.
+    let sent = await send();
+    for (let attempt = 1; attempt < BURN_SIGN_ATTEMPTS && sent.status === "SIGNING_REJECTED" && sent.error.includes(BURN_COST_REFUSAL); attempt++) {
+      ctx.logger.warn({ campaignId: c.id, roundId: round.id, attempt }, "burn refused on cost while the vault balance was moving; asking again");
+      await (ctx.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))))(BURN_SIGN_RETRY_MS);
+      sent = await send();
+    }
     await ctx.checkpoint?.("burn:broadcast");
     if (sent.status === "SIGNING_REJECTED") {
       await this.transition("DISTRIBUTING", "FAILED", "signer rejected burn", async (db) => {
