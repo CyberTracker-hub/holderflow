@@ -18,6 +18,8 @@ import type { FastifyInstance } from "fastify";
 import nacl from "tweetnacl";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "./app";
+import type { ApiDeps } from "./deps";
+import { creditFor, sweepResidents } from "./residents";
 import { MemoryCache, MemoryHub, MemoryQueue, memoryHealth } from "./memory";
 import { PinataMetadataStorage, sniffImage } from "./metadata";
 
@@ -28,6 +30,8 @@ const csrf = { "x-hf-csrf": "1" };
 
 let database: TestDatabase;
 let app: FastifyInstance;
+/** What the app was built with, for the parts of the API that run on a timer in production. */
+let apiDeps: ApiDeps;
 let ctx: EngineContext;
 let keys: MemoryKeyStore;
 let reader: LiteSvmChainReader;
@@ -90,7 +94,8 @@ async function boot() {
     sleep: async () => reader.advanceBlocks(200),
     logger: silentLogger,
   };
-  app = await buildApp({ env, ctx, nonces: new MemoryNonceStore(), queue, hub, cache: new MemoryCache(() => cacheClock.ms), metadata: null, health: memoryHealth, adminWallets: new Map([[owner.publicKey.toBase58(), "OWNER"], [operator.publicKey.toBase58(), "OPERATOR"]]), inactive: ["test"] });
+  apiDeps = { env, ctx, nonces: new MemoryNonceStore(), queue, hub, cache: new MemoryCache(() => cacheClock.ms), metadata: null, health: memoryHealth, adminWallets: new Map([[owner.publicKey.toBase58(), "OWNER"], [operator.publicKey.toBase58(), "OPERATOR"]]), inactive: ["test"] };
+  app = await buildApp(apiDeps);
 }
 
 /** Requests a challenge and signs it with the wallet, exactly as a browser wallet would. */
@@ -1148,5 +1153,129 @@ describe("IPFS metadata storage (Pinata request and response shape from their AP
     await expect(answering(401, {}).put(input)).rejects.toThrow(/HTTP 401/);
     await expect(answering(200, { data: {} }).put(input)).rejects.toThrow(/no content identifier/);
     await expect(answering(200, { data: { cid: "../../evil?x=<script>" } }).put(input)).rejects.toThrow(/no content identifier/);
+  });
+});
+
+describe("Igloo Residents", () => {
+  const HOUR = 3_600_000;
+  type Me = { resident: null | { number: number; label: string; rank: string; days: number; qualifiedSeconds: number; qualifies: boolean; pausedAt: string | null; wallet: string | null; showWallet: boolean; balance: string; cosmetics: Record<string, string>; achievements: Array<{ key: string }>; nextRank: { key: string; secondsLeft: number } | null }; balance: string; requiredBalance: string; qualifies: boolean };
+
+  it("adds time only between two checks that both found enough tokens", () => {
+    const at = new Date("2027-01-10T00:00:00.000Z");
+    const later = new Date(at.getTime() + 2 * HOUR);
+    expect(creditFor({ qualifies: true, lastCheckedAt: at }, later, 100n, 100n, 21_600)).toEqual({ seconds: 7_200, qualifies: true, change: null });
+    // A long silence between two checks counts up to the cap and no further.
+    expect(creditFor({ qualifies: true, lastCheckedAt: at }, new Date(at.getTime() + 48 * HOUR), 100n, 100n, 21_600).seconds).toBe(21_600);
+    expect(creditFor({ qualifies: true, lastCheckedAt: at }, later, 99n, 100n, 21_600)).toEqual({ seconds: 0, qualifies: false, change: "PAUSED" });
+    expect(creditFor({ qualifies: false, lastCheckedAt: at }, later, 100n, 100n, 21_600)).toEqual({ seconds: 0, qualifies: true, change: "RESUMED" });
+    expect(creditFor({ qualifies: false, lastCheckedAt: at }, later, 0n, 100n, 21_600)).toEqual({ seconds: 0, qualifies: false, change: null });
+    // A clock that went backwards adds nothing.
+    expect(creditFor({ qualifies: true, lastCheckedAt: later }, at, 100n, 100n, 21_600).seconds).toBe(0);
+  });
+
+  it("makes a holder a Resident, counts days on the server, pauses on a sale and keeps what was earned", async () => {
+    const holder = Keypair.generate();
+    const visitor = Keypair.generate();
+    let clock = new Date("2026-12-24T10:00:00.000Z");
+    ctx.now = () => clock;
+    const get = async (url: string, headers?: Record<string, string>) => app.inject({ method: "GET", url, headers });
+    const me = async (headers: Record<string, string>) => (await get("/v1/residents/me", headers)).json() as Me;
+    const sweepAfter = async (hours: number) => {
+      clock = new Date(clock.getTime() + hours * HOUR);
+      return sweepResidents(apiDeps);
+    };
+
+    // Closed until a main token is registered: nobody's balance is read.
+    ctx.central = { mainMint: null, shareBps: 3_000 };
+    expect((await get("/v1/residents/config")).json()).toMatchObject({ enabled: false, requiredBalance: null });
+    expect((await get("/v1/residents")).json()).toMatchObject({ error: { code: "RESIDENTS_CLOSED" } });
+
+    const { mint } = await createTestMint(reader, { supplyTo: holder.publicKey, supply: 250_000n * 10n ** 6n });
+    ctx.central = { mainMint: mint.toBase58(), shareBps: 3_000 };
+    expect((await registerCampaign(creator, mint.toBase58())).statusCode).toBe(201);
+    expect((await get("/v1/residents/config")).json()).toMatchObject({ enabled: true, mint: mint.toBase58(), decimals: 6, requiredBalance: "100000000000" });
+
+    // No session, no Resident. A wallet that holds too little is told what it holds and what it needs.
+    expect((await app.inject({ method: "POST", url: "/v1/residents", headers: csrf })).statusCode).toBe(401);
+    const theirs = await signIn(visitor);
+    const refused = await app.inject({ method: "POST", url: "/v1/residents", headers: theirs });
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json()).toMatchObject({ error: { code: "NOT_ENOUGH", details: { balance: "0", requiredBalance: "100000000000" } } });
+    expect(await me(theirs)).toMatchObject({ resident: null, balance: "0", qualifies: false });
+
+    let mine = await signIn(holder);
+    expect(await me(mine)).toMatchObject({ resident: null, balance: "250000000000", qualifies: true });
+    const joined = await app.inject({ method: "POST", url: "/v1/residents", headers: mine });
+    expect(joined.statusCode).toBe(200);
+    const first = (joined.json() as { resident: NonNullable<Me["resident"]> }).resident;
+    expect(first).toMatchObject({ number: 1, label: "Resident #0001", rank: "SNOWFLAKE", days: 0, qualifiedSeconds: 0, qualifies: true, wallet: holder.publicKey.toBase58(), showWallet: false, balance: "250000000000" });
+    expect(first.achievements.map((a) => a.key).sort()).toEqual(["FIRST_HUNDRED", "MOVED_IN", "WINTER_ARRIVAL"]);
+    // Asking again changes nothing: same Resident, same number.
+    expect(((await app.inject({ method: "POST", url: "/v1/residents", headers: mine })).json() as { resident: { number: number } }).resident.number).toBe(1);
+
+    // The public profile leaves the wallet address out until its owner chooses to show it.
+    expect((await get("/v1/residents/1")).json()).toMatchObject({ number: 1, wallet: null, rank: "SNOWFLAKE" });
+    expect((await get("/v1/residents/2")).statusCode).toBe(404);
+
+    // The look: only pieces the rank has unlocked, and only known slots.
+    const patch = (payload: Record<string, unknown>) => app.inject({ method: "PATCH", url: "/v1/residents/me", headers: mine, payload });
+    expect((await patch({ cosmetics: { hat: "crown" } })).json()).toMatchObject({ error: { code: "LOCKED" } });
+    expect((await patch({ cosmetics: { hat: "top-hat" } })).json()).toMatchObject({ error: { code: "LOCKED" } });
+    expect((await patch({ cosmetics: { cape: "red" } })).statusCode).toBe(400);
+    expect((await patch({ qualifiedSeconds: 9_999_999 })).statusCode).toBe(400);
+    expect((await patch({ cosmetics: { scarf: "none" }, showWallet: true })).json()).toMatchObject({ resident: { cosmetics: { scarf: "none", hat: "none" }, showWallet: true } });
+    expect((await get("/v1/residents/1")).json()).toMatchObject({ wallet: holder.publicKey.toBase58(), cosmetics: { scarf: "none" } });
+
+    // Time is counted between checks. A check that is not due yet does nothing.
+    expect(await sweepAfter(0)).toEqual({ checked: 0, paused: 0, resumed: 0 });
+    expect(await sweepAfter(2)).toEqual({ checked: 1, paused: 0, resumed: 0 });
+    expect((await get("/v1/residents/1")).json()).toMatchObject({ qualifiedSeconds: 7_200, days: 0 });
+    // Ten hours of silence count as six.
+    await sweepAfter(10);
+    expect((await get("/v1/residents/1")).json()).toMatchObject({ qualifiedSeconds: 28_800 });
+    for (let i = 0; i < 12; i++) await sweepAfter(6);
+    expect((await get("/v1/residents/1")).json()).toMatchObject({ qualifiedSeconds: 288_000, days: 3, rank: "EXPLORER", nextRank: { key: "BUILDER" } });
+    mine = await signIn(holder);
+    expect((await app.inject({ method: "PATCH", url: "/v1/residents/me", headers: mine, payload: { cosmetics: { hat: "beanie" } } })).json()).toMatchObject({ resident: { cosmetics: { hat: "beanie" } } });
+
+    // A sale below the line: the count stops, and the rank and the hat stay.
+    const account = getAssociatedTokenAddressSync(mint, holder.publicKey, true);
+    const setBalance = (amount: bigint) => {
+      const info = reader.svm.getAccount(account);
+      if (!info) throw new Error("the holder's token account is missing");
+      const data = Buffer.from(info.data);
+      data.writeBigUInt64LE(amount, 64);
+      reader.svm.setAccount(account, { ...info, data });
+    };
+    setBalance(1_000_000n);
+    expect(await sweepAfter(1)).toEqual({ checked: 1, paused: 1, resumed: 0 });
+    await sweepAfter(5);
+    const paused = (await me(mine)).resident!;
+    expect(paused).toMatchObject({ qualifies: false, qualifiedSeconds: 288_000, rank: "EXPLORER", balance: "1000000", cosmetics: { hat: "beanie" } });
+    expect(paused.pausedAt).toBe(new Date(clock.getTime() - 5 * HOUR).toISOString());
+
+    // Back over the line: the count starts again from the next check, not from the time away.
+    setBalance(100_000n * 10n ** 6n);
+    expect(await sweepAfter(1)).toEqual({ checked: 1, paused: 0, resumed: 1 });
+    await sweepAfter(1);
+    const back = (await me(mine)).resident!;
+    expect(back).toMatchObject({ qualifies: true, pausedAt: null, qualifiedSeconds: 291_600 });
+    expect(back.achievements.map((a) => a.key)).toContain("CAME_BACK");
+    expect(back.achievements.map((a) => a.key)).not.toContain("UNBROKEN_WEEK");
+
+    // A refresh right after a check reads nothing new and adds nothing.
+    const again = await app.inject({ method: "POST", url: "/v1/residents/me/refresh", headers: mine });
+    expect((again.json() as { resident: { qualifiedSeconds: number } }).resident.qualifiedSeconds).toBe(291_600);
+
+    expect((await get("/v1/residents?sort=newest")).json()).toMatchObject({ total: 1, holdingNow: 1, items: [{ number: 1, label: "Resident #0001" }] });
+    const history = await database.db.$queryRaw<Array<{ type: string }>>`SELECT "type" FROM "ResidentEvent" ORDER BY "id"`;
+    expect(history.map((h) => h.type)).toEqual(["JOINED", "PAUSED", "RESUMED"]);
+
+    // Switched off: the routes close and the timer reads nothing.
+    apiDeps.env.RESIDENTS_ENABLED = false;
+    expect((await get("/v1/residents/config")).json()).toMatchObject({ enabled: false });
+    expect((await get("/v1/residents/1")).statusCode).toBe(404);
+    expect(await sweepAfter(24)).toEqual({ checked: 0, paused: 0, resumed: 0 });
+    apiDeps.env.RESIDENTS_ENABLED = true;
   });
 });

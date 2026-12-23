@@ -588,3 +588,49 @@ model AdministrativeRole {
   createdAt DateTime      @default(now())
   revokedAt DateTime?
 }
+
+/// V2: an Igloo Resident. A wallet that signed in and held enough of the main token when
+/// checked. Cosmetic progress only. Read and written with raw SQL by the API.
+model Resident {
+  id               String    @id
+  wallet           String    @unique
+  number           Int       @unique @default(autoincrement())
+  joinedAt         DateTime
+  /// Seconds between two consecutive checks that both found enough tokens. Only ever grows.
+  qualifiedSeconds BigInt    @default(0)
+  qualifies        Boolean   @default(true)
+  lastBalance      Decimal   @default(0) @db.Decimal(40, 0)
+  lastCheckedAt    DateTime
+  pausedAt         DateTime?
+  pauses           Int       @default(0)
+  cosmetics        Json      @default("{}")
+  showWallet       Boolean   @default(false)
+
+  events       ResidentEvent[]
+  achievements ResidentAchievement[]
+
+  @@index([lastCheckedAt])
+  @@index([qualifiedSeconds])
+}
+
+model ResidentEvent {
+  id         BigInt   @id @default(autoincrement())
+  residentId String
+  resident   Resident @relation(fields: [residentId], references: [id], onDelete: Cascade)
+  /// JOINED, PAUSED or RESUMED.
+  type       String
+  balance    Decimal  @db.Decimal(40, 0)
+  required   Decimal  @db.Decimal(40, 0)
+  at         DateTime
+
+  @@index([residentId, at])
+}
+
+model ResidentAchievement {
+  residentId String
+  resident   Resident @relation(fields: [residentId], references: [id], onDelete: Cascade)
+  key        String
+  earnedAt   DateTime
+
+  @@id([residentId, key])
+}

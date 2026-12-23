@@ -157,3 +157,4 @@ export interface RefundJob {
 }
 
 export const RISK_DISCLOSURE_VERSION = "2026-11-28";
+export * from "./residents";

@@ -92,6 +92,17 @@ const EnvSchema = z.object({
   OPERATIONAL_RESERVE_SOL: solAmount("0.02"),
   /** Optional JSON list of {percent, title, description} for the Great Freeze page. The site's defaults apply when unset. Cosmetic only. */
   GREAT_FREEZE_MILESTONES: z.string().max(4000).optional(),
+  /** Igloo Residents (cosmetic). Off = the routes answer "not open" and nobody's balance is read. */
+  RESIDENTS_ENABLED: z
+    .enum(["true", "false", "1", "0"])
+    .default("true")
+    .transform((v) => v === "true" || v === "1"),
+  /** Whole main-token units a wallet must hold to be a Resident and for its days to count. Applied at every check. */
+  RESIDENT_MIN_TOKENS: z.string().regex(/^\d{1,15}$/).default("100000"),
+  /** How often each Resident's balance is read again. */
+  RESIDENT_CHECK_SECONDS: z.coerce.number().int().min(60).max(86_400).default(900),
+  /** The most holding time one check can add: a longer silence between two checks is not counted in full. */
+  RESIDENT_MAX_CREDIT_SECONDS: z.coerce.number().int().min(60).max(86_400).default(21_600),
   MAX_PRIORITY_FEE_MICROLAMPORTS: z.coerce.number().int().min(0).default(200_000),
 
   API_PORT: z.coerce.number().int().default(4000),

@@ -5,8 +5,9 @@ import { Queue } from "bullmq";
 import { join } from "node:path";
 import pino from "pino";
 import { buildApp } from "./app";
-import type { EventHub, JobQueue } from "./deps";
+import type { ApiDeps, EventHub, JobQueue } from "./deps";
 import { LocalDevMetadataStorage, PinataMetadataStorage } from "./metadata";
+import { sweepResidents } from "./residents";
 
 const env = loadEnv();
 const logger = pino({ level: env.LOG_LEVEL, base: { service: "api" } });
@@ -62,7 +63,7 @@ const metadata = env.PINATA_JWT
     : null;
 if (!metadata) runtime.inactive.push("metadata storage: none configured for this environment; launches need a user-supplied metadata URI");
 
-const app = await buildApp({
+const deps: ApiDeps = {
   env,
   ctx: runtime.ctx,
   nonces: new RedisNonceStore(runtime.redis),
@@ -80,14 +81,34 @@ const app = await buildApp({
   adminWallets: parseAdminWallets(env.ADMIN_WALLETS),
   inactive: runtime.inactive,
   logger: true,
-});
+};
+const app = await buildApp(deps);
 
 await app.listen({ port: env.API_PORT, host: "0.0.0.0" });
 logger.info({ network: env.NEXT_PUBLIC_SOLANA_NETWORK, inactive: runtime.inactive }, "api started");
 
+// Residents: read each Resident's balance again on a timer. Read-only towards Solana; a
+// failed pass is logged and the next one picks up where it left off.
+let sweeping = false;
+const residentTimer = env.RESIDENTS_ENABLED
+  ? setInterval(() => {
+      if (sweeping) return;
+      sweeping = true;
+      sweepResidents(deps)
+        .then((result) => {
+          if (result.checked) logger.info(result, "residents checked");
+        })
+        .catch((error: unknown) => logger.warn({ error: String(error) }, "resident check failed"))
+        .finally(() => {
+          sweeping = false;
+        });
+    }, 60_000)
+  : null;
+
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     void (async () => {
+      if (residentTimer) clearInterval(residentTimer);
       await app.close();
       await Promise.all([queues.deposits.close(), queues.rounds.close(), queues.refunds.close()]);
       subscriber.disconnect();
