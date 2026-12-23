@@ -447,6 +447,24 @@ switched on, in which order, is in `docs/PAIRING.md` under "Switching it on".
   vault keeps collecting, buying and burning, and every site-wide total, the creator's page and
   the central igloo's contributor list still count it. The main token cannot be hidden. Tested in
   the API suite; not yet used on mainnet.
+- **Seven site features (2026-12-23)**, all read-only and none touching a vault:
+  - *Holiday look*: falling snow and a string of lights on every igloo from 23 December to
+    1 January (UTC), then off by itself. A visitor can switch it off (footer); it does not run
+    for visitors who asked for reduced motion.
+  - *The Race* (`/race`, `GET /v1/race/week`): blocks each coin's own vault built since Monday
+    00:00 UTC, last week's top three, and a share image. The main token is shown beside the race
+    and not ranked. Hidden coins are left out. There is no prize.
+  - *My Village* (`/my-village`): a visitor follows up to 30 igloos with a star. The list lives
+    in the visitor's browser only.
+  - *Notifications*: a browser notification when a followed igloo burns a block. It is raised by
+    the open page from the live event stream, so it arrives only while the site is open in a
+    tab; most phone browsers do not allow it. Push to a closed browser is **not built**.
+  - *Next purchase*: the coin page counts down to the earliest time the vault may buy again.
+  - *Block receipts* (`/coin/:mint/block/:n`, `GET /v1/tokens/:mint/blocks/:n`): one purchase
+    and its burn, with a share image and both transactions.
+  - *Burn calendar* (`GET /v1/tokens/:mint/burn-days`): the last 26 weeks, one square per UTC day.
+  The three endpoints are tested in the API suite. The pages were looked at in a local preview on
+  a computer and a phone width; they have not been used on the live site yet.
 - **Tests**: 364 automated tests, all passing (blockchain 121, engine 93, API 37, security 37,
   core 35, signer 16, database 13, config 7, analytics 5); `pnpm lint` 16/16; web build OK.
 - **Not verified**: real exchange routes (needs the server's Jupiter key; first checked when the

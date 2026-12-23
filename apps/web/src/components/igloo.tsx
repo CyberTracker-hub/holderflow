@@ -1,5 +1,7 @@
 "use client";
 
+import { HolidayLights } from "./holiday";
+import { StarButton } from "./watch";
 import { CX, DOME, DOOR, GROUND, RX, RY, SLOTS } from "@/lib/igloo-geometry";
 import { Address, EmptyState, ErrorState, Skeleton } from "@holderflow/ui";
 import { buttonStyles } from "@holderflow/ui/variants";
@@ -96,6 +98,7 @@ export function IglooFigure({ blocks, count, art = false, face = false, classNam
       <path d={`M${CX - DOOR} ${GROUND + 2}V${GROUND - 38}a${DOOR} ${DOOR} 0 0 1 ${2 * DOOR} 0V${GROUND + 2}Z`} fill="var(--color-flow-dim)" stroke="var(--color-ice-edge)" strokeWidth="3" strokeLinejoin="round" />
       <path d={`M${CX - 27} ${GROUND + 2}V${GROUND - 38}a27 27 0 0 1 54 0V${GROUND + 2}Z`} fill="var(--color-door)" />
       {face && <path d={`M${CX - 16} ${GROUND - 26}a5.5 5.5 0 0 1 11 0M${CX + 5} ${GROUND - 26}a5.5 5.5 0 0 1 11 0`} fill="none" stroke="var(--color-dome)" strokeWidth="3" strokeLinecap="round" />}
+      <HolidayLights />
     </svg>
   );
 }
@@ -445,25 +448,29 @@ function nextBlockPercent(c: CampaignSummary): number | null {
   return Number(have >= need ? 100n : (have * 100n) / need);
 }
 
-/** One coin in the village. */
+/** One coin in the village. The star sits beside the link, not inside it: a button inside a link cannot be reached properly with a keyboard. */
 export function IglooCard({ c }: { c: CampaignSummary }) {
   const percent = nextBlockPercent(c);
   const blocks = c.blocksBuilt ?? 0;
+  const name = c.symbol ? `$${c.symbol}` : (c.name ?? "Unnamed");
   return (
-    <Link href={`/coin/${c.mint}`} className="flex min-w-0 flex-col items-center rounded-[26px] border-2 border-line bg-surface px-6 py-6 text-center transition-colors hover:border-flow">
-      <IglooFigure count={blocks} className="h-24" label={`${blocks} block${blocks === 1 ? "" : "s"} built.`} />
-      <p className="display mt-3 max-w-full truncate text-2xl">{c.symbol ? `$${c.symbol}` : (c.name ?? "Unnamed")}</p>
-      <div className="mt-3 flex w-full items-center gap-3" title="SOL in the vault against the minimum it needs for its next purchase">
-        <div className="h-3 flex-1 overflow-hidden rounded-full bg-line-soft" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? 0} aria-label="Stockpile towards the next block">
-          <div className="h-full rounded-full bg-[var(--color-ice-edge)]" style={{ width: `${percent ?? 0}%` }} />
+    <div className="relative min-w-0">
+      <Link href={`/coin/${c.mint}`} className="flex h-full min-w-0 flex-col items-center rounded-[26px] border-2 border-line bg-surface px-6 py-6 text-center transition-colors hover:border-flow">
+        <IglooFigure count={blocks} className="h-24" label={`${blocks} block${blocks === 1 ? "" : "s"} built.`} />
+        <p className="display mt-3 max-w-full truncate text-2xl">{name}</p>
+        <div className="mt-3 flex w-full items-center gap-3" title="SOL in the vault against the minimum it needs for its next purchase">
+          <div className="h-3 flex-1 overflow-hidden rounded-full bg-line-soft" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? 0} aria-label="Stockpile towards the next block">
+            <div className="h-full rounded-full bg-[var(--color-ice-edge)]" style={{ width: `${percent ?? 0}%` }} />
+          </div>
+          <span className="tabular w-11 text-right font-semibold">{percent === null ? "—" : `${percent}%`}</span>
         </div>
-        <span className="tabular w-11 text-right font-semibold">{percent === null ? "—" : `${percent}%`}</span>
-      </div>
-      <p className="mt-1 text-xs text-muted">
-        to the next block · {fmtCount(blocks)} built{c.lastRoundAt ? ` · last ${timeAgo(c.lastRoundAt)}` : ""}
-      </p>
-      <span className="mt-4 rounded-full bg-sky-dim px-4 py-1.5 font-semibold text-sky">{c.isMain ? "Central Igloo" : iglooState(c.state, blocks)}</span>
-    </Link>
+        <p className="mt-1 text-xs text-muted">
+          to the next block · {fmtCount(blocks)} built{c.lastRoundAt ? ` · last ${timeAgo(c.lastRoundAt)}` : ""}
+        </p>
+        <span className="mt-4 rounded-full bg-sky-dim px-4 py-1.5 font-semibold text-sky">{c.isMain ? "Central Igloo" : iglooState(c.state, blocks)}</span>
+      </Link>
+      <StarButton mint={c.mint} name={name} className="absolute top-2.5 right-2.5" />
+    </div>
   );
 }
 

@@ -4,7 +4,7 @@ import { brand } from "@holderflow/config/branding";
 import type { RealtimeEvent } from "@holderflow/types";
 import { Logo, cn, shortAddress } from "@holderflow/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bell, Menu, Search, X } from "lucide-react";
+import { Bell, Menu, Search, Star, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useState, type FormEvent } from "react";
@@ -12,13 +12,17 @@ import { API_URL, BURNS, NETWORK, PAYS_HOLDERS, api, solscanTx } from "@/lib/api
 import { EVENT_LABEL, fmtSol, timeAgo } from "@/lib/format";
 import { useLiveEvents, useNow, type LiveStatus } from "@/lib/hooks";
 import type { ActivityItem, Health } from "@/lib/types";
+import { useWatchlist } from "@/lib/watchlist";
+import { HolidayToggle } from "./holiday";
 import { WalletButton } from "./wallet-button";
+import { notifyBlock } from "./watch";
 
 // With buy-lock-burn nobody receives anything, so the pages about recipients are not linked.
 const LINKS: ReadonlyArray<readonly [string, string]> = BURNS
   ? [
       ["/", "Home"],
       ["/explore", "The Village"],
+      ["/race", "The Race"],
       ["/launch", "Build an Igloo"],
       ["/central", "Central Igloo"],
       ["/blueprint", "The Blueprint"],
@@ -170,8 +174,10 @@ export function Chrome() {
   const [live, setLive] = useState<RealtimeEvent[]>([]);
   const activity = useQuery({ queryKey: ["activity", "ticker"], queryFn: () => api<{ items: ActivityItem[] }>("/v1/activity?limit=20") });
 
+  const followed = useWatchlist().mints.length;
   const onEvent = useCallback(
     (event: RealtimeEvent) => {
+      notifyBlock(event);
       if (TICKER_TYPES.has(event.type)) {
         setLive((current) => [event, ...current].slice(0, 50));
         void client.invalidateQueries({ queryKey: ["activity"] });
@@ -200,7 +206,7 @@ export function Chrome() {
           <ul className="mx-auto hidden items-center gap-1 rounded-full border-2 border-line-soft px-2 py-1.5 xl:flex 2xl:px-3">
             {LINKS.slice(1).map(([href, label]) => (
               <li key={href}>
-                <Link href={href} aria-current={active(href) ? "page" : undefined} className={cn("block rounded-full px-4 py-2.5 text-base font-semibold whitespace-nowrap hover:bg-sky-dim 2xl:px-5 2xl:text-lg", active(href) && "bg-flow-dim text-sky")}>
+                <Link href={href} aria-current={active(href) ? "page" : undefined} className={cn("block rounded-full px-4 py-2.5 text-base font-semibold whitespace-nowrap hover:bg-sky-dim 2xl:text-[1.0625rem]", active(href) && "bg-flow-dim text-sky")}>
                   {label}
                 </Link>
               </li>
@@ -208,10 +214,14 @@ export function Chrome() {
           </ul>
           <div className="ml-auto flex shrink-0 items-center gap-1 md:gap-2 xl:ml-0">
             {X_HANDLE && (
-              <a href={brand.xUrl} target="_blank" rel="noreferrer noopener" className="hidden h-12 items-center rounded-full border-2 border-line px-5 text-base font-bold text-text hover:border-flow md:inline-flex 2xl:h-14 2xl:px-6 2xl:text-lg" aria-label={`${brand.name} on X: @${X_HANDLE}`}>
+              <a href={brand.xUrl} target="_blank" rel="noreferrer noopener" className="hidden h-12 items-center rounded-full border-2 border-line px-5 text-base font-bold text-text hover:border-flow md:inline-flex xl:hidden 2xl:inline-flex 2xl:h-14" aria-label={`${brand.name} on X: @${X_HANDLE}`}>
                 @{X_HANDLE}
               </a>
             )}
+            <Link href="/my-village" aria-label={`My Village: ${followed} ${followed === 1 ? "igloo" : "igloos"} followed`} title="My Village" className={cn("relative hidden size-12 place-items-center rounded-full border-2 border-line text-text hover:border-flow sm:grid 2xl:size-14", active("/my-village") && "border-flow bg-flow-dim text-sky")}>
+              <Star className={cn("size-5", followed > 0 && "fill-current text-flow")} aria-hidden />
+              {followed > 0 && <span className="tabular absolute -top-1.5 -right-1.5 grid min-w-5 place-items-center rounded-full bg-flow px-1 text-xs font-bold text-white">{followed}</span>}
+            </Link>
             <WalletButton />
             <button className="grid size-11 place-items-center rounded-full hover:bg-sky-dim xl:hidden" onClick={() => setMobile((m) => !m)} aria-label={mobile ? "Close menu" : "Open menu"} aria-expanded={mobile}>
               {mobile ? <X className="size-6" /> : <Menu className="size-6" />}
@@ -225,6 +235,9 @@ export function Chrome() {
                 {label}
               </Link>
             ))}
+            <Link href="/my-village" onClick={() => setMobile(false)} className={cn("rounded-full px-5 py-3 text-lg font-semibold hover:bg-sky-dim", active("/my-village") && "bg-flow-dim text-sky")}>
+              My Village{followed > 0 ? ` (${followed})` : ""}
+            </Link>
             {X_HANDLE && (
               <a href={brand.xUrl} target="_blank" rel="noreferrer noopener" className="rounded-full px-5 py-3 text-lg font-semibold hover:bg-sky-dim">
                 @{X_HANDLE} on X
@@ -301,6 +314,7 @@ export function Footer() {
             <Logo size={40} /> {brand.name}.
           </div>
           <p className="mt-3 max-w-[42ch]">{brand.tagline} {BURNS ? "Buying and burning does not guarantee a price or any return." : "Distribution does not guarantee trading activity, holders or price."} Nothing here is financial advice.</p>
+          <HolidayToggle />
           {X_HANDLE && (
             <p className="mt-3">
               <a href={brand.xUrl} target="_blank" rel="noreferrer noopener" className="font-semibold text-sky underline underline-offset-4">
@@ -311,7 +325,7 @@ export function Footer() {
         </div>
         {(BURNS
           ? [
-              ["Build", [["/launch", "Build an Igloo"], ["/register", "Register a coin"], ["/explore", "The Village"], ["/central", "Central Igloo"]]],
+              ["Build", [["/launch", "Build an Igloo"], ["/register", "Register a coin"], ["/explore", "The Village"], ["/race", "The Race"], ["/my-village", "My Village"], ["/central", "Central Igloo"]]],
               ["Mechanism", [["/blueprint", "The Blueprint"], ["/docs/igloo", "How an igloo is built"], ["/docs/fees", "Where the fees go"], ["/docs/security", "Security model"]]],
               ["Reference", [["/docs", "All documentation"], ["/docs/risks", "Risk disclosures"], ["/docs/privacy", "Privacy"], ["/docs/api", "API"]]],
             ]

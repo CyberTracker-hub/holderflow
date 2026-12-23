@@ -85,3 +85,49 @@
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+
+/* ─────────────── holiday look (23 Dec to 1 Jan, see lib/holiday.ts) ─────────────── */
+.holiday-flake {
+  position: absolute;
+  top: 0;
+  border-radius: 9999px;
+  background: var(--color-ice-edge);
+  animation-name: holiday-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+@keyframes holiday-fall {
+  from {
+    transform: translate3d(0, -4vh, 0);
+  }
+  to {
+    transform: translate3d(var(--drift, 0), 104vh, 0);
+  }
+}
+.holiday-bulb {
+  animation: holiday-twinkle 1.8s ease-in-out infinite;
+}
+@keyframes holiday-twinkle {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+/* Fewer flakes on a phone. */
+@media (max-width: 640px) {
+  .holiday-flake:nth-child(n + 20) {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .holiday-snow {
+    display: none;
+  }
+  .holiday-bulb {
+    animation: none;
+  }
+}

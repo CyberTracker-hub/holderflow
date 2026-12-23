@@ -365,3 +365,50 @@ export interface CentralContributors {
   coins: number;
   asOf: string;
 }
+
+/** One block of one coin: what a shared receipt is drawn from. */
+export interface BlockReceipt {
+  mint: string;
+  name: string | null;
+  symbol: string | null;
+  decimals: number;
+  isMain: boolean;
+  block: Round;
+  /** What this block burned, as millionths of the registered supply. Null until something has been burned. */
+  burnedPpm: string | null;
+  asOf: string;
+}
+
+/** The UTC days on which a coin's vault burned. A day without a burn is not in the list. */
+export interface BurnDays {
+  mint: string;
+  decimals: number;
+  from: string;
+  to: string;
+  timezone: "UTC";
+  days: Array<{ day: string; burns: number; amount: string }>;
+  asOf: string;
+}
+
+export interface RaceEntry {
+  rank: number;
+  mint: string;
+  name: string | null;
+  symbol: string | null;
+  blocks: number;
+  tokensBurned: string;
+  tokenDecimals: number;
+  lastBlockAt: string | null;
+}
+
+/** This week's race: blocks each coin's own vault has built since Monday 00:00 UTC. */
+export interface WeekRace {
+  week: { start: string; end: string };
+  items: RaceEntry[];
+  /** The main token, shown beside the race and not ranked in it. */
+  central: Omit<RaceEntry, "rank"> | null;
+  previous: { start: string; end: string; podium: RaceEntry[] };
+  coins: number;
+  note: string;
+  asOf: string;
+}

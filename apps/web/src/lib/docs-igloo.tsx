@@ -190,6 +190,7 @@ export const IGLOO_DOCS: IglooDocPage[] = [
           <li>A creator who signs in is identified by wallet address only. A session cookie keeps them signed in.</li>
           <li>Because nothing is handed out, no list of recipients or holders is collected.</li>
           <li>Operator actions and creator actions such as pausing are written to an audit log with the wallet that performed them.</li>
+          <li>My Village, the igloos a visitor follows, is kept in that visitor's own browser. The list is not sent to {B} and is not tied to a wallet. The same goes for the choice to be notified about new blocks and for switching the holiday look off.</li>
         </ul>
       </>
     ),
@@ -205,6 +206,9 @@ export const IGLOO_DOCS: IglooDocPage[] = [
 GET /v1/tokens                 every registered coin
 GET /v1/tokens/:mint           one coin: vault, fee split on chain, burned and locked amounts
 GET /v1/tokens/:mint/rounds    every purchase: price, line, seal or fracture, burn transaction
+GET /v1/tokens/:mint/blocks/:n one purchase on its own: the block's receipt
+GET /v1/tokens/:mint/burn-days the UTC days on which the vault burned, with count and amount
+GET /v1/race/week              blocks each coin's vault built since Monday 00:00 UTC
 GET /v1/activity               confirmed deposits, purchases and burns
 GET /v1/health                 service status and this deployment's settings
 GET /v1/events                 live stream (Server-Sent Events), including burn.confirmed`}</pre>

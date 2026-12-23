@@ -13,7 +13,9 @@ import { IGLOO_STATE, fmtBps, fmtCount, fmtDate, fmtSol, fmtToken, fmtUsdMicros,
 import { useNow, useSession } from "@/lib/hooks";
 import type { CampaignAnalytics, CampaignDetail, Page, Recipient, Round } from "@/lib/types";
 import { ShareIgloo, VerifyBox } from "@/components/igloo-extras";
+import { BurnCalendar } from "@/components/burn-calendar";
 import { LockFees } from "@/components/lock-fees";
+import { StarButton } from "@/components/watch";
 import { Blocks, IglooPanel } from "./igloo-view";
 
 interface Series {
@@ -398,9 +400,12 @@ export function Dashboard({ mint }: { mint: string }) {
             </Link>
           </p>
         </div>
-        <a href={`https://pump.fun/coin/${c.mint}`} target="_blank" rel="noreferrer noopener" className={buttonStyles({ variant: "secondary", size: "sm" })}>
-          Trade on Pump.fun <ExternalLink className="size-3.5" />
-        </a>
+        <div className="flex flex-wrap items-center gap-2">
+          {BURNS && <StarButton mint={c.mint} name={c.symbol ? `$${c.symbol}` : (c.name ?? "this coin")} variant="button" />}
+          <a href={`https://pump.fun/coin/${c.mint}`} target="_blank" rel="noreferrer noopener" className={buttonStyles({ variant: "secondary", size: "sm" })}>
+            Trade on Pump.fun <ExternalLink className="size-3.5" />
+          </a>
+        </div>
       </header>
 
       {c.warnings.length > 0 && (
@@ -423,6 +428,10 @@ export function Dashboard({ mint }: { mint: string }) {
           <section>
             <SectionHeading title="Blocks" description="Every purchase the vault made, whether it sealed or fractured, and the burn that followed. Straight from the ledger." />
             <Blocks mint={mint} decimals={c.decimals} pair={c.pair ?? null} />
+          </section>
+          <section>
+            <SectionHeading title="Burn calendar" description="The days on which this coin's vault burned, over the last 26 weeks." />
+            <BurnCalendar mint={mint} decimals={c.decimals} symbol={c.symbol} registeredAt={c.registeredAt} />
           </section>
           <ShareIgloo c={c} />
           <section>

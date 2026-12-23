@@ -473,6 +473,11 @@ describe("a coin paired with something other than SOL, shown from real rounds (T
     const rounds = await get(`/v1/tokens/${p.coin}/rounds?limit=10`);
     expect(rounds.items).toHaveLength(1);
     const [round] = rounds.items;
+    // The block's own receipt is the same row, with the burn as a share of the registered supply.
+    const receipt = await get(`/v1/tokens/${p.coin}/blocks/1`);
+    expect(receipt.block).toEqual(round);
+    expect(BigInt(receipt.block.burn.burned)).toBeGreaterThan(0n);
+    expect(receipt.burnedPpm).toMatch(/^\d+$/);
     // No SOL went to the purchase, and nothing in the pair token is written under a SOL field.
     expect(round).toMatchObject({ number: 1, status: "COMPLETED", solSpentLamports: "0", pair: { ...token, spent: "7000000" } });
     expect(round.burn).toMatchObject({ decision: "SEAL", line: null, price: null, pairLine: null, pairPrice: { quote: "7000000", tokens: round.tokensPurchased } });
@@ -813,6 +818,8 @@ describe("public data after a real round", () => {
 
     const rounds = (await app.inject({ method: "GET", url: `/v1/tokens/${MINT}/rounds` })).json();
     expect(rounds.items[0]).toMatchObject({ number: 1, status: "COMPLETED", recipients: 5 });
+    // One block on its own is the same row.
+    expect((await app.inject({ method: "GET", url: `/v1/tokens/${MINT}/blocks/1` })).json().block).toEqual(rounds.items[0]);
     expect(rounds.items[0].purchase.solscan).toContain("solscan.io/tx/");
     expect(rounds.items[0].selection.seed).toMatch(/^[0-9a-f]{64}$/);
 
@@ -905,9 +912,26 @@ describe("burn feed, igloo leaderboard and creator page", () => {
     expect(whileHidden.items).toEqual([]);
     expect(whileHidden.totals).toEqual({ burns: 1, coins: 1 });
     expect((await app.inject({ method: "GET", url: "/v1/igloos/leaderboard" })).json().items).toEqual([]);
+    expect((await app.inject({ method: "GET", url: "/v1/race/week" })).json().items).toEqual([]);
     expect((await app.inject({ method: "GET", url: "/v1/stats" })).json()).toMatchObject({ confirmedBurns: 1 });
     await database.db.systemConfiguration.delete({ where: { key: "listing.hiddenMints" } });
     cacheClock.ms += 60_000;
+
+    // The same block as a receipt, on the coin's burn calendar and in the week's race.
+    const receipt = (await app.inject({ method: "GET", url: `/v1/tokens/${MINT}/blocks/1` })).json();
+    // This fixture wrote the burn straight into the ledger, without the round's own decision record, so the receipt shows the purchase and no burn.
+    expect(receipt).toMatchObject({ mint: MINT, isMain: false, burnedPpm: null, block: { number: 1, status: "COMPLETED", tokensPurchased: "2000000", burn: null, purchase: null } });
+    expect((await app.inject({ method: "GET", url: `/v1/tokens/${MINT}/blocks/2` })).statusCode).toBe(404);
+    expect((await app.inject({ method: "GET", url: `/v1/tokens/${MINT}/blocks/0` })).statusCode).toBe(400);
+    const calendar = (await app.inject({ method: "GET", url: `/v1/tokens/${MINT}/burn-days` })).json();
+    expect(calendar).toMatchObject({ mint: MINT, timezone: "UTC", days: [{ day: new Date().toISOString().slice(0, 10), burns: 1, amount: ledger[0]!.total }] });
+    expect((await app.inject({ method: "GET", url: `/v1/tokens/${MINT}/burn-days?days=3` })).statusCode).toBe(400);
+    const race = (await app.inject({ method: "GET", url: "/v1/race/week" })).json();
+    expect(race.items).toEqual([expect.objectContaining({ rank: 1, mint: MINT, blocks: 1, tokensBurned: ledger[0]!.total })]);
+    expect(race).toMatchObject({ central: null, coins: 1, previous: { podium: [] } });
+    expect(new Date(race.week.start).getUTCDay()).toBe(1);
+    expect(new Date(race.week.start).getTime()).toBeLessThanOrEqual(Date.now());
+    expect(new Date(race.week.end).getTime() - new Date(race.week.start).getTime()).toBe(7 * 86_400_000);
     expect(supply).toBe("1000000000");
     // 2,000,000 of 1,000,000,000 is 0.2%: 2,000 millionths.
     expect(burns.items[0].supplyPpm).toBe("2000");

@@ -2,10 +2,12 @@
 
 import { Button, EmptyState, ErrorState, Figure, Skeleton, StatusBadge, Table, Td, Th } from "@holderflow/ui";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { ExternalLink } from "lucide-react";
+import { Clock, ExternalLink } from "lucide-react";
+import Link from "next/link";
 import { IglooLegend, LiveIgloo } from "@/components/igloo";
 import { api } from "@/lib/api";
 import { fmtCompactToken, fmtCount, fmtDate, fmtPair, fmtPpm, fmtSol, fmtToken, timeAgo } from "@/lib/format";
+import { useNow } from "@/lib/hooks";
 import { burnFigures } from "@/lib/supply";
 import type { CampaignDetail, Page, PairInfo, Round, RoundBurn } from "@/lib/types";
 
@@ -34,6 +36,50 @@ export function DecisionBadge({ burn }: { burn: RoundBurn }) {
       <span className={`size-1.5 rounded-full ${seal ? "bg-flow" : "bg-fracture"}`} aria-hidden />
       {seal ? "Seal" : "Fracture"}
     </span>
+  );
+}
+
+const clock = (seconds: number): string => {
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = seconds % 60;
+  return `${h > 0 ? `${h}:${String(m).padStart(2, "0")}` : m}:${String(s).padStart(2, "0")}`;
+};
+
+/**
+ * When the vault may buy next. The time comes from the campaign (`nextEligibleAt`): after every
+ * purchase the vault waits a set interval. Being past that time does not mean a purchase follows;
+ * the vault also has to hold enough for a block.
+ */
+export function NextPurchase({ c }: { c: CampaignDetail }) {
+  const now = useNow(1_000);
+  if (c.state === "CLOSED" || c.state === "PAUSED" || c.pauseRequested) return null;
+  const at = c.nextEligibleAt ? new Date(c.nextEligibleAt).getTime() : null;
+  const left = at === null ? null : Math.max(0, Math.ceil((at - now) / 1000));
+  const minutes = Math.round(Number(c.settings?.intervalSeconds ?? 900) / 60);
+  const buysWith = c.pair ? c.pair.symbol : "SOL";
+  return (
+    <div className="mt-3 flex items-center gap-4 rounded-lg border border-line bg-ink px-4 py-3" aria-label="Next purchase">
+      <Clock className="size-6 shrink-0 text-sky" aria-hidden />
+      <div className="min-w-0">
+        {left === null ? (
+          <p className="font-bold">No purchase yet</p>
+        ) : left > 0 ? (
+          <p className="font-bold">
+            Earliest next purchase in <span className="tabular text-xl text-sky" role="timer">{clock(left)}</span>
+          </p>
+        ) : (
+          <p className="font-bold">The wait since the last purchase is over</p>
+        )}
+        <p className="text-sm text-muted">
+          {left === null
+            ? `The vault makes its first purchase at a check after it holds enough ${buysWith} for a block.`
+            : left > 0
+              ? `At ${new Date(at!).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })} your time. The vault waits at least ${minutes} minutes after a purchase, and buys only when it holds enough ${buysWith} for a block.`
+              : `The vault buys at its next check if it holds enough ${buysWith} for a block. Until then nothing is bought.`}
+        </p>
+      </div>
+    </div>
   );
 }
 
@@ -96,6 +142,7 @@ export function IglooPanel({ c, now }: { c: CampaignDetail; now: number }) {
             : ""}
           What this vault burned and holds comes from the vault's ledger, which is checked against the chain after every transaction. The drawing shows the latest purchases, one block each.
         </p>
+        <NextPurchase c={c} />
         {(pair || others.length > 0 || exchangedSol) && (
           <div className="mt-3 rounded-lg border border-line bg-ink px-4 py-3 text-sm" aria-label="Pair tokens">
             {pair && own && (
@@ -169,7 +216,11 @@ export function Blocks({ mint, decimals, pair = null }: { mint: string; decimals
             const line = perMillion(inPair ? pairPricePerMillion(burn?.pairLine, decimals) : pricePerMillion(burn?.line, decimals));
             return (
               <tr key={r.id}>
-                <Td className="tabular">#{r.number}</Td>
+                <Td className="tabular">
+                  <Link href={`/coin/${mint}/block/${r.number}`} className="text-sky hover:underline" title="This block's receipt">
+                    #{r.number}
+                  </Link>
+                </Td>
                 <Td className="whitespace-nowrap text-muted">{fmtDate(r.completedAt ?? r.startedAt)}</Td>
                 <Td className="tabular text-right whitespace-nowrap">{inPair ? (inPair.spent === null ? "—" : fmtPair(inPair.spent, inPair, 6)) : fmtSol(r.solSpentLamports)}</Td>
                 <Td className="tabular text-right whitespace-nowrap">{fmtToken(r.tokensPurchased, decimals)}</Td>
@@ -199,6 +250,9 @@ export function Blocks({ mint, decimals, pair = null }: { mint: string; decimals
                         burn <ExternalLink className="size-3" />
                       </a>
                     )}
+                    <Link href={`/coin/${mint}/block/${r.number}`} className="text-xs text-sky hover:underline">
+                      receipt
+                    </Link>
                   </div>
                 </Td>
               </tr>

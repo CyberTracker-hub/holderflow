@@ -4,6 +4,7 @@ import { GeistSans } from "geist/font/sans";
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import { Chrome, Footer } from "@/components/chrome";
+import { Snow } from "@/components/holiday";
 import { Providers } from "@/components/providers";
 import "@fontsource/titan-one/400.css";
 import "@fontsource-variable/figtree/wght.css";
@@ -25,6 +26,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           Skip to content
         </a>
         <Providers>
+          <Snow />
           <Chrome />
           <main id="main">{children}</main>
           <Footer />

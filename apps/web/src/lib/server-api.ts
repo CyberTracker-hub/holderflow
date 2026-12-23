@@ -1,6 +1,6 @@
 import { API_URL } from "./api";
 import { burnFigures } from "./supply";
-import type { CampaignDetail } from "./types";
+import type { BlockReceipt, CampaignDetail, WeekRace } from "./types";
 
 /**
  * Where the site's own server reaches the API. Inside the deployment that is the API container
@@ -26,3 +26,19 @@ export async function fetchCoin(mint: string): Promise<CampaignDetail | null> {
 export function frozenPpm(c: Pick<CampaignDetail, "tokensBurned" | "supplyBurned" | "burnedByOthers" | "tokenSupply">): string | null {
   return burnFigures(c).ppm;
 }
+
+async function fetchJson<T>(path: string, revalidate: number): Promise<T | null> {
+  try {
+    const response = await fetch(`${SERVER_API_URL}${path}`, { next: { revalidate }, signal: AbortSignal.timeout(4_000) });
+    if (!response.ok) return null;
+    return (await response.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+/** One block of a coin, for its receipt page and image. Null when there is no such block or no answer in time. */
+export const fetchBlock = (mint: string, number: number): Promise<BlockReceipt | null> => fetchJson<BlockReceipt>(`/v1/tokens/${mint}/blocks/${number}`, 60);
+
+/** This week's race, for its page's link preview and image. */
+export const fetchRace = (): Promise<WeekRace | null> => fetchJson<WeekRace>("/v1/race/week", 60);

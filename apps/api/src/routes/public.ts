@@ -39,6 +39,14 @@ function partsPerMillion(part: bigint, whole: bigint): string | null {
   return whole > 0n ? ((part * 1_000_000n) / whole).toString() : null;
 }
 
+const WEEK_MS = 7 * 86_400_000;
+/** Monday 00:00 UTC of the week `now` falls in. */
+function weekStart(now: Date): Date {
+  const day = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
+  return day;
+}
+
 const DECISION_OF: Record<string, "SEAL" | "FRACTURE"> = { "igloo-seal-v1": "SEAL", "igloo-fracture-v1": "FRACTURE" };
 
 const WINDOW_MS = { "24h": 86_400_000, "7d": 7 * 86_400_000, "30d": 30 * 86_400_000 } as const;
@@ -491,6 +499,48 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
     };
   });
 
+  const ROUND_INCLUDE = {
+    swap: { select: { adapter: true, signature: true, priceImpactBps: true, status: true } },
+    transactions: { where: { kind: "DISTRIBUTION_BATCH", status: "CONFIRMED" }, select: { signature: true } },
+  } satisfies Prisma.DistributionRoundInclude;
+  type RoundRow = Prisma.DistributionRoundGetPayload<{ include: typeof ROUND_INCLUDE }>;
+
+  /** Rounds as the public pages show them: the list of a coin's blocks, and one block's receipt. */
+  const presentRounds = async (page: RoundRow[]) => {
+  const burnRows = page.length
+    ? await db.$queryRaw<Array<{ roundId: string; signature: string }>>(Prisma.sql`SELECT "roundId", "signature" FROM "BlockchainTransaction" WHERE "kind"::text = 'BURN' AND "status"::text = 'CONFIRMED' AND "roundId" IN (${Prisma.join(page.map((r) => r.id))})`)
+    : [];
+  const burnOf = new Map(burnRows.map((b) => [b.roundId, b.signature]));
+  // Rounds of a paired coin spent the pair token, not SOL: what each spent is in the pair-token books.
+  const pairOf = new Map(page.flatMap((r) => { const pair = (r.eligibleSnapshot as { pair?: { quoteMint: string; spend: string } } | null)?.pair; return pair ? [[r.id, pair] as const] : []; }));
+  const pairInfo = await pairTokenInfo(deps, [...pairOf.values()].map((p) => p.quoteMint));
+  const pairSpent = pairOf.size
+    ? new Map((await db.$queryRaw<Array<{ roundId: string; total: string }>>(Prisma.sql`SELECT "roundId", (-SUM("amount"))::text AS total FROM "QuoteLedgerEntry" WHERE "type" = 'SWAP_OUT' AND "roundId" IN (${Prisma.join([...pairOf.keys()])}) GROUP BY "roundId"`)).map((row) => [row.roundId, row.total.split(".")[0]!]))
+    : new Map<string, string>();
+    return page.map((r) => ({
+      /** Set on a round of a paired coin: the pair token, and how much of it the purchase spent (null until the purchase has landed). */
+      pair: pairOf.has(r.id) ? { ...pairInfo.get(pairOf.get(r.id)!.quoteMint)!, spent: pairSpent.get(r.id) ?? null } : null,
+      burn: burnDecision(r.eligibleSnapshot, burnOf.get(r.id) ?? null, network),
+      id: r.id,
+      number: r.number,
+      status: r.status,
+      startedAt: r.startedAt,
+      completedAt: r.completedAt,
+      solSpentLamports: r.solSpentLamports,
+      feesLamports: r.feesLamports,
+      rentLamports: r.rentLamports,
+      tokensPurchased: r.tokensPurchased,
+      tokensDistributed: r.tokensDistributed,
+      eligibleCount: r.eligibleCount,
+      recipients: r.confirmedRecipients,
+      amountPerRecipient: r.amountPerRecipient,
+      selection: r.selectionSeed ? { algorithm: r.selectionAlgorithm, seed: r.selectionSeed, eligibleSetHash: r.eligibleSetHash } : null,
+      note: r.error ?? r.deferReason,
+      purchase: r.swap && { adapter: r.swap.adapter, status: r.swap.status, priceImpactBps: r.swap.priceImpactBps, signature: r.swap.signature, solscan: r.swap.signature ? solscanTx(r.swap.signature, network) : null },
+      distributionTransactions: r.transactions.map((t) => ({ signature: t.signature, solscan: solscanTx(t.signature, network) })),
+    }));
+  };
+
   app.get("/v1/tokens/:mint/rounds", async (request) => {
     const { mint } = parse(MintParams, request.params);
     const query = parse(CursorQuery, request.query);
@@ -501,45 +551,61 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
       where: { campaignId: campaign.id, ...(cursor ? { OR: [{ startedAt: { lt: cursor.at } }, { startedAt: cursor.at, id: { lt: cursor.id } }] } : {}) },
       orderBy: [{ startedAt: "desc" }, { id: "desc" }],
       take: query.limit + 1,
-      include: { swap: { select: { adapter: true, signature: true, priceImpactBps: true, status: true } }, transactions: { where: { kind: "DISTRIBUTION_BATCH", status: "CONFIRMED" }, select: { signature: true } } },
+      include: ROUND_INCLUDE,
     });
     const page = rows.slice(0, query.limit);
     const last = page[page.length - 1];
-    const burnRows = page.length
-      ? await db.$queryRaw<Array<{ roundId: string; signature: string }>>(Prisma.sql`SELECT "roundId", "signature" FROM "BlockchainTransaction" WHERE "kind"::text = 'BURN' AND "status"::text = 'CONFIRMED' AND "roundId" IN (${Prisma.join(page.map((r) => r.id))})`)
-      : [];
-    const burnOf = new Map(burnRows.map((b) => [b.roundId, b.signature]));
-    // Rounds of a paired coin spent the pair token, not SOL: what each spent is in the pair-token books.
-    const pairOf = new Map(page.flatMap((r) => { const pair = (r.eligibleSnapshot as { pair?: { quoteMint: string; spend: string } } | null)?.pair; return pair ? [[r.id, pair] as const] : []; }));
-    const pairInfo = await pairTokenInfo(deps, [...pairOf.values()].map((p) => p.quoteMint));
-    const pairSpent = pairOf.size
-      ? new Map((await db.$queryRaw<Array<{ roundId: string; total: string }>>(Prisma.sql`SELECT "roundId", (-SUM("amount"))::text AS total FROM "QuoteLedgerEntry" WHERE "type" = 'SWAP_OUT' AND "roundId" IN (${Prisma.join([...pairOf.keys()])}) GROUP BY "roundId"`)).map((row) => [row.roundId, row.total.split(".")[0]!]))
-      : new Map<string, string>();
     return {
-      items: page.map((r) => ({
-        /** Set on a round of a paired coin: the pair token, and how much of it the purchase spent (null until the purchase has landed). */
-        pair: pairOf.has(r.id) ? { ...pairInfo.get(pairOf.get(r.id)!.quoteMint)!, spent: pairSpent.get(r.id) ?? null } : null,
-        burn: burnDecision(r.eligibleSnapshot, burnOf.get(r.id) ?? null, network),
-        id: r.id,
-        number: r.number,
-        status: r.status,
-        startedAt: r.startedAt,
-        completedAt: r.completedAt,
-        solSpentLamports: r.solSpentLamports,
-        feesLamports: r.feesLamports,
-        rentLamports: r.rentLamports,
-        tokensPurchased: r.tokensPurchased,
-        tokensDistributed: r.tokensDistributed,
-        eligibleCount: r.eligibleCount,
-        recipients: r.confirmedRecipients,
-        amountPerRecipient: r.amountPerRecipient,
-        selection: r.selectionSeed ? { algorithm: r.selectionAlgorithm, seed: r.selectionSeed, eligibleSetHash: r.eligibleSetHash } : null,
-        note: r.error ?? r.deferReason,
-        purchase: r.swap && { adapter: r.swap.adapter, status: r.swap.status, priceImpactBps: r.swap.priceImpactBps, signature: r.swap.signature, solscan: r.swap.signature ? solscanTx(r.swap.signature, network) : null },
-        distributionTransactions: r.transactions.map((t) => ({ signature: t.signature, solscan: solscanTx(t.signature, network) })),
-      })),
+      items: await presentRounds(page),
       nextCursor: rows.length > query.limit && last ? encodeCursor(last.startedAt, last.id) : null,
     };
+  });
+
+  /** One block of one coin: the purchase and what became of it. A shared receipt is drawn from this. */
+  app.get("/v1/tokens/:mint/blocks/:number", async (request) => {
+    const { mint, number } = parse(MintParams.extend({ number: z.coerce.number().int().min(1).max(100_000_000) }), request.params);
+    const campaign = await db.campaign.findUnique({ where: { mint }, include: { token: true } });
+    if (!campaign || campaign.state === "DRAFT") throw notFound("Campaign");
+    const round = await db.distributionRound.findFirst({ where: { campaignId: campaign.id, number }, include: ROUND_INCLUDE });
+    if (!round) throw notFound("Block");
+    const [block] = await presentRounds([round]);
+    const burned = BigInt(block!.burn?.burned ?? "0");
+    return {
+      mint,
+      name: campaign.token.name,
+      symbol: campaign.token.symbol,
+      decimals: campaign.token.decimals,
+      isMain: mint === deps.ctx.central?.mainMint,
+      block: block!,
+      /** What this block burned, as millionths of the supply the coin had when it was registered. Null until something has been burned. */
+      burnedPpm: burned > 0n ? partsPerMillion(burned, decToBig(campaign.token.supply) ?? 0n) : null,
+      asOf: deps.ctx.now().toISOString(),
+    };
+  });
+
+  /** The days on which this coin's vault burned, for a calendar. Days are UTC days; a day without a burn is left out. */
+  app.get("/v1/tokens/:mint/burn-days", async (request) => {
+    const { mint } = parse(MintParams, request.params);
+    const query = parse(z.object({ days: z.coerce.number().int().min(7).max(371).default(182) }), request.query);
+    const campaign = await db.campaign.findUnique({ where: { mint }, include: { token: { select: { decimals: true } } } });
+    if (!campaign || campaign.state === "DRAFT") throw notFound("Campaign");
+    return cached(deps, `burn-days:${mint}:${query.days}`, 30, async () => {
+      const now = deps.ctx.now();
+      const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - (query.days - 1)));
+      const rows = await db.$queryRaw<Array<{ day: string; burns: number; amount: string }>>(
+        Prisma.sql`SELECT to_char("createdAt", 'YYYY-MM-DD') AS day, COUNT(*)::int AS burns, (-SUM("amount"))::text AS amount
+          FROM "LedgerEntry" WHERE "campaignId" = ${campaign.id} AND "type"::text = 'TOKEN_BURN' AND "createdAt" >= ${from} GROUP BY 1 ORDER BY 1`,
+      );
+      return {
+        mint,
+        decimals: campaign.token.decimals,
+        from: from.toISOString().slice(0, 10),
+        to: now.toISOString().slice(0, 10),
+        timezone: "UTC",
+        days: rows.map((r) => ({ day: r.day, burns: r.burns, amount: r.amount.split(".")[0]! })),
+        asOf: now.toISOString(),
+      };
+    });
   });
 
   app.get("/v1/tokens/:mint/recipients", async (request) => {
@@ -768,6 +834,52 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
   });
 
   /** The latest confirmed burns across every coin, newest first. Read from the ledger; nothing is estimated. */
+  /**
+   * This week's race: the blocks each coin's own vault has built since Monday 00:00 UTC.
+   * There is no prize, and nothing about price, volume or holders is part of it.
+   */
+  app.get("/v1/race/week", async () =>
+    cached(deps, "race-week", 20, async () => {
+      const now = deps.ctx.now();
+      const start = weekStart(now);
+      const previous = new Date(start.getTime() - WEEK_MS);
+      const campaigns = await db.campaign.findMany({ where: { state: PUBLIC_STATES, ...notHidden(await hiddenMints(deps)) }, include: { token: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 1_000 });
+      const ids = campaigns.map((c) => c.id);
+      const tally = async (from: Date, to: Date) => {
+        if (ids.length === 0) return [];
+        const [blocks, burned] = await Promise.all([
+          db.distributionRound.groupBy({ by: ["campaignId"], where: { campaignId: { in: ids }, selectionAlgorithm: { in: BLOCK_ALGORITHMS }, completedAt: { gte: from, lt: to } }, _count: { _all: true }, _max: { completedAt: true } }),
+          db.$queryRaw<Array<{ campaignId: string; total: string }>>(
+            Prisma.sql`SELECT "campaignId", (-SUM("amount"))::text AS total FROM "LedgerEntry" WHERE "type"::text = 'TOKEN_BURN' AND "createdAt" >= ${from} AND "createdAt" < ${to} AND "campaignId" IN (${Prisma.join(ids)}) GROUP BY "campaignId"`,
+          ),
+        ]);
+        const burnedOf = new Map(burned.map((b) => [b.campaignId, b.total.split(".")[0]!]));
+        const blocksOf = new Map(blocks.map((b) => [b.campaignId, b]));
+        return campaigns
+          .flatMap((c) => {
+            const row = blocksOf.get(c.id);
+            if (!row || row._count._all === 0) return [];
+            return [{ mint: c.mint, name: c.token.name, symbol: c.token.symbol, isMain: c.mint === deps.ctx.central?.mainMint, blocks: row._count._all, tokensBurned: burnedOf.get(c.id) ?? "0", tokenDecimals: c.token.decimals, lastBlockAt: row._max.completedAt, registeredAt: c.createdAt }];
+          })
+          // Most blocks first. A tie goes to the coin that got there first, then to the older coin.
+          .sort((a, b) => b.blocks - a.blocks || (a.lastBlockAt?.getTime() ?? 0) - (b.lastBlockAt?.getTime() ?? 0) || a.registeredAt.getTime() - b.registeredAt.getTime());
+      };
+      const rank = (rows: Awaited<ReturnType<typeof tally>>) => rows.filter((r) => !r.isMain).map(({ registeredAt: _registeredAt, isMain: _isMain, ...row }, index) => ({ rank: index + 1, ...row }));
+      const [thisWeek, lastWeek] = await Promise.all([tally(start, new Date(start.getTime() + WEEK_MS)), tally(previous, start)]);
+      const central = thisWeek.find((r) => r.isMain);
+      return {
+        week: { start: start.toISOString(), end: new Date(start.getTime() + WEEK_MS).toISOString() },
+        items: rank(thisWeek),
+        /** The main token, shown beside the race and not ranked in it: 30% of every other coin's creator fees goes to it. */
+        central: central ? { mint: central.mint, name: central.name, symbol: central.symbol, blocks: central.blocks, tokensBurned: central.tokensBurned, tokenDecimals: central.tokenDecimals, lastBlockAt: central.lastBlockAt } : null,
+        previous: { start: previous.toISOString(), end: start.toISOString(), podium: rank(lastWeek).slice(0, 3) },
+        coins: campaigns.filter((c) => c.mint !== deps.ctx.central?.mainMint).length,
+        note: "Counts the purchases each coin's own vault made in the week, Monday 00:00 UTC to the next Monday. A coin with no block this week is not listed. There is no prize. Price, trading volume and holder counts are not part of it, and a high place says nothing about a coin's future price.",
+        asOf: now.toISOString(),
+      };
+    }),
+  );
+
   app.get("/v1/burns", async (request) => {
     const query = parse(BurnsQuery, request.query);
     return cached(deps, `burns:${query.limit}`, 10, async () => {
