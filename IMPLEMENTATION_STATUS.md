@@ -474,3 +474,21 @@ switched on, in which order, is in `docs/PAIRING.md` under "Switching it on".
   from exchanges. Site-wide totals and explore cards still count SOL only.
 
 Details: `docs/PAIRING.md`, step 7.
+
+## V2 phase 2: Igloo Residents (2026-12-23; on branch `v2`, not deployed)
+
+- **What it is**: a wallet that signs in and holds at least `RESIDENT_MIN_TOKENS` (100,000 by
+  default) of the main token becomes a Resident with a number, a penguin, a rank and a pass.
+  Cosmetic only: no payout, nothing transferred, nothing locked.
+- **Counting**: the API process reads each Resident's balance from Solana about every 15
+  minutes. Time is added only between two checks that both found enough, at most 6 hours per
+  check. Too little pauses the count; counted time never goes down.
+- **Not proven**: what a wallet held between two checks. Only the associated token account is
+  read. One person can hold several Residents.
+- **Tested**: API suite (39 tests) covers moving in, counting, the cap, pause and return,
+  locked pieces and the off switch. Pages checked in a local preview with made-up sample
+  Residents. **Not tested**: connect, sign and "Become a Resident" with a real wallet in a
+  browser.
+- **Database**: migration `20261223000100_residents`, three new tables, nothing existing changed.
+
+Details: `docs/V2.md`.

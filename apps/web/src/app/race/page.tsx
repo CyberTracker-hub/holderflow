@@ -2,6 +2,7 @@ import { brand } from "@holderflow/config/branding";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { PageTitle } from "@/components/igloo-home";
+import { VillageNav } from "@/components/village-nav";
 import { BURNS } from "@/lib/api";
 import { fmtCount } from "@/lib/format";
 import { fetchRace } from "@/lib/server-api";
@@ -28,6 +29,9 @@ export default function RacePage() {
   return (
     <div className="container-page pt-10 pb-4">
       <PageTitle title="The Race" sub="Which igloo builds the most blocks this week." />
+      <div className="pt-7">
+        <VillageNav />
+      </div>
       <div className="pt-8">
         <Race />
       </div>

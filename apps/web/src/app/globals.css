@@ -166,3 +166,38 @@
     animation: none;
   }
 }
+
+/* Residents: the penguin on a Resident's own pass breathes and blinks. Small ones in lists stay still. */
+.penguin-bob {
+  animation: penguin-bob 3.6s ease-in-out infinite;
+}
+.penguin-blink {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: penguin-blink 5.2s linear infinite;
+}
+@keyframes penguin-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+@keyframes penguin-blink {
+  0%,
+  94%,
+  100% {
+    transform: scaleY(1);
+  }
+  97% {
+    transform: scaleY(0.1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .penguin-bob,
+  .penguin-blink {
+    animation: none;
+  }
+}

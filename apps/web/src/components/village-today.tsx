@@ -1,5 +1,6 @@
 "use client";
 
+import type { ResidentView } from "@holderflow/types";
 import { useQuery } from "@tanstack/react-query";
 import { Flag, Flame, Star } from "lucide-react";
 import Link from "next/link";
@@ -8,6 +9,7 @@ import { fmtCompactToken, fmtCount, fmtPpm, timeAgo } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
 import type { BurnFeed as BurnFeedData, GreatFreeze, WeekRace } from "@/lib/types";
 import { useWatchlist } from "@/lib/watchlist";
+import { Penguin, RANK_LOOK } from "./penguin";
 
 const nameOf = (e: { symbol: string | null; name: string | null }): string => (e.symbol ? `$${e.symbol}` : (e.name ?? "An igloo"));
 const CARD = "flex min-w-0 flex-col rounded-[22px] border-2 border-line bg-surface px-6 py-5 transition-colors hover:border-flow";
@@ -112,5 +114,29 @@ export function GreatFreezeBar() {
       </p>
       <p className="mt-1 text-xs text-muted">{data.note}</p>
     </section>
+  );
+}
+
+/**
+ * A doorway to the Residents from the front page: the newest penguins and how many have
+ * moved in. Draws nothing while Residents are closed or the list cannot be read.
+ */
+export function ResidentsTeaser() {
+  const list = useQuery({ queryKey: ["residents", "list", "newest", 4], queryFn: () => api<{ total: number; items: ResidentView[] }>("/v1/residents?sort=newest&limit=4"), staleTime: 60_000, retry: false });
+  if (!list.data) return null;
+  const { total, items } = list.data;
+  return (
+    <Link href="/residents" className="flex flex-col items-center gap-5 rounded-[26px] border-2 border-line bg-surface px-6 py-5 hover:border-flow sm:flex-row sm:px-8">
+      <span className="flex shrink-0 -space-x-3">
+        {(items.length ? items : [{ number: 1, cosmetics: RANK_LOOK.SNOWFLAKE }]).map((r) => (
+          <Penguin key={r.number} number={r.number} cosmetics={r.cosmetics} className="size-16 rounded-full border-[3px] border-surface" />
+        ))}
+      </span>
+      <span className="min-w-0 flex-1 text-center sm:text-left">
+        <span className="display block text-3xl">{total > 0 ? `${fmtCount(total)} ${total === 1 ? "Resident lives" : "Residents live"} in the Village` : "The Village is taking Residents"}</span>
+        <span className="mt-1 block text-lg text-muted">Hold the Village&apos;s token, move in, and your penguin grows with the days you stay. Cosmetic only.</span>
+      </span>
+      <span className="shrink-0 text-lg font-semibold text-sky">Meet the Residents</span>
+    </Link>
   );
 }

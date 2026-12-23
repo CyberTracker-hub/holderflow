@@ -328,7 +328,7 @@ export function Footer() {
         </div>
         {(BURNS
           ? [
-              ["Build", [["/launch", "Build an Igloo"], ["/register", "Register a coin"], ["/explore", "The Village"], ["/race", "The Race"], ["/my-village", "My Village"], ["/central", "Central Igloo"]]],
+              ["Build", [["/launch", "Build an Igloo"], ["/register", "Register a coin"], ["/explore", "The Village"], ["/race", "The Race"], ["/residents", "Residents"], ["/my-village", "My Village"], ["/central", "Central Igloo"]]],
               ["Mechanism", [["/blueprint", "The Blueprint"], ["/docs/igloo", "How an igloo is built"], ["/docs/fees", "Where the fees go"], ["/docs/security", "Security model"]]],
               ["Reference", [["/docs", "All documentation"], ["/docs/risks", "Risk disclosures"], ["/docs/privacy", "Privacy"], ["/docs/api", "API"]]],
             ]

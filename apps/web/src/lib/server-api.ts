@@ -1,3 +1,4 @@
+import type { ResidentView } from "@holderflow/types";
 import { API_URL } from "./api";
 import { burnFigures } from "./supply";
 import type { BlockReceipt, CampaignDetail, WeekRace } from "./types";
@@ -42,3 +43,6 @@ export const fetchBlock = (mint: string, number: number): Promise<BlockReceipt |
 
 /** This week's race, for its page's link preview and image. */
 export const fetchRace = (): Promise<WeekRace | null> => fetchJson<WeekRace>("/v1/race/week", 60);
+
+/** One Resident by number, for the profile page and its share image. */
+export const fetchResident = (number: number): Promise<ResidentView | null> => fetchJson<ResidentView>(`/v1/residents/${number}`, 30);

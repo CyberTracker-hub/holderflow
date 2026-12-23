@@ -209,6 +209,8 @@ GET /v1/tokens/:mint/rounds    every purchase: price, line, seal or fracture, bu
 GET /v1/tokens/:mint/blocks/:n one purchase on its own: the block's receipt
 GET /v1/tokens/:mint/burn-days the UTC days on which the vault burned, with count and amount
 GET /v1/race/week              blocks each coin's vault built since Monday 00:00 UTC
+GET /v1/residents              Residents: number, rank, days counted and look (cosmetic)
+GET /v1/residents/config       the balance a Resident must hold and how days are counted
 GET /v1/activity               confirmed deposits, purchases and burns
 GET /v1/health                 service status and this deployment's settings
 GET /v1/events                 live stream (Server-Sent Events), including burn.confirmed`}</pre>
