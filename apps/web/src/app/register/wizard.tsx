@@ -34,12 +34,11 @@ interface WizardState {
   set: (patch: Partial<Omit<WizardState, "set">>) => void;
 }
 
+/** The steps before anything has been entered. */
+const FRESH = { step: 0, mint: "", settings: DEFAULT_CAMPAIGN_SETTINGS, accepted: false, registered: null } satisfies Omit<WizardState, "set">;
+
 const useWizard = create<WizardState>((set) => ({
-  step: 0,
-  mint: "",
-  settings: DEFAULT_CAMPAIGN_SETTINGS,
-  accepted: false,
-  registered: null,
+  ...FRESH,
   set: (patch) => set(patch),
 }));
 
@@ -266,6 +265,20 @@ export function RegisterWizard({ initialMint }: { initialMint: string }) {
   const session = useSession();
   const prove = useProof();
   const [input, setInput] = useState(initialMint || w.mint);
+  // The steps are kept while the visitor moves around the site, so that a half-done registration
+  // is not lost. A link that names another coin (the launch form sends one after every launch)
+  // must start them again, or the page keeps showing the previous coin's last step.
+  useEffect(() => {
+    const state = useWizard.getState();
+    if (initialMint && initialMint !== state.mint) {
+      state.set({ ...FRESH });
+      setInput(initialMint);
+    }
+  }, [initialMint]);
+  const startOver = () => {
+    w.set({ ...FRESH });
+    setInput("");
+  };
   const validMint = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(w.mint);
   const preview = usePreview(w.mint, validMint && w.step >= 1 && w.step < 5);
   const address = wallet.publicKey?.toBase58() ?? null;
@@ -435,7 +448,18 @@ export function RegisterWizard({ initialMint }: { initialMint: string }) {
         </Panel>
       )}
 
-      {w.step === 5 && w.registered && <VaultStep registered={w.registered} mint={w.mint} />}
+      {w.step === 5 && w.registered && (
+        <>
+          <VaultStep registered={w.registered} mint={w.mint} />
+          <p className="mt-6 text-sm text-muted">
+            Have another coin?{" "}
+            <button type="button" onClick={startOver} className="font-semibold text-sky underline-offset-2 hover:underline">
+              Register another token
+            </button>
+            . This coin stays registered, and its lock button is also on its own page.
+          </p>
+        </>
+      )}
     </div>
   );
 }
