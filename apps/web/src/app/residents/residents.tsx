@@ -136,6 +136,9 @@ function Mine({ me, config }: { me: ResidentSelf; config: Config }) {
       <div className="flex flex-wrap items-center gap-3">
         <DownloadPfp number={me.number} cosmetics={me.cosmetics} />
         <ShareResident number={me.number} rank={me.rank} days={me.days} />
+        <Link href={`/wrapped?resident=${me.number}`} className={buttonStyles({ variant: "secondary" })}>
+          My Wrapped
+        </Link>
         <Link href={`/residents/${me.number}`} className={buttonStyles({ variant: "ghost" })}>
           Open my profile
         </Link>

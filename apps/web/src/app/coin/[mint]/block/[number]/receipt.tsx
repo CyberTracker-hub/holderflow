@@ -2,10 +2,11 @@
 
 import { Button } from "@holderflow/ui";
 import { buttonStyles } from "@holderflow/ui/variants";
-import { ArrowLeft, Award, Check, Copy, Download, ExternalLink } from "lucide-react";
+import { ArrowLeft, Check, Copy, Download, ExternalLink } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { fmtCompactToken, fmtPair, fmtPpm, fmtSol, fmtToken } from "@/lib/format";
+import { MilestoneArt } from "@/components/milestone-art";
 import { milestonesOf } from "@/lib/milestones";
 import type { BlockReceipt } from "@/lib/types";
 
@@ -59,8 +60,8 @@ export function Receipt({ r }: { r: BlockReceipt }) {
         {badges.length > 0 && (
           <ul className="mt-4 flex flex-wrap gap-2" aria-label="Milestones of this block">
             {badges.map((m) => (
-              <li key={m.code} title={m.note} className="inline-flex items-center gap-2 rounded-full border-2 border-flow bg-flow-dim px-4 py-1.5 font-semibold text-sky">
-                <Award className="size-4" aria-hidden /> {m.label}
+              <li key={m.code} title={m.note} className="inline-flex items-center gap-2.5 rounded-full border-2 border-flow bg-surface py-1 pr-5 pl-1 font-semibold text-sky">
+                <MilestoneArt code={m.code} size={40} /> {m.label}
               </li>
             ))}
           </ul>

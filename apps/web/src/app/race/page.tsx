@@ -6,6 +6,7 @@ import { VillageNav } from "@/components/village-nav";
 import { BURNS } from "@/lib/api";
 import { fmtCount } from "@/lib/format";
 import { fetchRace } from "@/lib/server-api";
+import { CommunityPickPanel, KingOfTheIgloo, RaceTrack } from "./extras";
 import { Race } from "./race";
 
 /** Rendered when asked for, not when the site is built: the standing changes all week, and at build time there is no API to read it from. */
@@ -32,8 +33,11 @@ export default function RacePage() {
       <div className="pt-7">
         <VillageNav />
       </div>
-      <div className="pt-8">
+      <div className="grid gap-10 pt-8">
+        <RaceTrack />
         <Race />
+        <KingOfTheIgloo />
+        <CommunityPickPanel />
       </div>
     </div>
   );

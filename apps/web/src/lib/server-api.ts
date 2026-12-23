@@ -2,6 +2,7 @@ import type { ResidentView } from "@holderflow/types";
 import { API_URL } from "./api";
 import { burnFigures } from "./supply";
 import type { BlockReceipt, CampaignDetail, WeekRace } from "./types";
+import type { WrappedIgloo, WrappedResident } from "./village-types";
 
 /**
  * Where the site's own server reaches the API. Inside the deployment that is the API container
@@ -46,3 +47,7 @@ export const fetchRace = (): Promise<WeekRace | null> => fetchJson<WeekRace>("/v
 
 /** One Resident by number, for the profile page and its share image. */
 export const fetchResident = (number: number): Promise<ResidentView | null> => fetchJson<ResidentView>(`/v1/residents/${number}`, 30);
+
+/** Wrapped: an igloo's or a Resident's story so far, for the Wrapped page's link preview and its share cards. */
+export const fetchWrappedIgloo = (mint: string): Promise<WrappedIgloo | null> => fetchJson<WrappedIgloo>(`/v1/wrapped/igloo/${mint}`, 60);
+export const fetchWrappedResident = (number: number): Promise<WrappedResident | null> => fetchJson<WrappedResident>(`/v1/wrapped/resident/${number}`, 60);

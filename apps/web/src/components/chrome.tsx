@@ -10,7 +10,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useState, type FormEvent } from "react";
 import { API_URL, BURNS, NETWORK, PAYS_HOLDERS, api, solscanTx } from "@/lib/api";
 import { EVENT_LABEL, fmtSol, timeAgo } from "@/lib/format";
-import { useLiveEvents, useNow, type LiveStatus } from "@/lib/hooks";
+import { type LiveStatus, useLiveEvents, useNow, useTabHiddenClass } from "@/lib/hooks";
 import type { ActivityItem, Health } from "@/lib/types";
 import { useLastVisit } from "@/lib/last-visit";
 import { useWatchlist } from "@/lib/watchlist";
@@ -178,6 +178,7 @@ export function Chrome() {
   const followed = useWatchlist().mints.length;
   // Read on every page, so that "while you were away" measures from the last time the site was open.
   useLastVisit();
+  useTabHiddenClass();
   const onEvent = useCallback(
     (event: RealtimeEvent) => {
       notifyBlock(event);
@@ -328,7 +329,7 @@ export function Footer() {
         </div>
         {(BURNS
           ? [
-              ["Build", [["/launch", "Build an Igloo"], ["/register", "Register a coin"], ["/explore", "The Village"], ["/race", "The Race"], ["/residents", "Residents"], ["/my-village", "My Village"], ["/central", "Central Igloo"]]],
+              ["Build", [["/launch", "Build an Igloo"], ["/register", "Register a coin"], ["/explore", "The Village"], ["/map", "Village Map"], ["/race", "The Race"], ["/residents", "Residents"], ["/battles", "Snowball Battles"], ["/great-freeze", "The Great Freeze"], ["/terminal", "Terminal"], ["/wrapped", "Wrapped"], ["/my-village", "My Village"], ["/central", "Central Igloo"]]],
               ["Mechanism", [["/blueprint", "The Blueprint"], ["/docs/igloo", "How an igloo is built"], ["/docs/fees", "Where the fees go"], ["/docs/security", "Security model"]]],
               ["Reference", [["/docs", "All documentation"], ["/docs/risks", "Risk disclosures"], ["/docs/privacy", "Privacy"], ["/docs/api", "API"]]],
             ]

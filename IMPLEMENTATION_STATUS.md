@@ -492,3 +492,21 @@ Details: `docs/PAIRING.md`, step 7.
 - **Database**: migration `20261223000100_residents`, three new tables, nothing existing changed.
 
 Details: `docs/V2.md`.
+
+## V2 phases 3 to 5: map, race, games, Terminal, Wrapped (2026-12-23; on branch `v2`, not deployed)
+
+- **Built**: Village Map with igloo levels, penguins and weather; the race as a snow track,
+  King of the Igloo and the Hall of Fame; the Community Pick (one vote per Resident per day);
+  Snowball Battles (three free snowballs a day, rolled on the server); the Terminal (1H to All);
+  Wrapped with share cards in three sizes; the Great Freeze page; drawings on milestone receipts.
+- **What they rest on**: recorded rounds and burns, and Residents. No vault, fee, burn or token
+  is changed, nothing is staked and nothing is paid out.
+- **Tested**: API suite (39 tests) covers each endpoint, including the refusals. Pages checked
+  in a local preview at desktop and phone width. **Not tested**: a real wallet in a browser,
+  the Playwright suite, anything on mainnet.
+- **Not built**: what the Great Freeze milestones open; a calendar of seasons; price, volume or
+  holder data (shown as unavailable).
+- **Database**: migration `20261223000200_village_games`, two new tables.
+
+Details: `docs/V2.md`.
+

@@ -211,6 +211,12 @@ GET /v1/tokens/:mint/burn-days the UTC days on which the vault burned, with coun
 GET /v1/race/week              blocks each coin's vault built since Monday 00:00 UTC
 GET /v1/residents              Residents: number, rank, days counted and look (cosmetic)
 GET /v1/residents/config       the balance a Resident must hold and how days are counted
+GET /v1/village/weather        the map's weather, from the last 24 hours of seals and fractures
+GET /v1/race/hall-of-fame      every finished week's winner (no prize)
+GET /v1/community-pick         today's Resident vote (cosmetic)
+GET /v1/battles                Snowball Battles today (free, cosmetic)
+GET /v1/terminal?window=24h    what every vault did in 1h, 6h, 24h, 7d, 30d or all
+GET /v1/wrapped/igloo/:mint    an igloo's story so far
 GET /v1/activity               confirmed deposits, purchases and burns
 GET /v1/health                 service status and this deployment's settings
 GET /v1/events                 live stream (Server-Sent Events), including burn.confirmed`}</pre>

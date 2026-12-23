@@ -214,7 +214,7 @@ function Item({ item }: { item: string }) {
   return null;
 }
 
-export function Penguin({ number, cosmetics, className, animate = false, label, size }: { number: number; cosmetics: ResidentCosmetics; className?: string; animate?: boolean; label?: string; size?: number }) {
+export function Penguin({ number, cosmetics, className, animate = false, label, size, bare = false }: { number: number; cosmetics: ResidentCosmetics; className?: string; animate?: boolean; label?: string; size?: number; bare?: boolean }) {
   const coat = COATS[number % 3]!;
   const flipper = FLIPPERS[number % 3]!;
   const tuft = Math.floor(number / 3) % 3;
@@ -222,7 +222,7 @@ export function Penguin({ number, cosmetics, className, animate = false, label, 
   const hooded = cosmetics.hat === "hood";
   return (
     <svg viewBox="0 0 240 240" width={size} height={size} xmlns="http://www.w3.org/2000/svg" role="img" aria-label={label ?? `The penguin of ${residentLabel(number)}.`} className={className}>
-      {Scene({ scene: cosmetics.scene })}
+      {!bare && Scene({ scene: cosmetics.scene })}
       <g transform="translate(12 -22) scale(0.9)">
         <ellipse cx="120" cy="252" rx="64" ry="8" fill={C.line} opacity="0.7" />
         <g className={animate ? "penguin-bob" : undefined}>
