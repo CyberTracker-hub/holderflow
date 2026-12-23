@@ -49,7 +49,7 @@ export default async function Image({ params }: { params: Promise<{ mint: string
       ]
     : [];
   const signature = burn?.signature ? `burn tx ${burn.signature.slice(0, 6)}...${burn.signature.slice(-6)}` : "";
-  const igloo = `data:image/svg+xml;base64,${Buffer.from(iglooSvg(r ? r.block.number : SLOTS.length)).toString("base64")}`;
+  const igloo = `data:image/svg+xml;base64,${Buffer.from(iglooSvg(r ? Math.max(1, r.built ?? r.block.number) : SLOTS.length)).toString("base64")}`;
 
   return new ImageResponse(
     (
@@ -66,7 +66,7 @@ export default async function Image({ params }: { params: Promise<{ mint: string
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 24 }}>
           <div style={{ display: "flex", flexDirection: "column", maxWidth: 560 }}>
             <div style={{ display: "flex", fontSize: 34, color: C.sky }}>{r ? title : ""}</div>
-            <div style={{ display: "flex", fontFamily: "Titan One", fontSize: r && r.block.number > 9999 ? 84 : 112, lineHeight: 1.05 }}>{r ? `Block #${r.block.number}` : title}</div>
+            <div style={{ display: "flex", fontFamily: "Titan One", fontSize: r ? (r.block.number > 9999 ? 72 : r.block.number > 999 ? 82 : r.block.number > 99 ? 90 : r.block.number > 9 ? 100 : 112) : 112, lineHeight: 1.05, whiteSpace: "nowrap" }}>{r ? `Block #${r.block.number}` : title}</div>
             <div style={{ display: "flex", flexDirection: "column", marginTop: 16, fontSize: 28, color: C.muted, lineHeight: 1.3 }}>
               {(r ? ["Bought with creator fees.", ...(burned ? ["Burned on-chain."] : []), when] : [brand.tagline]).map((line) => (
                 <div key={line} style={{ display: "flex" }}>

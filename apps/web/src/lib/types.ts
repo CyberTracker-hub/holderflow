@@ -374,6 +374,8 @@ export interface BlockReceipt {
   decimals: number;
   isMain: boolean;
   block: Round;
+  /** How many blocks the vault had built once this one was laid. */
+  built: number;
   /** What this block burned, as millionths of the registered supply. Null until something has been burned. */
   burnedPpm: string | null;
   asOf: string;

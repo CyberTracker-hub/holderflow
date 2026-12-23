@@ -568,7 +568,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
     if (!campaign || campaign.state === "DRAFT") throw notFound("Campaign");
     const round = await db.distributionRound.findFirst({ where: { campaignId: campaign.id, number }, include: ROUND_INCLUDE });
     if (!round) throw notFound("Block");
-    const [block] = await presentRounds([round]);
+    const [[block], built] = await Promise.all([presentRounds([round]), db.distributionRound.count({ where: { campaignId: campaign.id, selectionAlgorithm: { in: BLOCK_ALGORITHMS }, number: { lte: number } } })]);
     const burned = BigInt(block!.burn?.burned ?? "0");
     return {
       mint,
@@ -577,6 +577,8 @@ export function registerPublicRoutes(app: FastifyInstance, deps: ApiDeps): void 
       decimals: campaign.token.decimals,
       isMain: mint === deps.ctx.central?.mainMint,
       block: block!,
+      /** How many blocks the vault had built once this one was laid. Round numbers also count rounds that bought nothing, so this can be lower than the number. */
+      built,
       /** What this block burned, as millionths of the supply the coin had when it was registered. Null until something has been burned. */
       burnedPpm: burned > 0n ? partsPerMillion(burned, decToBig(campaign.token.supply) ?? 0n) : null,
       asOf: deps.ctx.now().toISOString(),

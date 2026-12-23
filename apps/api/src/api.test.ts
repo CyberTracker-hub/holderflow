@@ -476,6 +476,7 @@ describe("a coin paired with something other than SOL, shown from real rounds (T
     // The block's own receipt is the same row, with the burn as a share of the registered supply.
     const receipt = await get(`/v1/tokens/${p.coin}/blocks/1`);
     expect(receipt.block).toEqual(round);
+    expect(receipt.built).toBe(1);
     expect(BigInt(receipt.block.burn.burned)).toBeGreaterThan(0n);
     expect(receipt.burnedPpm).toMatch(/^\d+$/);
     // No SOL went to the purchase, and nothing in the pair token is written under a SOL field.
