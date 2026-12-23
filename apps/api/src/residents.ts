@@ -43,7 +43,7 @@ export interface ResidentToken {
   required: bigint;
 }
 
-interface Row {
+export interface ResidentRow {
   id: string;
   wallet: string;
   number: number;
@@ -67,7 +67,7 @@ interface AchievementRow {
 const COLUMNS = Prisma.sql`"id", "wallet", "number", "joinedAt", "qualifiedSeconds", "qualifies", "lastBalance"::text AS "lastBalance", "lastCheckedAt", "pausedAt", "pauses", "cosmetics", "showWallet"`;
 
 /** A timestamp as UTC wall time, whatever time zone the database session is in. */
-const ts = (date: Date): Prisma.Sql => Prisma.sql`CAST(${date.toISOString().slice(0, 23)} AS timestamp(3))`;
+export const ts = (date: Date): Prisma.Sql => Prisma.sql`CAST(${date.toISOString().slice(0, 23)} AS timestamp(3))`;
 
 /** The main token and the line, or null while Residents are off or no main token is registered. */
 export async function residentToken(deps: ApiDeps): Promise<ResidentToken | null> {
@@ -111,13 +111,13 @@ async function logEvent(deps: ApiDeps, residentId: string, type: "JOINED" | "PAU
   );
 }
 
-export async function findByWallet(deps: ApiDeps, wallet: string): Promise<Row | null> {
-  const rows = await deps.ctx.db.$queryRaw<Row[]>(Prisma.sql`SELECT ${COLUMNS} FROM "Resident" WHERE "wallet" = ${wallet}`);
+export async function findByWallet(deps: ApiDeps, wallet: string): Promise<ResidentRow | null> {
+  const rows = await deps.ctx.db.$queryRaw<ResidentRow[]>(Prisma.sql`SELECT ${COLUMNS} FROM "Resident" WHERE "wallet" = ${wallet}`);
   return rows[0] ?? null;
 }
 
-export async function findByNumber(deps: ApiDeps, number: number): Promise<Row | null> {
-  const rows = await deps.ctx.db.$queryRaw<Row[]>(Prisma.sql`SELECT ${COLUMNS} FROM "Resident" WHERE "number" = ${number}`);
+export async function findByNumber(deps: ApiDeps, number: number): Promise<ResidentRow | null> {
+  const rows = await deps.ctx.db.$queryRaw<ResidentRow[]>(Prisma.sql`SELECT ${COLUMNS} FROM "Resident" WHERE "number" = ${number}`);
   return rows[0] ?? null;
 }
 
@@ -125,9 +125,9 @@ export async function findByNumber(deps: ApiDeps, number: number): Promise<Row |
  * Records one balance observation. The update only lands if nobody else has checked this
  * Resident since `row` was read, so a sweep and a manual refresh cannot both add the same time.
  */
-export async function applyCheck(deps: ApiDeps, token: ResidentToken, row: Row, balance: bigint, now: Date): Promise<Row> {
+export async function applyCheck(deps: ApiDeps, token: ResidentToken, row: ResidentRow, balance: bigint, now: Date): Promise<ResidentRow> {
   const credit = creditFor(row, now, balance, token.required, deps.env.RESIDENT_MAX_CREDIT_SECONDS);
-  const updated = await deps.ctx.db.$queryRaw<Row[]>(Prisma.sql`
+  const updated = await deps.ctx.db.$queryRaw<ResidentRow[]>(Prisma.sql`
     UPDATE "Resident" SET
       "qualifiedSeconds" = "qualifiedSeconds" + ${credit.seconds},
       "qualifies" = ${credit.qualifies},
@@ -152,7 +152,7 @@ export async function applyCheck(deps: ApiDeps, token: ResidentToken, row: Row, 
 const inWinter = (now: Date): boolean => (now.getUTCMonth() === 11 && now.getUTCDate() >= 23) || (now.getUTCMonth() === 0 && now.getUTCDate() <= 1);
 
 /** Makes the signed-in wallet a Resident if Solana says it holds enough right now. Calling it again changes nothing. */
-export async function joinResident(deps: ApiDeps, token: ResidentToken, wallet: string, now: Date): Promise<Row> {
+export async function joinResident(deps: ApiDeps, token: ResidentToken, wallet: string, now: Date): Promise<ResidentRow> {
   const existing = await findByWallet(deps, wallet);
   if (existing) return existing;
   const balance = (await readBalances(deps, token, [wallet])).get(wallet) ?? 0n;
@@ -160,7 +160,7 @@ export async function joinResident(deps: ApiDeps, token: ResidentToken, wallet: 
     throw new HttpError(403, "NOT_ENOUGH", "This wallet holds too little of the main token to move in.", { balance: balance.toString(), requiredBalance: token.required.toString() });
   }
   const id = randomUUID();
-  const inserted = await deps.ctx.db.$queryRaw<Row[]>(Prisma.sql`
+  const inserted = await deps.ctx.db.$queryRaw<ResidentRow[]>(Prisma.sql`
     INSERT INTO "Resident" ("id", "wallet", "joinedAt", "lastBalance", "lastCheckedAt", "cosmetics")
     VALUES (${id}, ${wallet}, ${ts(now)}, CAST(${balance.toString()} AS decimal(40,0)), ${ts(now)}, CAST(${JSON.stringify(DEFAULT_COSMETICS)} AS jsonb))
     ON CONFLICT ("wallet") DO NOTHING
@@ -180,7 +180,7 @@ export async function joinResident(deps: ApiDeps, token: ResidentToken, wallet: 
 }
 
 /** Reads this Resident's balance from Solana and records it, unless it was read less than `minAgeSeconds` ago. */
-export async function refreshResident(deps: ApiDeps, token: ResidentToken, row: Row, now: Date, minAgeSeconds: number): Promise<Row> {
+export async function refreshResident(deps: ApiDeps, token: ResidentToken, row: ResidentRow, now: Date, minAgeSeconds: number): Promise<ResidentRow> {
   if (now.getTime() - row.lastCheckedAt.getTime() < minAgeSeconds * 1000) return row;
   const balance = (await readBalances(deps, token, [row.wallet])).get(row.wallet) ?? 0n;
   return applyCheck(deps, token, row, balance, now);
@@ -191,7 +191,7 @@ export async function sweepResidents(deps: ApiDeps, now: Date = deps.ctx.now(), 
   const token = await residentToken(deps);
   if (!token) return { checked: 0, paused: 0, resumed: 0 };
   const due = new Date(now.getTime() - deps.env.RESIDENT_CHECK_SECONDS * 1000);
-  const rows = await deps.ctx.db.$queryRaw<Row[]>(Prisma.sql`SELECT ${COLUMNS} FROM "Resident" WHERE "lastCheckedAt" <= ${ts(due)} ORDER BY "lastCheckedAt" ASC LIMIT ${limit}`);
+  const rows = await deps.ctx.db.$queryRaw<ResidentRow[]>(Prisma.sql`SELECT ${COLUMNS} FROM "Resident" WHERE "lastCheckedAt" <= ${ts(due)} ORDER BY "lastCheckedAt" ASC LIMIT ${limit}`);
   if (!rows.length) return { checked: 0, paused: 0, resumed: 0 };
   const balances = await readBalances(deps, token, rows.map((r) => r.wallet));
   let paused = 0;
@@ -212,7 +212,7 @@ export async function achievementsOf(deps: ApiDeps, ids: string[]): Promise<Map<
   return out;
 }
 
-export function presentResident(row: Row, achievements: AchievementRow[], own: boolean): ResidentView {
+export function presentResident(row: ResidentRow, achievements: AchievementRow[], own: boolean): ResidentView {
   const seconds = Number(row.qualifiedSeconds);
   const days = residentDays(seconds);
   const rank = rankForDays(days);
@@ -233,24 +233,24 @@ export function presentResident(row: Row, achievements: AchievementRow[], own: b
   };
 }
 
-export function presentSelf(row: Row, achievements: AchievementRow[], token: ResidentToken): ResidentSelf {
+export function presentSelf(row: ResidentRow, achievements: AchievementRow[], token: ResidentToken): ResidentSelf {
   return { ...presentResident(row, achievements, true), showWallet: row.showWallet, balance: row.lastBalance, requiredBalance: token.required.toString(), lastCheckedAt: row.lastCheckedAt.toISOString() };
 }
 
 export async function listResidents(deps: ApiDeps, sort: "longest" | "newest", limit: number, offset: number): Promise<{ total: number; holdingNow: number; items: ResidentView[] }> {
   const order = sort === "newest" ? Prisma.sql`"number" DESC` : Prisma.sql`"qualifiedSeconds" DESC, "number" ASC`;
   const [rows, counts] = await Promise.all([
-    deps.ctx.db.$queryRaw<Row[]>(Prisma.sql`SELECT ${COLUMNS} FROM "Resident" ORDER BY ${order} LIMIT ${limit} OFFSET ${offset}`),
+    deps.ctx.db.$queryRaw<ResidentRow[]>(Prisma.sql`SELECT ${COLUMNS} FROM "Resident" ORDER BY ${order} LIMIT ${limit} OFFSET ${offset}`),
     deps.ctx.db.$queryRaw<Array<{ total: number; holding: number }>>(Prisma.sql`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE "qualifies")::int AS holding FROM "Resident"`),
   ]);
   const achievements = await achievementsOf(deps, rows.map((r) => r.id));
   return { total: counts[0]?.total ?? 0, holdingNow: counts[0]?.holding ?? 0, items: rows.map((r) => presentResident(r, achievements.get(r.id) ?? [], false)) };
 }
 
-export async function saveLook(deps: ApiDeps, row: Row, change: { cosmetics?: Record<string, string>; showWallet?: boolean }): Promise<Row> {
+export async function saveLook(deps: ApiDeps, row: ResidentRow, change: { cosmetics?: Record<string, string>; showWallet?: boolean }): Promise<ResidentRow> {
   const rank = rankForDays(residentDays(Number(row.qualifiedSeconds))).key;
   const cosmetics = change.cosmetics ? cleanCosmetics({ ...cleanCosmetics(row.cosmetics, rank), ...change.cosmetics }, rank) : cleanCosmetics(row.cosmetics, rank);
-  const rows = await deps.ctx.db.$queryRaw<Row[]>(Prisma.sql`
+  const rows = await deps.ctx.db.$queryRaw<ResidentRow[]>(Prisma.sql`
     UPDATE "Resident" SET "cosmetics" = CAST(${JSON.stringify(cosmetics)} AS jsonb), "showWallet" = ${change.showWallet ?? row.showWallet}
     WHERE "id" = ${row.id} RETURNING ${COLUMNS}`);
   return rows[0] ?? row;

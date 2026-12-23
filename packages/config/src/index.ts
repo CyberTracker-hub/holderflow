@@ -103,6 +103,12 @@ const EnvSchema = z.object({
   RESIDENT_CHECK_SECONDS: z.coerce.number().int().min(60).max(86_400).default(900),
   /** The most holding time one check can add: a longer silence between two checks is not counted in full. */
   RESIDENT_MAX_CREDIT_SECONDS: z.coerce.number().int().min(60).max(86_400).default(21_600),
+  /** Counted holding time a Resident needs before it may vote in the Community Pick. Keeps a freshly funded wallet from voting. */
+  RESIDENT_VOTE_MIN_SECONDS: z.coerce.number().int().min(0).max(31_536_000).default(86_400),
+  /** Free snowballs each Resident may throw per UTC day in Snowball Battles. Cannot be bought. */
+  SNOWBALLS_PER_DAY: z.coerce.number().int().min(1).max(20).default(3),
+  /** Comma-separated V2 features to switch off: map, community-pick, battles, terminal, wrapped. */
+  V2_DISABLED_FEATURES: z.string().max(200).default(""),
   MAX_PRIORITY_FEE_MICROLAMPORTS: z.coerce.number().int().min(0).default(200_000),
 
   API_PORT: z.coerce.number().int().default(4000),

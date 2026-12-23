@@ -608,6 +608,8 @@ model Resident {
 
   events       ResidentEvent[]
   achievements ResidentAchievement[]
+  votes        CommunityVote[]
+  throws       SnowballThrow[]
 
   @@index([lastCheckedAt])
   @@index([qualifiedSeconds])
@@ -633,4 +635,32 @@ model ResidentAchievement {
   earnedAt   DateTime
 
   @@id([residentId, key])
+}
+
+/// V2: one Community Pick vote per Resident per UTC day ("YYYY-MM-DD"). Cosmetic.
+model CommunityVote {
+  residentId String
+  resident   Resident @relation(fields: [residentId], references: [id], onDelete: Cascade)
+  day        String
+  mint       String
+  createdAt  DateTime
+
+  @@id([residentId, day])
+  @@index([day, mint])
+}
+
+/// V2: a snowball thrown in Snowball Battles. Free and cosmetic; `slot` caps the day's throws.
+model SnowballThrow {
+  id         BigInt   @id @default(autoincrement())
+  residentId String
+  resident   Resident @relation(fields: [residentId], references: [id], onDelete: Cascade)
+  day        String
+  slot       Int
+  target     String
+  outcome    String
+  points     Int
+  createdAt  DateTime
+
+  @@unique([residentId, day, slot])
+  @@index([day, target])
 }

@@ -20,6 +20,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "./app";
 import type { ApiDeps } from "./deps";
 import { creditFor, sweepResidents } from "./residents";
+import { dice, outcomeOf } from "./routes/village";
 import { MemoryCache, MemoryHub, MemoryQueue, memoryHealth } from "./memory";
 import { PinataMetadataStorage, sniffImage } from "./metadata";
 
@@ -968,6 +969,22 @@ describe("burn feed, igloo leaderboard and creator page", () => {
     expect(status.purchaseStatus).toMatchObject({ requiredBalanceLamports: status.requiredBalanceLamports, cooldownSeconds: expect.any(Number) });
     expect(["GATHERING_FEES", "COOLDOWN_ACTIVE", "WAITING_FOR_NEXT_CHECK", "BURN_CONFIRMED", "TEMPORARILY_UNAVAILABLE"]).toContain(status.purchaseStatus.status);
     expect(typeof status.purchaseStatus.reason).toBe("string");
+
+    // V2: the same block as the Village's weather, in the Terminal and as the igloo's Wrapped.
+    expect((await app.inject({ method: "GET", url: "/v1/village/weather" })).json()).toMatchObject({ kind: "SNOW", seals: 1, fractures: 0, blocks: 1 });
+    const terminal = (await app.inject({ method: "GET", url: "/v1/terminal?window=24h" })).json();
+    expect(terminal.totals).toMatchObject({ igloos: 1, active: 1, blocks: 1, seals: 1, fractures: 0, burns: 1, solSpentLamports: (SOL / 2n).toString() });
+    expect(terminal.items).toEqual([expect.objectContaining({ mint: MINT, blocks: 1, seals: 1, solSpentLamports: (SOL / 2n).toString(), tokensBurned: "2000000", burnedPpm: "2000" })]);
+    // What this deployment has no source for is named, not filled in.
+    expect(terminal.unavailable.map((u: { key: string }) => u.key)).toEqual(["price", "volume", "holders"]);
+    expect((await app.inject({ method: "GET", url: "/v1/terminal?window=all" })).json().totals.blocks).toBe(1);
+    expect((await app.inject({ method: "GET", url: "/v1/terminal?window=2w" })).statusCode).toBe(400);
+    const wrapped = (await app.inject({ method: "GET", url: `/v1/wrapped/igloo/${MINT}` })).json();
+    expect(wrapped).toMatchObject({ mint: MINT, blocks: 1, seals: 1, fractures: 0, burns: 1, tokensBurned: "2000000", burnedPpm: "2000", biggestBurn: { amount: "2000000", block: 1 }, busiestDay: { blocks: 1 }, crowns: 0 });
+    expect((await app.inject({ method: "GET", url: `/v1/wrapped/igloo/${Keypair.generate().publicKey.toBase58()}` })).statusCode).toBe(404);
+
+    // No week has finished with a block in it, so nobody is King of the Igloo yet.
+    expect((await app.inject({ method: "GET", url: "/v1/race/hall-of-fame" })).json()).toMatchObject({ king: null, weeks: [], crowns: [] });
     expect(new Date(race.week.start).getUTCDay()).toBe(1);
     expect(new Date(race.week.start).getTime()).toBeLessThanOrEqual(Date.now());
     expect(new Date(race.week.end).getTime() - new Date(race.week.start).getTime()).toBe(7 * 86_400_000);
@@ -998,6 +1015,24 @@ describe("burn feed, igloo leaderboard and creator page", () => {
     expect(detail.vault.tokenAccount).toBe(getAssociatedTokenAddressSync(new PublicKey(MINT), new PublicKey(vaultAddress), true, new PublicKey(detail.tokenProgram)).toBase58());
     // So far every burn was the vault's own, and the chain agrees with its books.
     expect(detail).toMatchObject({ tokensBurned: "2000000", supplyNow: "998000000", supplyBurned: "2000000", burnedByOthers: "0", frozenPpm: "2000" });
+
+    // A block from the middle of last week: that week has a winner, and the winner wears the crown this week.
+    const monday = new Date();
+    monday.setUTCHours(0, 0, 0, 0);
+    monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
+    const lastWeek = new Date(monday.getTime() - 4 * 86_400_000);
+    await database.db.distributionRound.create({
+      data: { campaignId, number: 2, status: "COMPLETED", trigger: "TEST", availableLamports: SOL, budgetLamports: SOL / 4n, purchaseLamports: SOL / 4n, solSpentLamports: SOL / 4n, tokensPurchased: 1_000_000, eligibleCount: 0, plannedRecipients: 0, selectionAlgorithm: "igloo-fracture-v1", startedAt: lastWeek, completedAt: lastWeek },
+    });
+    cacheClock.ms += 120_000;
+    const hall = (await app.inject({ method: "GET", url: "/v1/race/hall-of-fame" })).json();
+    expect(hall.king).toMatchObject({ mint: MINT, blocks: 1 });
+    expect(hall.weeks).toEqual([expect.objectContaining({ start: new Date(monday.getTime() - 7 * 86_400_000).toISOString(), podium: [expect.objectContaining({ place: 1, mint: MINT, blocks: 1 })] })]);
+    expect(hall.crowns).toEqual([expect.objectContaining({ mint: MINT, crowns: 1 })]);
+    expect((await app.inject({ method: "GET", url: `/v1/wrapped/igloo/${MINT}` })).json()).toMatchObject({ blocks: 2, seals: 1, fractures: 1, crowns: 1, podiums: 1 });
+    // The last 24 hours are unchanged by a block from last week; the whole history counts it.
+    expect((await app.inject({ method: "GET", url: "/v1/terminal?window=24h" })).json().totals.blocks).toBe(1);
+    expect((await app.inject({ method: "GET", url: "/v1/terminal?window=all" })).json().totals).toMatchObject({ blocks: 2, fractures: 1 });
   });
 
   it("reports the supply that is really gone from Solana: the vault's burns and everyone else's, kept apart", async () => {
@@ -1213,6 +1248,14 @@ describe("Igloo Residents", () => {
     // Asking again changes nothing: same Resident, same number.
     expect(((await app.inject({ method: "POST", url: "/v1/residents", headers: mine })).json() as { resident: { number: number } }).resident.number).toBe(1);
 
+    // A second igloo to vote for and to throw at. A Resident with no counted day cannot vote yet.
+    expect((await registerCampaign()).statusCode).toBe(201);
+    const vote = (headers: Record<string, string>, mint: string) => app.inject({ method: "POST", url: "/v1/community-pick", headers, payload: { mint } });
+    const throwAt = (headers: Record<string, string>, target: string) => app.inject({ method: "POST", url: "/v1/battles/throw", headers, payload: { target } });
+    expect((await vote(mine, MINT)).json()).toMatchObject({ error: { code: "TOO_NEW" } });
+    expect((await vote(theirs, MINT)).json()).toMatchObject({ error: { code: "NOT_RESIDENT" } });
+    expect((await throwAt(theirs, MINT)).json()).toMatchObject({ error: { code: "NOT_RESIDENT" } });
+
     // The public profile leaves the wallet address out until its owner chooses to show it.
     expect((await get("/v1/residents/1")).json()).toMatchObject({ number: 1, wallet: null, rank: "SNOWFLAKE" });
     expect((await get("/v1/residents/2")).statusCode).toBe(404);
@@ -1238,6 +1281,34 @@ describe("Igloo Residents", () => {
     mine = await signIn(holder);
     expect((await app.inject({ method: "PATCH", url: "/v1/residents/me", headers: mine, payload: { cosmetics: { hat: "beanie" } } })).json()).toMatchObject({ resident: { cosmetics: { hat: "beanie" } } });
 
+    // The Community Pick: one vote a day, for a listed igloo that is not the main token.
+    expect((await get("/v1/features")).json()).toMatchObject({ residents: true, map: true, communityPick: true, battles: true, terminal: true, wrapped: true });
+    expect((await get("/v1/community-pick", mine)).json()).toMatchObject({ candidates: [{ mint: MINT }], tally: [], mine: { resident: true, vote: null, canVote: true } });
+    expect((await vote(mine, mint.toBase58())).statusCode).toBe(404);
+    expect((await app.inject({ method: "POST", url: "/v1/community-pick", headers: csrf, payload: { mint: MINT } })).statusCode).toBe(401);
+    expect((await vote(mine, MINT)).json()).toMatchObject({ vote: MINT });
+    expect((await vote(mine, MINT)).json()).toMatchObject({ error: { code: "ALREADY_VOTED" } });
+    const pick = (await get("/v1/community-pick", mine)).json();
+    expect(pick).toMatchObject({ votes: 1, tally: [{ mint: MINT, votes: 1 }], mine: { vote: MINT, canVote: false } });
+    expect(pick.day).toBe(clock.toISOString().slice(0, 10));
+
+    // Snowball Battles: three free snowballs a day, the result rolled by the server.
+    expect([0, 49, 50, 84, 85, 99].map((roll) => outcomeOf(roll).outcome)).toEqual(["HIT", "HIT", "SPLASH", "SPLASH", "MISS", "MISS"]);
+    const rolls = [10, 60, 95];
+    dice.roll = () => rolls.shift() ?? 0;
+    expect((await throwAt(mine, Keypair.generate().publicKey.toBase58())).statusCode).toBe(404);
+    expect((await throwAt(mine, MINT)).json()).toMatchObject({ outcome: "HIT", points: 2, slot: 1, left: 2 });
+    expect((await throwAt(mine, MINT)).json()).toMatchObject({ outcome: "SPLASH", points: 1, slot: 2, left: 1 });
+    expect((await throwAt(mine, mint.toBase58())).json()).toMatchObject({ outcome: "MISS", points: 0, slot: 3, left: 0 });
+    expect((await throwAt(mine, MINT)).json()).toMatchObject({ error: { code: "NO_SNOWBALLS" } });
+    // A client cannot send its own result.
+    expect((await app.inject({ method: "POST", url: "/v1/battles/throw", headers: mine, payload: { target: MINT, outcome: "HIT", points: 99 } })).statusCode).toBe(400);
+    const battle = (await get("/v1/battles", mine)).json();
+    expect(battle).toMatchObject({ snowballsPerDay: 3, snowed: [{ mint: MINT, hits: 2, throws: 2 }, { mint: mint.toBase58(), hits: 0, throws: 1 }], mine: { left: 0, canThrow: false } });
+    expect(battle.throwers).toEqual([expect.objectContaining({ points: 3, throws: 3, resident: expect.objectContaining({ number: 1, wallet: null }) })]);
+    // Wrapped never carries the wallet address, even where the profile shows it.
+    expect((await get("/v1/wrapped/resident/1")).json()).toMatchObject({ votes: 1, snowballs: 3, directHits: 1, snowPoints: 3, resident: { number: 1, wallet: null } });
+
     // A sale below the line: the count stops, and the rank and the hat stay.
     const account = getAssociatedTokenAddressSync(mint, holder.publicKey, true);
     const setBalance = (amount: bigint) => {
@@ -1250,6 +1321,10 @@ describe("Igloo Residents", () => {
     setBalance(1_000_000n);
     expect(await sweepAfter(1)).toEqual({ checked: 1, paused: 1, resumed: 0 });
     await sweepAfter(5);
+    // The next UTC day: yesterday's pick is on record, and a paused Resident can neither vote nor throw.
+    expect((await get("/v1/community-pick")).json()).toMatchObject({ tally: [], yesterday: { pick: { mint: MINT, votes: 1 } }, mine: null });
+    expect((await vote(mine, MINT)).json()).toMatchObject({ error: { code: "PAUSED" } });
+    expect((await throwAt(mine, MINT)).json()).toMatchObject({ error: { code: "PAUSED" } });
     const paused = (await me(mine)).resident!;
     expect(paused).toMatchObject({ qualifies: false, qualifiedSeconds: 288_000, rank: "EXPLORER", balance: "1000000", cosmetics: { hat: "beanie" } });
     expect(paused.pausedAt).toBe(new Date(clock.getTime() - 5 * HOUR).toISOString());
@@ -1272,6 +1347,11 @@ describe("Igloo Residents", () => {
     expect(history.map((h) => h.type)).toEqual(["JOINED", "PAUSED", "RESUMED"]);
 
     // Switched off: the routes close and the timer reads nothing.
+    apiDeps.env.V2_DISABLED_FEATURES = "battles, terminal";
+    expect((await get("/v1/features")).json()).toMatchObject({ battles: false, terminal: false, communityPick: true });
+    expect((await get("/v1/battles")).json()).toMatchObject({ error: { code: "FEATURE_OFF" } });
+    expect((await get("/v1/terminal")).statusCode).toBe(404);
+    apiDeps.env.V2_DISABLED_FEATURES = "";
     apiDeps.env.RESIDENTS_ENABLED = false;
     expect((await get("/v1/residents/config")).json()).toMatchObject({ enabled: false });
     expect((await get("/v1/residents/1")).statusCode).toBe(404);
