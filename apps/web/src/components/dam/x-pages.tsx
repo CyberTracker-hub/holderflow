@@ -186,7 +186,7 @@ function Books({ address, bigDam }: { address: string; bigDam: string | null }) 
     <section className="sheet mt-6 p-6" aria-label="On X Layer now">
       <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
         <h2 className="text-2xl">On X Layer now</h2>
-        <p className="tabular text-sm text-muted">{c.simulated ? "Simulated: a token that has never been traded" : `Read from the token's own contracts at ${clock(c.readAtMs)}`}</p>
+        <p className="tabular text-sm text-muted">{c.simulated ? (BigInt(c.sentToReceiverWei ?? "0") === 0n && BigInt(c.deadWei ?? "0") === 0n ? "Simulated: a token that has never been traded" : "Simulated: from the trades made in this demo") : `Read from the token's own contracts at ${clock(c.readAtMs)}`}</p>
       </div>
       {c.receiverIsBigDam === false && (
         <p className="mt-3 max-w-[70ch] border-l-4 border-warn pl-3 font-semibold" role="alert">
@@ -328,17 +328,22 @@ export function XTokenPage({ address }: { address: string }) {
         )}
       </section>
 
-      {!t.simulated && (
-        <section className="sheet mt-6 flex flex-wrap items-center justify-between gap-4 p-6" aria-label="Trade">
-          <div>
-            <h2 className="text-2xl">Trade it on Flap</h2>
-            <p className="mt-1 max-w-[56ch]">Buying and selling happen on Flap, where the token lives. DAM.FUN takes no part in a trade.</p>
-          </div>
-          <a href={flapTokenUrl(t.address)} target="_blank" rel="noreferrer" className={buttonStyles({ size: "lg" })}>
-            Open on Flap
-          </a>
-        </section>
-      )}
+      <section className="sheet mt-6 flex flex-wrap items-center justify-between gap-4 p-6" aria-label="Trade">
+        <div>
+          <h2 className="text-2xl">Trade it</h2>
+          <p className="mt-1 max-w-[56ch]">{t.simulated ? "Try a buy and a sell with a simulated wallet, and watch the tax being divided." : "The Terminal quotes Flap's curve and hands the order to your own wallet to sign. DAM.FUN holds no key and takes no part of a trade."}</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Link href={`/x/${t.address}?view=terminal`} className={buttonStyles({ size: "lg" })}>
+            Open the Terminal
+          </Link>
+          {!t.simulated && (
+            <a href={flapTokenUrl(t.address)} target="_blank" rel="noreferrer" className={buttonStyles({ variant: "secondary", size: "lg" })}>
+              Open on Flap
+            </a>
+          )}
+        </div>
+      </section>
     </div>
   );
 }

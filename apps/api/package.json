@@ -35,12 +35,12 @@
     "ioredis": "^5.8.2",
     "pino": "^10.1.0",
     "tsx": "^4.20.6",
+    "viem": "^2.58.15",
     "zod": "^4.1.12"
   },
   "devDependencies": {
     "@solana/spl-token": "^0.4.13",
     "bs58": "^6.0.0",
-    "tweetnacl": "^1.0.3",
-    "viem": "^2.58.15"
+    "tweetnacl": "^1.0.3"
   }
 }

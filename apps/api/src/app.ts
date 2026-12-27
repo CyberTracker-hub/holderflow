@@ -15,7 +15,8 @@ import { registerAuthRoutes } from "./routes/auth";
 import { registerCampaignRoutes } from "./routes/campaigns";
 import { registerDamRoutes, type DamApi } from "./routes/dam";
 import { registerDamV2Routes } from "./routes/damV2";
-import { registerXLayerRoutes, rpcLanded, rpcReads, uploadToFlap, type XLayerToken } from "./routes/xlayer";
+import { registerXLayerRoutes, rpcChain, rpcLanded, rpcReads, uploadToFlap, type XLayerApi, type XLayerToken } from "./routes/xlayer";
+import { registerXLayerV2Routes } from "./routes/xlayerV2";
 import { allowedOrigins, registerEventRoutes } from "./routes/events";
 import { registerLaunchRoutes } from "./routes/launch";
 import { registerPublicRoutes } from "./routes/public";
@@ -91,7 +92,7 @@ export async function buildApp(deps: ApiDeps): Promise<FastifyInstance> {
   // Whether the DAM engine may sign is decided in the worker; here it is only reported.
   const damSigning = damExecutionConfigured(deps.env);
   // DAM.FUN on X Layer: a register of launches, each read from the chain before it is listed. Signs nothing.
-  registerXLayerRoutes(app, {
+  const xApi: XLayerApi = {
     bigDam: deps.env.XLAYER_BIG_DAM_ADDRESS ?? null,
     simulated: false,
     store: {
@@ -113,7 +114,10 @@ export async function buildApp(deps: ApiDeps): Promise<FastifyInstance> {
     ...rpcReads(deps.env.XLAYER_RPC_URL),
     upload: (input) => uploadToFlap(input),
     now: () => deps.ctx.now().getTime(),
-  });
+  };
+  registerXLayerRoutes(app, xApi);
+  // V2 on X Layer: the curve, quotes and trades are read from Flap's Portal. An order is built here and signed in the trader's own wallet.
+  registerXLayerV2Routes(app, { x: xApi, chain: rpcChain(deps.env.XLAYER_RPC_URL), demo: null });
 
   const damStore = new CompositeDamStore(new PgDamStore(deps.ctx.db), legacy);
   const damApi: DamApi = {

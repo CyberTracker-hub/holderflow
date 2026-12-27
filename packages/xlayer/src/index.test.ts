@@ -241,3 +241,87 @@ describe("what a launched token says about itself", () => {
     await expect(readTokenFacts(both(), "not-an-address")).rejects.toThrow(LaunchError);
   });
 });
+
+describe("trading on Flap's curve", () => {
+  const TOKEN = getAddress("0x00000000000000000000000000000000aaaa7777");
+  const OKB = 10n ** 18n;
+
+  it("prices a buy with the native coin in and the token out, and a sell the other way", async () => {
+    const { PORTAL_TRADE_ABI, quoteRequest, decodeQuote } = await import("./index");
+    const buy = decodeFunctionData({ abi: PORTAL_TRADE_ABI, data: quoteRequest("BUY", TOKEN, OKB).data });
+    expect(buy.functionName).toBe("quoteExactInput");
+    expect(buy.args![0]).toEqual({ inputToken: zeroAddress, outputToken: TOKEN, inputAmount: OKB });
+    const sell = decodeFunctionData({ abi: PORTAL_TRADE_ABI, data: quoteRequest("SELL", TOKEN, 5n).data });
+    expect(sell.args![0]).toEqual({ inputToken: TOKEN, outputToken: zeroAddress, inputAmount: 5n });
+    expect(quoteRequest("BUY", TOKEN, OKB).to).toBe(FLAP_XLAYER.portal);
+    // The selectors are the ones Flap's documentation lists.
+    expect(quoteRequest("BUY", TOKEN, OKB).data.slice(0, 10)).toBe("0xfc847c2b");
+    expect(decodeQuote(encodeFunctionResult({ abi: PORTAL_TRADE_ABI, functionName: "quoteExactInput", result: 123n }))).toBe(123n);
+    expect(() => quoteRequest("BUY", TOKEN, 0n)).toThrow(LaunchError);
+    expect(() => quoteRequest("BUY", "nope", 1n)).toThrow(LaunchError);
+  });
+
+  it("sends a buy as one transaction with the amount as its value and the minimum inside it", async () => {
+    const { PORTAL_TRADE_ABI, tradeTransactions, minOutput } = await import("./index");
+    const min = minOutput(1_000_000n, 100);
+    expect(min).toBe(990_000n);
+    const { approve, swap } = tradeTransactions({ side: "BUY", token: TOKEN, inputAmount: OKB, minOutputAmount: min });
+    expect(approve).toBeNull();
+    expect(swap).toMatchObject({ to: FLAP_XLAYER.portal, value: OKB });
+    expect(swap.data.slice(0, 10)).toBe("0xef7ec2e7");
+    expect(decodeFunctionData({ abi: PORTAL_TRADE_ABI, data: swap.data }).args![0]).toEqual({ inputToken: zeroAddress, outputToken: TOKEN, inputAmount: OKB, minOutputAmount: min, permitData: "0x" });
+  });
+
+  it("asks for an approval of exactly what is sold, only when the allowance is short, and sends no value with a sell", async () => {
+    const { ERC20_ABI, tradeTransactions } = await import("./index");
+    const short = tradeTransactions({ side: "SELL", token: TOKEN, inputAmount: 500n, minOutputAmount: 1n, allowance: 499n });
+    expect(short.swap.value).toBe(0n);
+    expect(short.approve).toMatchObject({ to: TOKEN, value: 0n });
+    expect(decodeFunctionData({ abi: ERC20_ABI, data: short.approve!.data }).args).toEqual([FLAP_XLAYER.portal, 500n]);
+    expect(tradeTransactions({ side: "SELL", token: TOKEN, inputAmount: 500n, minOutputAmount: 1n, allowance: 500n }).approve).toBeNull();
+    expect(tradeTransactions({ side: "SELL", token: TOKEN, inputAmount: 500n, minOutputAmount: 1n }).approve).not.toBeNull();
+  });
+
+  it("refuses an order with no minimum, slippage out of range, or a minimum that rounds to nothing", async () => {
+    const { tradeTransactions, minOutput } = await import("./index");
+    expect(() => tradeTransactions({ side: "BUY", token: TOKEN, inputAmount: OKB, minOutputAmount: 0n })).toThrow(LaunchError);
+    expect(() => minOutput(100n, 10_000)).toThrow(LaunchError);
+    expect(() => minOutput(100n, -1)).toThrow(LaunchError);
+    expect(() => minOutput(0n, 100)).toThrow(LaunchError);
+    expect(() => minOutput(1n, 9_999)).toThrow(LaunchError);
+  });
+
+  it("reads a token's state from the Portal and works out the progress itself", async () => {
+    const { PORTAL_TRADE_ABI, readCurve } = await import("./index");
+    const state = { status: 1, reserve: 12n * OKB, circulatingSupply: 400n, price: 7n, tokenVersion: 6, r: 0n, h: 0n, k: 0n, dexSupplyThresh: 800n, quoteTokenAddress: zeroAddress as Address, nativeToQuoteSwapEnabled: false, extensionID: `0x${"00".repeat(32)}` as Hex, buyTaxRate: 500n, sellTaxRate: 300n, pool: zeroAddress as Address, progress: 999n, lpFeeProfile: 0, dexId: 0 };
+    const call = (result: typeof state): EthCall => async () => encodeFunctionResult({ abi: PORTAL_TRADE_ABI, functionName: "getTokenV8Safe", result });
+    expect(await readCurve(call(state), TOKEN)).toEqual({ status: "TRADABLE", reserve: 12n * OKB, circulatingSupply: 400n, dexSupplyThresh: 800n, buyTaxBps: 500, sellTaxBps: 300, pool: null, quoteIsNative: true, progressBps: 5_000 });
+    const pool = getAddress("0x00000000000000000000000000000000cccc0001");
+    expect(await readCurve(call({ ...state, status: 4, pool }), TOKEN)).toMatchObject({ status: "DEX", pool, progressBps: 10_000 });
+    // An unknown token reverts; a status this code does not know is not guessed at.
+    expect(await readCurve(async () => Promise.reject(new Error("TokenNotFound")), TOKEN)).toBeNull();
+    expect(await readCurve(call({ ...state, status: 9 }), TOKEN)).toBeNull();
+  });
+
+  it("finds one token's trades among the Portal's logs", async () => {
+    const { PORTAL_TRADE_ABI, TRADE_TOPICS, decodeTrades } = await import("./index");
+    const other = getAddress("0x00000000000000000000000000000000dddd7777");
+    const trader = getAddress("0x2222222222222222222222222222222222222222");
+    const log = (eventName: "TokenBought" | "TokenSold", token: Address, ts: bigint, tokens: bigint, eth: bigint, logIndex: number, address: string = FLAP_XLAYER.portal) => ({ address, topics: encodeEventTopics({ abi: PORTAL_TRADE_ABI, eventName }) as Hex[], data: encodeAbiParameters([{ type: "uint256" }, { type: "address" }, { type: "address" }, { type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "uint256" }], [ts, token, trader, tokens, eth, 3n, 9n]), transactionHash: `0x${String(logIndex).padStart(64, "0")}`, logIndex });
+    const logs = [log("TokenSold", TOKEN, 200n, 50n, 4n, 2), log("TokenBought", TOKEN, 100n, 1_000n, 10n, 1), log("TokenBought", other, 150n, 7n, 7n, 3), log("TokenBought", TOKEN, 300n, 1n, 1n, 4, "0x0000000000000000000000000000000000000001")];
+    const trades = decodeTrades(logs, TOKEN);
+    expect(trades.map((t) => [t.side, t.atMs, t.tokens, t.okb])).toEqual([["BUY", 100_000, 1_000n, 10n], ["SELL", 200_000, 50n, 4n]]);
+    expect(trades[0]).toMatchObject({ trader, fee: 3n, logIndex: 1 });
+    expect(TRADE_TOPICS).toEqual([encodeEventTopics({ abi: PORTAL_TRADE_ABI, eventName: "TokenBought" })[0], encodeEventTopics({ abi: PORTAL_TRADE_ABI, eventName: "TokenSold" })[0]]);
+    expect(decodeTrades([{ address: FLAP_XLAYER.portal, topics: ["0x00" as Hex], data: "0x" }], TOKEN)).toEqual([]);
+  });
+
+  it("follows the tax from volume to the three parts, with Flap's fee taken first", async () => {
+    const { simulateTax } = await import("./index");
+    expect(simulateTax({ volume: 1_000n * OKB, taxBps: 500, flapFeeBps: 0 })).toEqual({ tax: 50n * OKB, flapFee: 0n, burn: 20n * OKB, liquidity: 20n * OKB, bigDam: 10n * OKB, reconciles: true });
+    const withFee = simulateTax({ volume: 1_000n * OKB, taxBps: 500, flapFeeBps: 1_000 });
+    expect(withFee).toMatchObject({ tax: 50n * OKB, flapFee: 5n * OKB, burn: 18n * OKB, liquidity: 18n * OKB, bigDam: 9n * OKB, reconciles: true });
+    for (const volume of [1n, 7n, 999_999_999_999_999_937n]) expect(simulateTax({ volume, taxBps: 300, flapFeeBps: 777 }).reconciles).toBe(true);
+    expect(() => simulateTax({ volume: 1n, taxBps: 20_000, flapFeeBps: 0 })).toThrow(LaunchError);
+  });
+});

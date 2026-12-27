@@ -158,6 +158,18 @@ export async function sendFromWallet(from: string, tx: PreparedTx, gas: bigint):
   return (await wallet.request({ method: "eth_sendTransaction", params: [{ from, to: tx.to, data: tx.data, value: hex(tx.value), gas: hex((gas * 12n) / 10n) }] })) as string;
 }
 
+/** Waits until a sent transaction is in a block. True when it succeeded, false when it reverted; throws when it has not landed within about two minutes. */
+export async function waitForReceipt(hash: string, attempts = 60): Promise<boolean> {
+  const wallet = evmWallet();
+  if (!wallet) throw new Error("No EVM wallet was found in this browser.");
+  for (let i = 0; i < attempts; i++) {
+    const receipt = (await wallet.request({ method: "eth_getTransactionReceipt", params: [hash] }).catch(() => null)) as { status?: string } | null;
+    if (receipt?.status) return Number(receipt.status) === 1;
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+  }
+  throw new Error("The transaction has not landed yet. Look it up on the explorer before trying again.");
+}
+
 /** Reports a landed launch to the register, which reads it from the chain itself. Waits while the chain has not caught up. */
 export async function reportLaunch(hash: string, attempts = 40): Promise<XToken> {
   for (let i = 0; ; i++) {

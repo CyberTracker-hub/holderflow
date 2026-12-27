@@ -16,7 +16,7 @@ const INTERVALS = ["1m", "5m", "15m", "1h", "4h", "1d"] as const;
 type Available = Extract<MarketDto, { available: true }>;
 
 /** The address carries the interval, the chart type and the tab, so a link or a reload shows the same thing. */
-function useParam<T extends string>(key: string, allowed: readonly T[], fallback: T): [T, (value: T) => void] {
+export function useParam<T extends string>(key: string, allowed: readonly T[], fallback: T): [T, (value: T) => void] {
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
@@ -32,8 +32,10 @@ function useParam<T extends string>(key: string, allowed: readonly T[], fallback
 }
 
 /** One drawing for wide screens and one for a phone: fewer periods and the same text size, so the figures stay readable. */
-function Chart({ market, kind, compact = false, className }: { market: Available; kind: "line" | "candles"; compact?: boolean; className?: string }) {
+export function Chart({ market, kind, compact = false, className }: { market: Available; kind: "line" | "candles"; compact?: boolean; className?: string }) {
   const W = compact ? 420 : 960, H = compact ? 300 : 360, PAD = { l: 6, r: compact ? 92 : 104, t: 14, b: 62 };
+  /** The price of a token with a large supply has many digits. The axis is given the room its longest figure needs. */
+  const roomFor = (labels: string[]) => Math.max(PAD.r, 14 + Math.max(...labels.map((l) => l.length)) * 7.4);
   /** Four significant digits, written out: never in exponent form. */
   const axis = (n: number) => (n <= 0 ? "0" : n >= 1 ? n.toLocaleString("en-US", { maximumFractionDigits: 3 }) : n.toFixed(Math.min(12, 3 - Math.floor(Math.log10(n)))));
   const candles = compact ? market.candles.slice(-72) : market.candles;
@@ -47,6 +49,8 @@ function Chart({ market, kind, compact = false, className }: { market: Available
     return { max: max + span * 0.06, min: min - span * 0.06, maxVolume: Math.max(...volumes, 1), volumes };
   }, [candles]);
   if (candles.length < 2) return <p className={cn("p-8 text-center text-muted", className)}>Not enough history for this interval yet.</p>;
+  const fractions = compact ? [0.1, 0.5, 0.9] : [0, 0.25, 0.5, 0.75, 1];
+  PAD.r = roomFor(fractions.map((f) => axis(view.min + (view.max - view.min) * f)));
   const plotW = W - PAD.l - PAD.r, plotH = H - PAD.t - PAD.b;
   const step = plotW / candles.length;
   const x = (i: number) => PAD.l + step * (i + 0.5);
@@ -55,7 +59,7 @@ function Chart({ market, kind, compact = false, className }: { market: Available
   const up = num(last.c) >= num(candles[0]!.o);
   const migratedAt = market.migration.migratedAt;
   const crossing = migratedAt ? candles.findIndex((c) => c.t >= migratedAt) : -1;
-  const ticks = (compact ? [0.1, 0.5, 0.9] : [0, 0.25, 0.5, 0.75, 1]).map((f) => view.min + (view.max - view.min) * f);
+  const ticks = fractions.map((f) => view.min + (view.max - view.min) * f);
   const labelEvery = Math.ceil(candles.length / (compact ? 3 : 6));
   const timeLabel = (iso: string) => (market.interval === "1d" || market.interval === "4h" ? iso.slice(5, 10) : iso.slice(11, 16));
   return (
@@ -100,9 +104,9 @@ function Chart({ market, kind, compact = false, className }: { market: Available
   );
 }
 
-function Stat({ label, value, tone }: { label: string; value: string; tone?: "up" | "down" }) {
+export function Stat({ label, value, tone, className }: { label: string; value: string; tone?: "up" | "down"; className?: string }) {
   return (
-    <div className="min-w-0">
+    <div className={cn("min-w-0", className)}>
       <dt className="truncate text-xs font-semibold text-muted">{label}</dt>
       <dd className={cn("tabular truncate text-base font-bold", tone === "up" && "text-river-deep", tone === "down" && "text-bad")}>{value}</dd>
     </div>

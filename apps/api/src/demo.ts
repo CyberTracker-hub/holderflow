@@ -17,7 +17,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, resolve } from "node:path";
 import { registerDamRoutes, type DamApi } from "./routes/dam";
 import { DemoV2State, registerDamV2Routes } from "./routes/damV2";
-import { registerXLayerRoutes, type XLayerToken } from "./routes/xlayer";
+import { registerXLayerRoutes, type XLayerApi, type XLayerToken } from "./routes/xlayer";
+import { DemoXState, registerXLayerV2Routes } from "./routes/xlayerV2";
 import { LaunchError, buildLaunchParams, predictTokenAddress } from "@holderflow/xlayer";
 
 const PORT = Number(process.env.API_PORT ?? 4000);
@@ -81,7 +82,21 @@ app.setNotFoundHandler((_request, reply) => reply.code(404).send({ error: { code
 // X Layer in the demo: the same routes, with launches that exist only here. Nothing is read from or sent to a chain.
 const SIM_BIG_DAM = "0x00000000000000000000000000000000000da111";
 const xTokens = new Map<string, XLayerToken>();
-registerXLayerRoutes(app, {
+/** Fixed test launches, so the front page and the Terminal have something to show before a visitor launches anything. Their addresses end in 7777, as Flap's do. */
+function seedXTokens(): void {
+  const day = 86_400_000;
+  const seeds: Array<[string, string, string, number, number]> = [
+    ["0x51a7ed00000000000000000000000000b17c7777", "Birch Lodge", "BIRCH", 500, 9],
+    ["0x51a7ed0000000000000000000000000000d57777", "Mud and Sticks", "MUD", 300, 4],
+    ["0x51a7ed000000000000000000000000004ead7777", "Headwater", "HEAD", 1_000, 1],
+  ];
+  for (const [address, name, symbol, tax, daysAgo] of seeds) {
+    xTokens.set(address, { address, creator: `0x51a7ed00000000000000000000000000c0${address.slice(34, 38)}aa`, name, symbol, meta: "simulated-metadata", taxBuyBps: tax, taxSellBps: tax, txHash: `sim-${address.slice(2, 18)}`, firstBuyWei: "0", createdAtMs: Date.now() - daysAgo * day, simulated: true });
+  }
+}
+seedXTokens();
+const demoX = new DemoXState();
+const xApi: XLayerApi = {
   bigDam: SIM_BIG_DAM,
   simulated: true,
   store: {
@@ -92,25 +107,15 @@ registerXLayerRoutes(app, {
   },
   // The demo cannot see a chain, so a real transaction hash is never found here.
   landed: async () => null,
-  // A simulated token has never been traded: a full supply, nothing burned, nothing paid. Flap's own fee is not known here and is not made up.
-  facts: async (token) => ({
-    supply: 1_000_000_000n * 10n ** 18n,
-    dead: 0n,
-    state: "BONDING_CURVE",
-    taxRate: { buy: token.taxBuyBps, sell: token.taxSellBps },
-    processor: null,
-    receiver: SIM_BIG_DAM,
-    split: null,
-    sentToReceiver: 0n,
-    waitingForReceiver: 0n,
-    liquidityQuote: 0n,
-    liquidityTokens: 0n,
-    waitingForLiquidity: 0n,
-  }),
-  balance: async () => 0n,
+  // What a simulated token's contracts would answer, from the simulated trades made in this demo.
+  facts: async (token) => demoX.facts(token, SIM_BIG_DAM),
+  // The Big DAM holds what the simulated tax has paid it.
+  balance: async () => [...demoX.done.values()].reduce((sum, t) => sum + t.bigDamOkb, 0n),
   upload: async () => "simulated-metadata",
   now: () => Date.now(),
-});
+};
+registerXLayerRoutes(app, xApi);
+registerXLayerV2Routes(app, { x: xApi, chain: null, demo: demoX });
 app.post("/v1/x/demo/launch", async (request, reply) => {
   const body = (request.body ?? {}) as { name?: unknown; symbol?: unknown; taxRate?: unknown; creator?: unknown; salt?: unknown };
   try {
@@ -155,6 +160,8 @@ const damApi: DamApi = {
     // Starting over also forgets the simulated X Layer launches.
     reset: async () => {
       xTokens.clear();
+      seedXTokens();
+      demoX.reset();
       demoV2.reset();
       await fresh();
     },

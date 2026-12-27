@@ -39,6 +39,10 @@ export interface MarketSeed {
   /** The price the tape moves around: quote per base, as a fraction. */
   price: { quote: bigint; base: bigint };
   volatilityPpm: number;
+  /** Multiplies every trade's size. The sizes are made for a 9-decimal quote coin; an 18-decimal one needs larger numbers. */
+  sizeScale?: bigint;
+  /** The climb along the curve is over early in the token's life, and from then on the tape moves around `price`. For a curve whose own price is known, so the tape and the curve agree. */
+  anchored?: boolean;
 }
 
 export interface SimTrade {
@@ -106,7 +110,7 @@ export function priceAtE12(seed: MarketSeed, atMs: number, nowMs: number): bigin
   const amplitude = Math.max(5_000, Math.round(seed.volatilityPpm * 1.5));
   let factor = PPM + Math.round((noisePpm(s, slot) * amplitude) / PPM);
   // On the curve the price climbs toward the price it migrates at.
-  const { migratedAtMs, progressBps } = migrationOf(seed, nowMs);
+  const { migratedAtMs, progressBps } = migrationOf(seed.anchored ? { ...seed, venue: "POOL" } : seed, nowMs);
   const curveEnd = migratedAtMs ?? nowMs;
   if (atMs < curveEnd) {
     const span = Math.max(curveEnd - seed.createdAtMs, SLOT_MS);
@@ -145,7 +149,7 @@ export function simTrades(seed: MarketSeed, fromMs: number, toMs: number, nowMs:
       const atMs = slotMs + 3_000 + (h % 50) * 1_000 + n * 2_000;
       if (atMs >= Math.min(toMs, nowMs) || atMs < fromMs) continue;
       // 0.02 to about 10 quote units, small orders far more common than large ones.
-      const quote = 20_000_000n * BigInt(1 << (mix(s, slot, 200 + n) % 9)) + BigInt(h % 19_000_000);
+      const quote = (20_000_000n * BigInt(1 << (mix(s, slot, 200 + n) % 9)) + BigInt(h % 19_000_000)) * (seed.sizeScale ?? 1n);
       const side = (h >>> 8) % 100 < (rising ? 62 : 38) ? "BUY" : "SELL";
       out.push({ id: `sim-trade-${seed.mint.slice(3, 11)}-${slot}-${n}`, atMs, side, quote, base: (quote * PRICE_SCALE) / price, priceE12: price, trader: simTrader(seed.mint, (h >>> 4) % TRADERS), venue: migratedAtMs !== null && atMs >= migratedAtMs ? "POOL" : "CURVE" });
     }

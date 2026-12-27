@@ -78,6 +78,8 @@ export function registerXLayerRoutes(app: FastifyInstance, x: XLayerApi): void {
   const kept = new Map<string, { at: number; value: Promise<unknown> }>();
   /** One read per key per half minute, shared by everyone who asks meanwhile. A failed read is not kept. */
   const fresh = <T>(key: string, read: () => Promise<T>): Promise<T> => {
+    // The demo's figures come from memory and move with every simulated trade: nothing to spare, nothing to keep.
+    if (x.simulated) return read();
     const hit = kept.get(key);
     if (hit && x.now() - hit.at < CHAIN_TTL_MS) return hit.value as Promise<T>;
     if (kept.size > 2_000) kept.clear();
@@ -239,6 +241,23 @@ export function rpcLanded(rpcUrl: string, fetchImpl: typeof fetch = fetch): XLay
     ]);
     if (!tx || !receipt) return null;
     return { to: tx.to, from: tx.from, input: tx.input, value: BigInt(tx.value), status: receipt.status === "0x1" ? "success" : "reverted", logs: receipt.logs };
+  };
+}
+
+/** What V2 reads from X Layer beyond a token's own figures: any read-only call, optionally as a given sender, and a contract's logs over a range of blocks. */
+export interface XChain {
+  call(to: string, data: `0x${string}`, from?: string): Promise<`0x${string}`>;
+  blockNumber(): Promise<number>;
+  logs(filter: { address: string; topics: Array<string | string[] | null>; fromBlock: number; toBlock: number }): Promise<Array<{ address: string; topics: `0x${string}`[]; data: `0x${string}`; transactionHash?: string; logIndex?: string }>>;
+}
+
+export function rpcChain(rpcUrl: string, fetchImpl: typeof fetch = fetch): XChain {
+  const call = rpc(rpcUrl, fetchImpl);
+  const hex = (n: number) => `0x${n.toString(16)}`;
+  return {
+    call: async (to, data, from) => (await call<`0x${string}`>("eth_call", [{ to, data, ...(from ? { from } : {}) }, "latest"])) ?? "0x",
+    blockNumber: async () => Number(BigInt((await call<string>("eth_blockNumber", [])) ?? "0x0")),
+    logs: async (filter) => (await call<Awaited<ReturnType<XChain["logs"]>>>("eth_getLogs", [{ address: filter.address, topics: filter.topics, fromBlock: hex(filter.fromBlock), toBlock: hex(filter.toBlock) }])) ?? [],
   };
 }
 

@@ -651,6 +651,109 @@ These exist only in `pnpm demo` and answer `404` on a real deployment. None sign
 - `POST /v1/dam/demo/tokens/:mint/rewards/fund` `{ "sol": 10 }`, `POST …/rewards/claim` `{ "periodId" }`.
 - `POST /v1/dam/demo/tokens/:mint/lock` `{ "behaviour": "BURN" | "FAIL" | "TIMED" | "UNVERIFIED" }`: how the next LP lock turns out.
 
+## X Layer
+
+The same six modules for tokens launched on X Layer through Flap with the DAM split. All routes are under `/v1/x`. Amounts are integer strings in wei: OKB and the tokens both have 18 decimals. A price is OKB-wei per token-wei times 10^12, as on the Solana side. The answers carry the same `asOf`, `network` (`simulation` or `xlayer`) and `simulated` fields.
+
+On a real deployment these routes read Flap's Portal (`0xb30D8c4216E1f21F27444D2FfAee3ad577808678`) and the token's own contracts through the configured X Layer RPC endpoint. **None of this has been run against X Layer**: it is tested against a scripted chain that answers in the encoding Flap's published interfaces describe.
+
+| Route | What it returns | On a real deployment |
+| --- | --- | --- |
+| `GET /v1/x/explorer?q=` | Launches, newest first. `q` is a token address, a launch transaction, a creator's address, or a name or ticker. `match` says which it was. | The register of launches, each with its transaction hash. |
+| `GET /v1/x/tokens/:address/market?interval=` | Price, changes, volume, OKB on the curve, market cap, supply, share of the curve sold, candles, the token's tax. | Curve state from `getTokenV8Safe`, price from a 0.01 OKB `quoteExactInput`, trades from the Portal's `TokenBought`/`TokenSold` events over the last 20,000 blocks. `available: false` with a reason when the chain does not answer or there is no price. |
+| `GET /v1/x/tokens/:address/trades?limit=&trader=` | Recent trades, newest first. `trader` marks that address's trades as `mine`. | From the same events. `available: false` when they cannot be read. |
+| `GET /v1/x/tokens/:address/holders` | The 20 largest holders, shares of the supply that has been sold and not burned. | **Not connected**: needs an index of the token's transfers. Answers `available: false` with that reason. |
+| `POST /v1/x/tokens/:address/quote` | A quote for `{side, amount, slippageBps, from}`: expected and minimum received, impact, expiry. | The Portal's own quote as the trader (`from` is required), and under `wallet` the transactions for the trader's wallet to sign: `swap`, and for a sell with too small an allowance an `approve` of exactly the amount sold. 409 `NO_ROUTE` once the token has left the curve. **The API signs and sends nothing.** |
+| `GET /v1/x/tokens/:address/intelligence` | Liquidity Health Score from depth and price impact (stability is not scored), impact at five order sizes, and what the tax has done so far. | Depth from Portal quotes; tax figures from the token and its tax processor. |
+| `POST /v1/x/simulate` | `{volume, taxBps, flapFeeBps}` to the tax, Flap's fee, and the three parts. A calculation only. | The same. |
+| `GET /v1/x/shield/:query?tamper=` | For a token address or launch transaction: whether the token's contracts report the DAM split with The Big DAM as receiver (`chain`), and the signed launch terms with their checks. | `chain` is asked from X Layer. There is no Shield key, so `available: false` for the signature. |
+| `GET /v1/x/tokens/:address/rewards` | The optional reward pot. | **Off**: `available: false`. |
+| `GET /v1/x/connect/:address` | `LISTED`, `ELIGIBLE` (DAM split, not listed: report its launch transaction to `POST /v1/x/tokens`), `READ_ONLY` (a Flap tax token with another split or receiver) or `UNSUPPORTED`, with reasons. | From the address's own contracts. |
+
+Demo only (404 elsewhere): `POST /v1/x/demo/trade` (`{quoteId}`, fills once), `GET /v1/x/demo/wallet`, `POST /v1/x/demo/tokens/:address/rewards/fund`, `POST /v1/x/demo/tokens/:address/rewards/claim`, `GET /v1/x/connect/examples`.
+
+A quote in the demo (`wallet` is null there; on a real deployment it holds `chainId`, `approve` and `swap`, each `{to, data, value}`):
+
+```json
+{
+  "quoteId": "87661767-55f7-4edc-bb2b-f80a0a43b3f1",
+  "mint": "0x51a7ed0000000000000000000000000000d57777",
+  "side": "BUY",
+  "input": "500000000000000000",
+  "expectedOut": "12727570936526160406757421",
+  "minOut": "12600295227160898802689846",
+  "impactPpm": 15894,
+  "slippageBps": 100,
+  "tradeFee": "15000000000000000",
+  "networkFee": null,
+  "taxBps": 300,
+  "venue": "CURVE",
+  "fetchedAt": "2026-12-27T22:18:12.403Z",
+  "expiresAt": "2026-12-27T22:18:32.403Z",
+  "simulated": true,
+  "wallet": null
+}
+```
+
+`POST /v1/x/simulate` with 1,000 OKB of volume, a 5% tax and a Flap fee of 10% of the tax:
+
+```json
+{
+  "tax": "50000000000000000000",
+  "flapFee": "5000000000000000000",
+  "burn": "18000000000000000000",
+  "liquidity": "18000000000000000000",
+  "bigDam": "9000000000000000000",
+  "reconciles": true,
+  "split": {
+    "bigDamBps": 2000,
+    "burnBps": 4000,
+    "liquidityBps": 4000
+  },
+  "note": "A calculation only. Flap's fee is Flap's to set: the figure used here is the one you entered.",
+  "simulated": true
+}
+```
+
+`GET /v1/x/connect/:address` for a Flap token with another split (a fixed demo example):
+
+```json
+{
+  "mint": "0x51a7ed0000000000000000000000000000ff7777",
+  "status": "READ_ONLY",
+  "label": "Read only",
+  "reasons": [
+    "A Flap tax token with another split or another receiver than DAM's.",
+    "The split is written into a token when it is created and cannot be changed, so it cannot become a DAM token. Only tokens launched with the DAM split are listed."
+  ],
+  "next": null,
+  "token": {
+    "name": null,
+    "symbol": null,
+    "taxBuyBps": 300,
+    "taxSellBps": 300,
+    "receiver": "0x51a7ed00000000000000000000000000000000bb",
+    "split": {
+      "bigDamBps": 10000,
+      "burnBps": 0,
+      "liquidityBps": 0,
+      "dividendBps": 0,
+      "flapFeeBps": 0,
+      "paidInOkb": true
+    }
+  },
+  "consequences": [
+    "Looking changes nothing. This page asks for no wallet.",
+    "A token's tax, split and receiver are written in when Flap creates it. DAM.FUN cannot change them for any token, listed or not, and does not take over anyone's fees."
+  ],
+  "asOf": "2026-12-27T22:18:12.419Z",
+  "network": "simulation",
+  "simulated": true
+}
+```
+
+Errors on these routes: 400 `BAD_REQUEST`, 400 `NEED_WALLET` (a real quote without `from`), 404 `NOT_FOUND`, 404 `UNKNOWN_QUOTE`, 409 `QUOTE_EXPIRED`, `PRICE_MOVED`, `INSUFFICIENT_FUNDS`, `NO_ROUTE`, `NO_QUOTE`, and the reward claim errors of the Solana side; 502 `CHAIN_UNREADABLE`.
+
 ## What the API never returns
 
 Secrets, private keys, a signer's state, admin operations, or anything about a visitor. The Shield routes return public keys only.

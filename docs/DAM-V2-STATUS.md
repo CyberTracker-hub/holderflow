@@ -2,6 +2,8 @@
 
 Working log for the V2 assignment (`DAM-FUN-V2.md`). Local branch `dam-v2`, cut from `dam-fun-rebuild` at `7a9a50f`. **Nothing here is deployed, pushed or run against a real chain. No real transaction was sent and no key was used.**
 
+**Later the same night the owner chose X Layer, and V2 was rebuilt there. That part is in [`DAM-V2-XLAYER.md`](./DAM-V2-XLAYER.md), with the newest check results. This file is the Solana V2, which is unchanged.**
+
 Statuses: **verified** (run against real data), **simulated only** (runs, and is tested, on the local simulation), **partial**, **blocked**.
 
 ## Try it

@@ -16,6 +16,8 @@ import { BeaverMark, Wordmark } from "./art";
 /** The site's front is X Layer. The Solana dams are one section of it, with their own row of links. */
 const LINKS: ReadonlyArray<readonly [string, string]> = [
   ["/", "Tokens"],
+  ["/x/explorer", "Explorer"],
+  ["/x/verify", "Verify"],
   ["/x/how-it-works", "How it works"],
   ["/solana", "Solana"],
 ];
@@ -149,12 +151,13 @@ export function DamChrome() {
 export function DamFooter() {
   const groups: Array<[string, Array<[string, string]>]> = [
     ["X Layer", [["/", "Tokens launched here"], ["/x/launch", "Launch a token"], ["/x/how-it-works", "How it works"], ["/x/how-it-works#big-dam", "The Big DAM"]]],
+    ["X Layer tools", [["/x/explorer", "Explorer"], ["/x/verify", "Verify launch"], ["/x/connect", "Connect existing token"], ["/x/simulator", "Tax calculator"], ["/x/wallet", "My wallet"]]],
     ["Solana dams", [["/solana", "Overview"], ["/river", "The River"], ["/explorer", "Explorer"], ["/race", "The Race"], ["/how-it-works", "How a dam is built"], ["/launch", "Launch on Solana"], ["/register", "Register an existing token"]]],
-    ["Tools", [["/verify", "Verify launch"], ["/connect", "Connect existing token"], ["/simulator", "Market Simulator"], ["/wallet", "My wallet"], ["/docs", "Solana documentation"], ["/docs/risks", "Risk disclosures"], ["/brand", "Brand and artwork"]]],
+    ["Solana tools", [["/verify", "Verify launch"], ["/connect", "Connect existing token"], ["/simulator", "Market Simulator"], ["/wallet", "My wallet"], ["/docs", "Solana documentation"], ["/docs/risks", "Risk disclosures"], ["/brand", "Brand and artwork"]]],
   ];
   return (
     <footer className="mt-24 border-t-2 border-pine bg-paper-2">
-      <div className="container-page grid gap-10 py-12 md:grid-cols-[1.5fr_1fr_1fr_1fr]">
+      <div className="container-page grid gap-10 py-12 md:grid-cols-2 lg:grid-cols-[1.5fr_1fr_1fr_1fr_1fr]">
         <div>
           <div className="flex items-center gap-2.5">
             <BeaverMark size={40} title="" />

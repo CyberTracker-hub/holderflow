@@ -175,6 +175,9 @@ importers:
       tsx:
         specifier: ^4.20.6
         version: 4.23.15
+      viem:
+        specifier: ^2.58.15
+        version: 2.58.15(bufferutil@4.2.0)(typescript@5.9.3)(utf-8-validate@6.1.0)(zod@4.6.7)
       zod:
         specifier: ^4.1.12
         version: 4.6.7
@@ -188,9 +191,6 @@ importers:
       tweetnacl:
         specifier: ^1.0.3
         version: 1.0.3
-      viem:
-        specifier: ^2.58.15
-        version: 2.58.15(bufferutil@4.2.0)(typescript@5.9.3)(utf-8-validate@6.1.0)(zod@4.6.7)
 
   apps/igloo:
     dependencies:

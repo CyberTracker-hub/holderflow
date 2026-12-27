@@ -466,3 +466,219 @@ export async function readTokenFacts(call: EthCall, token: string): Promise<Toke
 
 /** True when a read found nothing at all: the chain did not answer, or there is no token at the address. */
 export const factsAreEmpty = (facts: TokenFacts): boolean => Object.values(facts).every((value) => value === null);
+
+// --- Trading on Flap's bonding curve --------------------------------------------------------
+//
+// From Flap's own trade documentation (flap-sh/flap-skills, trade-flap-token/references):
+// the Portal reports a token's state, quotes an order net of tax and Portal fee, and swaps. A
+// buy with the native coin is one call with the amount as its value; a sell needs the token's
+// allowance to the Portal first. Once a token has moved to the exchange (status DEX) the Portal
+// no longer trades it. Nothing here signs: these functions build what a wallet is asked to sign.
+
+const TOKEN_STATE = {
+  type: "tuple",
+  components: [
+    { name: "status", type: "uint8" },
+    { name: "reserve", type: "uint256" },
+    { name: "circulatingSupply", type: "uint256" },
+    { name: "price", type: "uint256" },
+    { name: "tokenVersion", type: "uint8" },
+    { name: "r", type: "uint256" },
+    { name: "h", type: "uint256" },
+    { name: "k", type: "uint256" },
+    { name: "dexSupplyThresh", type: "uint256" },
+    { name: "quoteTokenAddress", type: "address" },
+    { name: "nativeToQuoteSwapEnabled", type: "bool" },
+    { name: "extensionID", type: "bytes32" },
+    { name: "buyTaxRate", type: "uint256" },
+    { name: "sellTaxRate", type: "uint256" },
+    { name: "pool", type: "address" },
+    { name: "progress", type: "uint256" },
+    { name: "lpFeeProfile", type: "uint8" },
+    { name: "dexId", type: "uint8" },
+  ],
+} as const;
+const TRADE_EVENT = [
+  { name: "ts", type: "uint256", indexed: false },
+  { name: "token", type: "address", indexed: false },
+  { name: "trader", type: "address", indexed: false },
+  { name: "amount", type: "uint256", indexed: false },
+  { name: "eth", type: "uint256", indexed: false },
+  { name: "fee", type: "uint256", indexed: false },
+  { name: "postPrice", type: "uint256", indexed: false },
+] as const;
+
+export const PORTAL_TRADE_ABI = [
+  { type: "function", name: "getTokenV8Safe", stateMutability: "view", inputs: [{ name: "token", type: "address" }], outputs: [TOKEN_STATE] },
+  { type: "function", name: "quoteExactInput", stateMutability: "nonpayable", inputs: [{ name: "params", type: "tuple", components: [{ name: "inputToken", type: "address" }, { name: "outputToken", type: "address" }, { name: "inputAmount", type: "uint256" }] }], outputs: [{ type: "uint256" }] },
+  {
+    type: "function",
+    name: "swapExactInput",
+    stateMutability: "payable",
+    inputs: [{ name: "params", type: "tuple", components: [{ name: "inputToken", type: "address" }, { name: "outputToken", type: "address" }, { name: "inputAmount", type: "uint256" }, { name: "minOutputAmount", type: "uint256" }, { name: "permitData", type: "bytes" }] }],
+    outputs: [{ type: "uint256" }],
+  },
+  { type: "event", name: "TokenBought", inputs: TRADE_EVENT },
+  { type: "event", name: "TokenSold", inputs: TRADE_EVENT },
+] as const;
+
+export const ERC20_ABI = [
+  { type: "function", name: "balanceOf", stateMutability: "view", inputs: [{ name: "owner", type: "address" }], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "allowance", stateMutability: "view", inputs: [{ name: "owner", type: "address" }, { name: "spender", type: "address" }], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "approve", stateMutability: "nonpayable", inputs: [{ name: "spender", type: "address" }, { name: "amount", type: "uint256" }], outputs: [{ type: "bool" }] },
+] as const;
+
+/** Flap's token status, in the order its documentation gives. */
+export const CURVE_STATUSES = ["INVALID", "TRADABLE", "IN_DUEL", "KILLED", "DEX", "STAGED"] as const;
+export type CurveStatus = (typeof CURVE_STATUSES)[number];
+
+export interface CurveState {
+  status: CurveStatus;
+  /** The native coin held by the curve, in wei. */
+  reserve: bigint;
+  circulatingSupply: bigint;
+  /** The circulating supply at which the token moves to the exchange. */
+  dexSupplyThresh: bigint;
+  buyTaxBps: number;
+  sellTaxBps: number;
+  /** The exchange pool, once there is one. */
+  pool: Address | null;
+  /** True when the token is priced in the chain's native coin (OKB on X Layer). */
+  quoteIsNative: boolean;
+  /** How far along the curve the token is: circulating supply over the threshold, in basis points. Computed here, so it depends on no unit of Flap's. */
+  progressBps: number | null;
+}
+
+/** A token's state on Flap's curve, or null when the Portal does not know the token or could not be read. */
+export async function readCurve(call: EthCall, token: string, portal: Address = FLAP_XLAYER.portal): Promise<CurveState | null> {
+  if (!isAddress(token)) throw new LaunchError("Not an X Layer address.");
+  const raw = (await ask(call, portal, PORTAL_TRADE_ABI, "getTokenV8Safe", [getAddress(token)])) as Record<string, unknown> | null;
+  if (!raw) return null;
+  const status = CURVE_STATUSES[Number(raw.status)];
+  const reserve = amount(raw.reserve);
+  const circulating = amount(raw.circulatingSupply);
+  const threshold = amount(raw.dexSupplyThresh);
+  if (!status || reserve === null || circulating === null || threshold === null) return null;
+  const quote = typeof raw.quoteTokenAddress === "string" ? raw.quoteTokenAddress : "";
+  return {
+    status,
+    reserve,
+    circulatingSupply: circulating,
+    dexSupplyThresh: threshold,
+    buyTaxBps: Number(raw.buyTaxRate ?? 0),
+    sellTaxBps: Number(raw.sellTaxRate ?? 0),
+    pool: address(raw.pool),
+    quoteIsNative: quote === zeroAddress,
+    progressBps: status === "DEX" ? 10_000 : threshold > 0n ? Math.min(10_000, Number((circulating * 10_000n) / threshold)) : null,
+  };
+}
+
+export type TradeSide = "BUY" | "SELL";
+
+const tradePair = (side: TradeSide, token: Address) => (side === "BUY" ? { inputToken: zeroAddress, outputToken: token } : { inputToken: token, outputToken: zeroAddress });
+function tradeInput(token: string, inputAmount: bigint): Address {
+  if (!isAddress(token)) throw new LaunchError("Not an X Layer address.");
+  if (inputAmount <= 0n) throw new LaunchError("The amount must be more than nothing.");
+  return getAddress(token);
+}
+
+/** The read-only call that prices an order. The answer is already net of the token's tax and the Portal's fee. Never sent as a transaction. */
+export function quoteRequest(side: TradeSide, token: string, inputAmount: bigint, portal: Address = FLAP_XLAYER.portal): { to: Address; data: Hex } {
+  const at = tradeInput(token, inputAmount);
+  return { to: portal, data: encodeFunctionData({ abi: PORTAL_TRADE_ABI, functionName: "quoteExactInput", args: [{ ...tradePair(side, at), inputAmount }] }) };
+}
+export const decodeQuote = (data: Hex): bigint => decodeFunctionResult({ abi: PORTAL_TRADE_ABI, functionName: "quoteExactInput", data });
+
+/** The least a trader accepts: the quote less the slippage they allowed. Never zero. */
+export function minOutput(expected: bigint, slippageBps: number): bigint {
+  if (!Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps > 9_999) throw new LaunchError("Slippage must be between 0% and 99.99%.");
+  if (expected <= 0n) throw new LaunchError("The quote is zero, so there is nothing to trade.");
+  const min = (expected * BigInt(10_000 - slippageBps)) / 10_000n;
+  if (min <= 0n) throw new LaunchError("The minimum received would be zero. Trade a larger amount or allow less slippage.");
+  return min;
+}
+
+export interface WalletTx {
+  to: Address;
+  data: Hex;
+  value: bigint;
+}
+
+/**
+ * What a wallet signs for one order. A buy is one transaction with the amount as its value. A
+ * sell is the swap, and before it an approval of exactly the amount sold when the Portal's
+ * allowance is short: never more than that amount.
+ */
+export function tradeTransactions(input: { side: TradeSide; token: string; inputAmount: bigint; minOutputAmount: bigint; allowance?: bigint; portal?: Address }): { approve: WalletTx | null; swap: WalletTx } {
+  const portal = input.portal ?? FLAP_XLAYER.portal;
+  const at = tradeInput(input.token, input.inputAmount);
+  if (input.minOutputAmount <= 0n) throw new LaunchError("An order needs a minimum to receive.");
+  const swap: WalletTx = { to: portal, value: input.side === "BUY" ? input.inputAmount : 0n, data: encodeFunctionData({ abi: PORTAL_TRADE_ABI, functionName: "swapExactInput", args: [{ ...tradePair(input.side, at), inputAmount: input.inputAmount, minOutputAmount: input.minOutputAmount, permitData: "0x" }] }) };
+  const short = input.side === "SELL" && (input.allowance ?? 0n) < input.inputAmount;
+  return { approve: short ? { to: at, value: 0n, data: encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [portal, input.inputAmount] }) } : null, swap };
+}
+
+export interface CurveTrade {
+  side: TradeSide;
+  atMs: number;
+  trader: Address;
+  /** Tokens bought or sold, in the token's base units. */
+  tokens: bigint;
+  /** The native coin paid or received, in wei, as the Portal's event states it. */
+  okb: bigint;
+  fee: bigint;
+  txHash: string | null;
+  logIndex: number | null;
+}
+
+export interface RawLog {
+  address: string;
+  topics: readonly Hex[] | Hex[];
+  data: Hex;
+  transactionHash?: string;
+  logIndex?: string | number;
+}
+
+/** The trades of one token among a batch of the Portal's logs. The token is in the event's data, not its topics, so the filter is here. */
+export function decodeTrades(logs: RawLog[], token: string, portal: Address = FLAP_XLAYER.portal): CurveTrade[] {
+  const want = token.toLowerCase();
+  const out: CurveTrade[] = [];
+  for (const log of logs) {
+    if (log.address.toLowerCase() !== portal.toLowerCase()) continue;
+    let event: { eventName: string; args: Record<string, unknown> };
+    try {
+      event = decodeEventLog({ abi: PORTAL_TRADE_ABI, data: log.data, topics: log.topics as [Hex, ...Hex[]] }) as never;
+    } catch {
+      continue;
+    }
+    if (event.eventName !== "TokenBought" && event.eventName !== "TokenSold") continue;
+    if (String(event.args.token).toLowerCase() !== want) continue;
+    out.push({ side: event.eventName === "TokenBought" ? "BUY" : "SELL", atMs: Number(event.args.ts) * 1_000, trader: getAddress(String(event.args.trader)), tokens: event.args.amount as bigint, okb: event.args.eth as bigint, fee: event.args.fee as bigint, txHash: log.transactionHash ?? null, logIndex: log.logIndex === undefined ? null : Number(log.logIndex) });
+  }
+  return out.sort((a, b) => a.atMs - b.atMs || (a.logIndex ?? 0) - (b.logIndex ?? 0));
+}
+
+/** topic0 of the two trade events, for a log filter. */
+export const TRADE_TOPICS: readonly Hex[] = [keccak256(toBytes("TokenBought(uint256,address,address,uint256,uint256,uint256,uint256)")), keccak256(toBytes("TokenSold(uint256,address,address,uint256,uint256,uint256,uint256)"))];
+
+export interface TaxFlow {
+  /** volume × the token's tax rate. */
+  tax: bigint;
+  /** Flap's own fee, taken from the tax first. */
+  flapFee: bigint;
+  burn: bigint;
+  liquidity: bigint;
+  bigDam: bigint;
+  /** flapFee + burn + liquidity + bigDam === tax. Always true; returned so it can be shown. */
+  reconciles: boolean;
+}
+
+/** From trading volume to what each part of the DAM split receives. Flap's fee rate is an input: it is Flap's to set. */
+export function simulateTax(input: { volume: bigint; taxBps: number; flapFeeBps: number }): TaxFlow {
+  if (input.volume < 0n) throw new LaunchError("Volume must not be negative.");
+  for (const bps of [input.taxBps, input.flapFeeBps]) if (!Number.isInteger(bps) || bps < 0 || bps > 10_000) throw new LaunchError("A rate must be between 0% and 100%.");
+  const tax = (input.volume * BigInt(input.taxBps)) / 10_000n;
+  const flapFee = (tax * BigInt(input.flapFeeBps)) / 10_000n;
+  const parts = splitTax(tax - flapFee);
+  return { tax, flapFee, burn: parts.burn, liquidity: parts.liquidity, bigDam: parts.bigDam, reconciles: flapFee + parts.burn + parts.liquidity + parts.bigDam === tax };
+}

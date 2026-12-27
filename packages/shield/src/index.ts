@@ -23,7 +23,8 @@ export const ENFORCEMENT = "OFF_CHAIN_ATTESTATION" as const;
 export const TERMS_VERSION = 1;
 
 export interface Recipient {
-  role: "OWN_DAM" | "BIG_DAM";
+  /** OWN_DAM and BIG_DAM receive; BURN and LIQUIDITY name the shares that are destroyed or bound as liquidity, with the address they go to. */
+  role: "OWN_DAM" | "BIG_DAM" | "BURN" | "LIQUIDITY";
   address: string;
   shareBps: number;
 }
@@ -80,7 +81,7 @@ export function canonical(terms: Terms): string {
     if (typeof terms.creator !== "string" || !terms.creator) throw new ShieldError("Terms need creator");
     if (!Array.isArray(terms.recipients) || terms.recipients.length === 0) throw new ShieldError("Terms need recipients");
     const recipients = terms.recipients.map((r) => {
-      if ((r.role !== "OWN_DAM" && r.role !== "BIG_DAM") || typeof r.address !== "string" || !r.address || !Number.isInteger(r.shareBps) || r.shareBps < 0 || r.shareBps > 10_000) throw new ShieldError("Malformed recipient");
+      if (!["OWN_DAM", "BIG_DAM", "BURN", "LIQUIDITY"].includes(r.role) || typeof r.address !== "string" || !r.address || !Number.isInteger(r.shareBps) || r.shareBps < 0 || r.shareBps > 10_000) throw new ShieldError("Malformed recipient");
       return { role: r.role, address: r.address, shareBps: r.shareBps };
     });
     if (recipients.reduce((sum, r) => sum + r.shareBps, 0) !== 10_000) throw new ShieldError("Recipient shares must add up to 10,000 basis points");
