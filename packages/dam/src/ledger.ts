@@ -207,6 +207,10 @@ export function projectLedger(mint: string, events: DamEvent[], reservations: Re
         l.legacy.costs += e.costs;
         l.unallocated -= e.spent + e.costs;
         break;
+      case "LEGACY_COST":
+        l.legacy.costs += e.amount;
+        l.unallocated -= e.amount;
+        break;
       case "IMPACT_OBSERVED":
       case "BUYBACK_WAITED":
         break;

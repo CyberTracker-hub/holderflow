@@ -30,6 +30,7 @@ const TITLES: Record<DamEvent["kind"], string> = {
   LP_LOCK_FAILED: "Lock not completed",
   LEGACY_BLOCK: "Igloo block (before DAM)",
   COST_BOOKED: "Network fee of a failed transaction",
+  LEGACY_COST: "Igloo vault cost (before DAM)",
 };
 
 const pctOfPpm = (ppm: number | null) => (ppm === null ? "unknown" : `${(ppm / 10_000).toFixed(2)}%`);
@@ -65,11 +66,13 @@ export function eventLine(event: DamEvent): EventLineDto {
       return { ...base, title: `Igloo block ${event.number} (before DAM)`, summary: `q:${event.spent}`, tone: "LEGACY" };
     case "COST_BOOKED":
       return { ...base, title: TITLES.COST_BOOKED, summary: `q:${event.networkFee}`, tone: "PROBLEM" };
+    case "LEGACY_COST":
+      return { ...base, title: TITLES.LEGACY_COST, summary: `q:${event.amount}`, tone: "LEGACY" };
   }
 }
 
-/** Events a visitor follows. Measurements are kept out of the activity list. */
-const isActivity = (e: DamEvent) => e.kind !== "IMPACT_OBSERVED";
+/** Events a visitor follows. Measurements and small vault costs are kept out of the activity list. */
+const isActivity = (e: DamEvent) => e.kind !== "IMPACT_OBSERVED" && e.kind !== "LEGACY_COST";
 
 const reservationsOf = (jobs: DamJob[]): Reservation[] => jobs.filter((j) => j.reserved > 0n).map((j) => ({ budget: j.kind === "LP" ? ("LIQUIDITY" as const) : ("BUYBACK" as const), amount: j.reserved }));
 
@@ -243,6 +246,8 @@ function rowsOf(e: DamEvent): { rows: ReceiptRowDto[]; note: string | null } {
       return { rows: [q("Spent", e.spent), t("Tokens bought", e.tokens), t("Burned", e.burned), text("Decision", e.decision === "SEAL" ? "Seal" : e.decision === "FRACTURE" ? "Fracture" : "Not recorded")], note: "Built by Igloo before DAM. Kept as history; it is not a DAM section." };
     case "COST_BOOKED":
       return { rows: [q("Network fee", e.networkFee), text("Budget charged", e.budget === "BUYBACK" ? "Buyback" : "Liquidity"), text("What failed", e.reason)], note: null };
+    case "LEGACY_COST":
+      return { rows: [q("Paid by the vault", e.amount), text("For", e.reason)], note: "Paid by the Igloo vault before DAM, outside any round." };
     case "IMPACT_OBSERVED":
       return { rows: [q("Reference order", e.order), text("Price impact", pctOfPpm(e.impactPpm)), text("Pool", e.pool), text("Source", e.source)], note: null };
   }

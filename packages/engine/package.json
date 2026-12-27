@@ -16,6 +16,7 @@
     "@holderflow/blockchain": "workspace:*",
     "@holderflow/config": "workspace:*",
     "@holderflow/core": "workspace:*",
+    "@holderflow/dam": "workspace:*",
     "@holderflow/database": "workspace:*",
     "@holderflow/security": "workspace:*",
     "@holderflow/types": "workspace:*",

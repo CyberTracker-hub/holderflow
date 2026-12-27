@@ -159,6 +159,13 @@ export interface LegacyBlock extends Base {
   costs: bigint;
 }
 
+/** A cost the Igloo vault paid outside any round (collecting fees, for example), imported read-only. */
+export interface LegacyCost extends Base {
+  kind: "LEGACY_COST";
+  amount: bigint;
+  reason: string;
+}
+
 /** A failed transaction still costs its network fee; the fee is booked to the budget that tried. */
 export interface CostBooked extends Base {
   kind: "COST_BOOKED";
@@ -167,7 +174,7 @@ export interface CostBooked extends Base {
   reason: string;
 }
 
-export type DamEvent = FeesReceived | BigDamShare | CycleOpened | ImpactObserved | BuybackFilled | BuybackWaited | TokensBurned | LpSwapped | LiquidityAdded | LpLocked | LpLockFailed | LegacyBlock | CostBooked;
+export type DamEvent = FeesReceived | BigDamShare | CycleOpened | ImpactObserved | BuybackFilled | BuybackWaited | TokensBurned | LpSwapped | LiquidityAdded | LpLocked | LpLockFailed | LegacyBlock | LegacyCost | CostBooked;
 export type DamEventKind = DamEvent["kind"];
 
 /** Wrapped SOL: the quote currency of SOL-paired pools. */
@@ -176,10 +183,13 @@ export const WSOL = "So11111111111111111111111111111111111111112";
 const BIGINT_TAG = "n";
 
 /** JSON with bigints as tagged strings ("123n"), for storage. */
-export function encodeEvent(event: DamEvent): string {
-  return JSON.stringify(event, (_key, value: unknown) => (typeof value === "bigint" ? `${value}${BIGINT_TAG}` : value));
+export function encodeJson(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) => (typeof v === "bigint" ? `${v}${BIGINT_TAG}` : v));
 }
 
-export function decodeEvent(json: string): DamEvent {
-  return JSON.parse(json, (_key, value: unknown) => (typeof value === "string" && /^-?\d+n$/.test(value) ? BigInt(value.slice(0, -1)) : value)) as DamEvent;
+export function decodeJson<T>(json: string): T {
+  return JSON.parse(json, (_key, v: unknown) => (typeof v === "string" && /^-?\d+n$/.test(v) ? BigInt(v.slice(0, -1)) : v)) as T;
 }
+
+export const encodeEvent = (event: DamEvent): string => encodeJson(event);
+export const decodeEvent = (json: string): DamEvent => decodeJson<DamEvent>(json);

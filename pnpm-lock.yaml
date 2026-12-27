@@ -411,6 +411,12 @@ importers:
         specifier: ^1.8.0
         version: 1.8.0
 
+  packages/dam:
+    dependencies:
+      '@holderflow/core':
+        specifier: workspace:*
+        version: link:../core
+
   packages/database:
     dependencies:
       '@holderflow/core':
@@ -453,6 +459,9 @@ importers:
       '@holderflow/core':
         specifier: workspace:*
         version: link:../core
+      '@holderflow/dam':
+        specifier: workspace:*
+        version: link:../dam
       '@holderflow/database':
         specifier: workspace:*
         version: link:../database
