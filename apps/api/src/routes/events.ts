@@ -69,4 +69,4 @@ export function registerEventRoutes(app: FastifyInstance, deps: ApiDeps): void {
   });
 }
 
-export const allowedOrigins = (deps: ApiDeps): string[] => [new URL(deps.env.NEXT_PUBLIC_APP_URL).origin, new URL(deps.env.ADMIN_APP_URL).origin];
+export const allowedOrigins = (deps: ApiDeps): string[] => [new URL(deps.env.NEXT_PUBLIC_APP_URL).origin, new URL(deps.env.ADMIN_APP_URL).origin, ...(deps.env.IGLOO_DOMAIN ? [`https://${deps.env.IGLOO_DOMAIN}`] : [])];

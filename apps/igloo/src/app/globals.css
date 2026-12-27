@@ -1,0 +1,168 @@
+@import "tailwindcss";
+@import "@holderflow/ui-igloo/styles.css";
+@source "../../../../packages/ui-igloo/src";
+
+/*
+ * On a desktop the whole site is drawn at 80% of the browser's default size: every size in the
+ * design is in rem, so shrinking the root font shrinks all of it together. The two widest
+ * breakpoints move by the same factor (media queries always count 1rem as 16px), so a window
+ * gets the layout it would have had at 80% browser zoom. Phones and tablets are left at full
+ * size, and the two smallest text sizes have a floor so they stay readable.
+ */
+@theme {
+  --breakpoint-xl: 64rem;
+  --breakpoint-2xl: 76.8rem;
+  --text-xs: max(0.75rem, 11px);
+  --text-sm: max(0.875rem, 12px);
+}
+@media (min-width: 64rem) {
+  html {
+    font-size: 80%;
+  }
+}
+
+.container-page {
+  width: 100%;
+  max-width: 92rem;
+  margin-inline: auto;
+  padding-inline: 1.25rem;
+}
+@media (min-width: 768px) {
+  .container-page {
+    padding-inline: 2rem;
+  }
+}
+
+/* Long-form documentation */
+.prose-docs {
+  max-width: 72ch;
+}
+.prose-docs h2 {
+  font-size: var(--text-xl);
+  margin-top: 2.25rem;
+  margin-bottom: 0.6rem;
+}
+.prose-docs p,
+.prose-docs li {
+  color: color-mix(in srgb, var(--color-text) 82%, var(--color-muted));
+}
+.prose-docs p + p {
+  margin-top: 0.85rem;
+}
+.prose-docs ul,
+.prose-docs ol {
+  margin: 0.75rem 0 0.75rem 1.25rem;
+  display: grid;
+  gap: 0.35rem;
+}
+.prose-docs ul {
+  list-style: disc;
+}
+.prose-docs ol {
+  list-style: decimal;
+}
+.prose-docs code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  padding: 0.08em 0.35em;
+}
+.prose-docs pre {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  background: var(--color-ink-2);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+  padding: 1rem;
+  overflow-x: auto;
+  margin: 1rem 0;
+  line-height: 1.5;
+}
+.prose-docs a {
+  color: var(--color-sky);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* ─────────────── holiday look (23 Dec to 1 Jan, see lib/holiday.ts) ─────────────── */
+.holiday-flake {
+  position: absolute;
+  top: 0;
+  border-radius: 9999px;
+  background: var(--color-ice-edge);
+  animation-name: holiday-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+@keyframes holiday-fall {
+  from {
+    transform: translate3d(0, -4vh, 0);
+  }
+  to {
+    transform: translate3d(var(--drift, 0), 104vh, 0);
+  }
+}
+.holiday-bulb {
+  animation: holiday-twinkle 1.8s ease-in-out infinite;
+}
+@keyframes holiday-twinkle {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+/* Fewer flakes on a phone. */
+@media (max-width: 640px) {
+  .holiday-flake:nth-child(n + 20) {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .holiday-snow {
+    display: none;
+  }
+  .holiday-bulb {
+    animation: none;
+  }
+}
+
+/* ─────────────── a block that has just been built (see LiveIgloo) ─────────────── */
+.igloo-block-new {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: igloo-block-in 0.7s cubic-bezier(0.2, 0.9, 0.3, 1.25) both;
+}
+.igloo-block-seal rect {
+  animation: igloo-seal-glow 2.4s ease-out 0.5s both;
+}
+@keyframes igloo-block-in {
+  from {
+    opacity: 0;
+    transform: translateY(-18px) scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes igloo-seal-glow {
+  0%,
+  100% {
+    filter: none;
+  }
+  35% {
+    filter: drop-shadow(0 0 7px var(--color-flow));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .igloo-block-new,
+  .igloo-block-seal rect {
+    animation: none;
+  }
+}

@@ -130,6 +130,30 @@ services:
     depends_on: [api]
     logging: *logging
 
+  # The Igloo site: the old look, view-only, for the coins that were built there. Started only
+  # when IGLOO_DOMAIN is set (scripts/app-up.sh turns the "igloo" profile on then).
+  igloo:
+    profiles: ["igloo"]
+    image: holderflow-igloo
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.next
+      args:
+        <<: *next-args
+        APP: igloo
+        PORT: "3200"
+        NEXT_PUBLIC_APP_URL: https://${IGLOO_DOMAIN:-igloo.invalid}
+        NEXT_PUBLIC_DAM_URL: ${NEXT_PUBLIC_APP_URL:?}
+        # What the Igloo coins locked. This site explains them; it locks nothing.
+        NEXT_PUBLIC_CENTRAL_FEE_SHARE_BPS: "3000"
+        NEXT_PUBLIC_BRAND_NAME: IGLOO
+        NEXT_PUBLIC_BRAND_TICKER: IGLOO
+    env_file: ../../.env.production
+    environment: { NODE_ENV: production, API_INTERNAL_URL: "http://api:4000" }
+    restart: unless-stopped
+    depends_on: [api]
+    logging: *logging
+
   admin:
     image: holderflow-admin
     build:
@@ -149,6 +173,8 @@ services:
       APP_DOMAIN: ${APP_DOMAIN:?}
       API_DOMAIN: ${API_DOMAIN:?}
       ADMIN_DOMAIN: ${ADMIN_DOMAIN:?}
+      # Unset: a name nobody can reach, so the Igloo block in the Caddyfile serves nothing and asks for no certificate.
+      IGLOO_SITE: ${IGLOO_DOMAIN:-http://igloo.localhost}
       ACME_EMAIL: ${ACME_EMAIL:-admin@example.com}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro

@@ -80,6 +80,12 @@ const EnvSchema = z.object({
   /** Comma-separated wallet addresses allowed into the admin API, with role: "addr:OWNER,addr:OPERATOR". */
   ADMIN_WALLETS: z.string().default(""),
 
+  /** Host name of the view-only Igloo site that runs next to the main site (e.g. igloopad.fun). Unset: there is none. */
+  IGLOO_DOMAIN: z
+    .string()
+    .regex(/^[a-z0-9.-]+\.[a-z]{2,}$/)
+    .optional()
+    .or(z.literal("").transform(() => undefined)),
   DISTRIBUTION_EXECUTION_ENABLED: bool,
   /**
    * The DAM engine (cost-aware buybacks, liquidity deposits, LP burns). Comma-separated mints of

@@ -94,6 +94,25 @@ Limits of this version:
 2. Have the two new signer requests and the chain adapter reviewed by someone other than their author.
 3. Turn it on for one coin on mainnet with small amounts before any other.
 
+## Two sites: DAM.FUN and Igloo
+
+The deployment can serve two sites from the same API, database and vaults:
+
+- **DAM.FUN** (`apps/web`) on the main domain: launching, registering, managing, every dam.
+- **Igloo** (`apps/igloo`) on `IGLOO_DOMAIN`: the old site with its old look, view-only. It shows the coins, blocks, receipts, the race and the central igloo as before. It has no wallet button, launches and registers nothing and locks no fees: those pages send the visitor to DAM.FUN. Old links to it keep working.
+
+One deployment has one fee split for new locks (80/20), which is why the Igloo site builds no new igloos: it would otherwise offer a 70/30 lock the platform no longer makes, and a lock cannot be undone. The Igloo site still explains 70/30, because that is what the coins shown there locked.
+
+To run both: point the new domain (with `api.` and `admin.` in front) and the Igloo domain at the app server, set the main domain's six values in `.env.production` to the new domain (`APP_DOMAIN`, `API_DOMAIN`, `ADMIN_DOMAIN`, `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_API_URL`, `ADMIN_APP_URL`), set `IGLOO_DOMAIN` to the old one, and run `./scripts/app-up.sh`. Without `IGLOO_DOMAIN` the Igloo site is not started.
+
+Not verified: the Igloo site was built and opened locally without an API behind it (pages render, the old look is intact, launching leads to DAM.FUN). It has not been run against real data after the split into two apps.
+
+## Faster rollouts
+
+`.github/workflows/images.yml` builds the server's images on GitHub for every push to `main` and `dam-fun-rebuild`, named by commit. On the server, `./scripts/app-up.sh --pull` fetches the images for exactly the checked-out version instead of building them. It refuses an image built from another version, and a website image built with other settings than the server's `.env.production` (compared with `scripts/settings-hash.sh`); then nothing is changed.
+
+Once, on GitHub: set the repository variables the workflow names to the same values as in `.env.production` (they are compiled into the public website; none is a secret), and make the four `holderflow-*` packages public so the server can fetch them without a login. Rolling out is still done by hand. The workflow has not been run yet: the first run on GitHub is its test.
+
 ## Migration and rollback
 
 - **Database:** two additive migrations, `20261227000000_dam` (five new tables: `DamConfig`, `DamEvent`, `DamJob`, `DamLock`, `DamFlag`) and `20261227010000_dam_prepared` (one: `DamPrepared`), under `packages/database/prisma/migrations/`. No existing table is altered, renamed or backfilled, and no data is searched and replaced. Applied by the existing runner (`pnpm db:deploy`). To take them out: the statements in each file's header. Dropping the tables undoes nothing that happened on a chain.

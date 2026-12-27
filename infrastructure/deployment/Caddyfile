@@ -1,5 +1,5 @@
 # Reverse proxy and TLS for the app server. Caddy obtains and renews certificates
-# automatically for the three host names, which must already point at this server.
+# automatically for the host names, which must already point at this server.
 {
 	email {$ACME_EMAIL:admin@example.com}
 }
@@ -29,4 +29,11 @@
 	import security_headers
 	encode zstd gzip
 	reverse_proxy admin:3100
+}
+
+# The Igloo site, when IGLOO_DOMAIN is set: the old look, view-only. The name must point at this server.
+{$IGLOO_SITE} {
+	import security_headers
+	encode zstd gzip
+	reverse_proxy igloo:3200
 }

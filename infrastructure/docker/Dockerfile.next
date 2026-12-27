@@ -1,4 +1,4 @@
-# Next.js apps (web, admin).
+# Next.js apps (web, admin, igloo).
 #
 #   docker build -f infrastructure/docker/Dockerfile.next --build-arg APP=web \
 #     --build-arg NEXT_PUBLIC_APP_URL=https://example.com ... -t holderflow-web .
@@ -20,6 +20,7 @@ COPY packages/core ./packages/core
 COPY packages/dam ./packages/dam
 COPY packages/types ./packages/types
 COPY packages/ui ./packages/ui
+COPY packages/ui-igloo ./packages/ui-igloo
 COPY apps/${APP} ./apps/${APP}
 # The package store is kept on the build machine between builds (see Dockerfile.service).
 RUN --mount=type=cache,id=holderflow-pnpm-store,target=/pnpm/store \
@@ -33,6 +34,8 @@ ARG NEXT_PUBLIC_CREATOR_REFUNDS=false
 ARG NEXT_PUBLIC_MAIN_TOKEN_MINT=
 ARG NEXT_PUBLIC_CENTRAL_FEE_SHARE_BPS=2000
 ARG NEXT_PUBLIC_VERIFY_RPC_URLS=
+# The Igloo site only: where launching and managing a coin happen now.
+ARG NEXT_PUBLIC_DAM_URL=
 # Empty: the site's own defaults (DAM.FUN, and no ticker: there is no token called DAM).
 ARG NEXT_PUBLIC_BRAND_NAME=
 ARG NEXT_PUBLIC_BRAND_TICKER=
@@ -45,6 +48,7 @@ ENV NEXT_PUBLIC_APP_URL=${NEXT_PUBLIC_APP_URL} \
     NEXT_PUBLIC_MAIN_TOKEN_MINT=${NEXT_PUBLIC_MAIN_TOKEN_MINT} \
     NEXT_PUBLIC_CENTRAL_FEE_SHARE_BPS=${NEXT_PUBLIC_CENTRAL_FEE_SHARE_BPS} \
     NEXT_PUBLIC_VERIFY_RPC_URLS=${NEXT_PUBLIC_VERIFY_RPC_URLS} \
+    NEXT_PUBLIC_DAM_URL=${NEXT_PUBLIC_DAM_URL} \
     NEXT_PUBLIC_BRAND_NAME=${NEXT_PUBLIC_BRAND_NAME} \
     NEXT_PUBLIC_BRAND_TICKER=${NEXT_PUBLIC_BRAND_TICKER}
 RUN pnpm --filter @holderflow/${APP} run build
@@ -56,6 +60,9 @@ COPY --from=build --chown=node:node /repo ./
 ARG APP
 ARG PORT=3000
 ENV PORT=${PORT}
+# The settings this image was built with (scripts/settings-hash.sh). Empty for an image built on the server itself.
+ARG SETTINGS_HASH=
+LABEL holderflow.settings=${SETTINGS_HASH}
 USER node
 WORKDIR /repo/apps/${APP}
 # Shell form so ${PORT} is expanded; `exec` makes next the container's main process.

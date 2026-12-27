@@ -1,0 +1,135 @@
+/*
+ * IGLOO design tokens (Tailwind v4 theme). Import after `@import "tailwindcss"`.
+ * A snowfield: warm white ground, near-black chunky headings, pale ice-blue surfaces and one
+ * mid blue for anything you can press. A fracture is the only warm tone. Token names are
+ * historical ("ink" is the page ground, "flow" the action colour) so every component keeps working.
+ */
+@theme {
+  --color-ink: #fdfaf4;
+  --color-ink-2: #f1f6f9;
+  --color-surface: #ffffff;
+  --color-line: #b5d9ee;
+  --color-line-soft: #dcebf4;
+  --color-flow: #3d93c6;
+  --color-flow-dim: #d3e9f6;
+  --color-sky: #1d6c9c;
+  --color-sky-dim: #e2f0f9;
+  --color-text: #131517;
+  --color-muted: #5a6672;
+  --color-warn: #b8730f;
+  --color-bad: #c9364a;
+  /* A fracture is the one warm thing on the page. */
+  --color-fracture: #dd8433;
+  --color-fracture-dim: #fbe4cd;
+  /* Illustration colours: the dome, a block's edge, the doorway. */
+  --color-dome: #dbeef9;
+  --color-ice-edge: #7fbfe3;
+  --color-door: #2f7396;
+
+  --font-sans: "Figtree Variable", var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Titan One", "Figtree Variable", ui-rounded, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* Type scale: 1.2 minor third from a 15px body. */
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.35rem;
+  --text-2xl: 1.62rem;
+  --text-3xl: 1.95rem;
+  --text-4xl: 2.8rem;
+  --text-5xl: 4rem;
+  --text-6xl: 5.4rem;
+
+  --radius-sm: 8px;
+  --radius-md: 14px;
+  --radius-lg: 24px;
+
+  --animate-ticker: ticker 60s linear infinite;
+  --animate-pulse-dot: pulse-dot 2.4s ease-in-out infinite;
+  --animate-snow: snow 14s linear infinite;
+
+  @keyframes ticker {
+    to {
+      transform: translateX(-50%);
+    }
+  }
+  @keyframes snow {
+    to {
+      transform: translateY(110%);
+    }
+  }
+  @keyframes pulse-dot {
+    50% {
+      opacity: 0.35;
+    }
+  }
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    background: var(--color-ink);
+  }
+  body {
+    background: var(--color-ink);
+    color: var(--color-text);
+    font-family: var(--font-sans);
+    font-size: var(--text-base);
+    font-weight: 450;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: "ss01", "cv11";
+  }
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    font-weight: 400;
+    letter-spacing: 0;
+    line-height: 1.05;
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-sky);
+    outline-offset: 2px;
+    border-radius: var(--radius-sm);
+  }
+  ::selection {
+    background: var(--color-flow);
+    color: var(--color-ink);
+  }
+  /* Figures line up in tables and counters. */
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+  /* Big figures and names are set in the display face. */
+  .display {
+    font-family: var(--font-display);
+    font-weight: 400;
+    letter-spacing: 0;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.001ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.001ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/*
+ * Grid and flex items refuse to shrink below their content by default, so one wide table
+ * or one long address pushes the whole page sideways on a phone. Children of a grid may
+ * always shrink; wide content scrolls inside its own box instead.
+ */
+:where(.grid) > * {
+  min-width: 0;
+}
