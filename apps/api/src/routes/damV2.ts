@@ -159,7 +159,8 @@ export function registerDamV2Routes(app: FastifyInstance, dam: DamApi & { demoV2
 
   const seedOf = (world: World, config: DamConfig): MarketSeed => {
     const market = world.chain.markets.get(config.mint);
-    const price = market?.referencePrice ?? (market && market.reserves.base > 0n ? { quote: market.reserves.quote, base: market.reserves.base } : { quote: SOL, base: 1_000_000n * 10n ** BigInt(config.decimals) });
+    // The tape moves around the price a quote would be given at right now, so the chart, the trades and the trade panel agree.
+    const price = market && market.reserves.base > 0n && market.reserves.quote > 0n ? { quote: market.reserves.quote, base: market.reserves.base } : (market?.referencePrice ?? { quote: SOL, base: 1_000_000n * 10n ** BigInt(config.decimals) });
     return { mint: config.mint, createdAtMs: config.createdAtMs, venue: market?.venue ?? "NONE", price, volatilityPpm: market?.volatilityPpm ?? 8_000 };
   };
   /** The tape and the visitor's own simulated trades, as one list with no trade in it twice. */

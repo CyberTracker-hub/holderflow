@@ -7,7 +7,7 @@ pnpm install
 pnpm demo        # the whole site on fixed test data: http://localhost:3000
 ```
 
-`pnpm demo` needs no `.env`, database, RPC endpoint or wallet, and cannot sign or send anything. See [docs/DAM.md](./docs/DAM.md) for what is simulated, what is verified and what is missing before production.
+`pnpm demo` needs no `.env`, database, RPC endpoint or wallet, and cannot sign or send anything. In the demo, a token's page has four views (Dam, Terminal, Intelligence, Rewards), and there are pages for the Explorer, Verify launch, Connect existing token, the Market Simulator and My wallet: all on simulated data, see [docs/DAM-V2-STATUS.md](./docs/DAM-V2-STATUS.md). See [docs/DAM.md](./docs/DAM.md) for what is simulated, what is verified and what is missing before production.
 
 DAM.FUN is the rebuild of Igloo. Tokens launched before it keep their vault, their locked fee split and their history, shown as they are. The Igloo buy-and-burn engine described below still runs those vaults; the DAM cycle (buyback, liquidity, Reservoir) is built and tested in simulation and is switched off for real chains.
 
@@ -21,6 +21,8 @@ The engine can also hand what it buys to enrolled wallets or to holders (`RECIPI
 | --- | --- |
 | [docs/DAM.md](./docs/DAM.md) | DAM.FUN handover: start command, what is simulated, migration and rollback, steps before production |
 | [docs/DAM-STATUS.md](./docs/DAM-STATUS.md) | Working log of the rebuild: decisions, files, last passed check |
+| [docs/DAM-V2-STATUS.md](./docs/DAM-V2-STATUS.md) | DAM V2 (Explorer, Terminal, Intelligence, Shield, Rewards, Connect): what exists per module, what is simulated, what is missing |
+| [docs/API-V2.md](./docs/API-V2.md) | The read API: routes, example answers, paging, limits, errors |
 | [LANSERING.md](./LANSERING.md) | Step-by-step launch guide for the operator (Norwegian) |
 | [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) | What works, what is unverified, what is missing |
 | [ARCHITECTURE.md](./ARCHITECTURE.md) | Processes, packages, the round runner |
