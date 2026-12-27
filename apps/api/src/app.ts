@@ -13,7 +13,8 @@ import { openApiDocument } from "./openapi";
 import { registerAdminRoutes } from "./routes/admin";
 import { registerAuthRoutes } from "./routes/auth";
 import { registerCampaignRoutes } from "./routes/campaigns";
-import { registerDamRoutes } from "./routes/dam";
+import { registerDamRoutes, type DamApi } from "./routes/dam";
+import { registerDamV2Routes } from "./routes/damV2";
 import { registerXLayerRoutes, rpcLanded, rpcReads, uploadToFlap, type XLayerToken } from "./routes/xlayer";
 import { allowedOrigins, registerEventRoutes } from "./routes/events";
 import { registerLaunchRoutes } from "./routes/launch";
@@ -114,15 +115,19 @@ export async function buildApp(deps: ApiDeps): Promise<FastifyInstance> {
     now: () => deps.ctx.now().getTime(),
   });
 
-  registerDamRoutes(app, {
-    reader: createReader(new CompositeDamStore(new PgDamStore(deps.ctx.db), legacy), { executionEnabled: damSigning }),
+  const damStore = new CompositeDamStore(new PgDamStore(deps.ctx.db), legacy);
+  const damApi: DamApi = {
+    reader: createReader(damStore, { executionEnabled: damSigning }),
     mode: "live",
     newLaunchSplit: { ownBps: 10_000 - (deps.ctx.central?.shareBps ?? 0), bigDamBps: deps.ctx.central?.shareBps ?? 0 },
     network: deps.env.NEXT_PUBLIC_SOLANA_NETWORK,
     executionEnabled: damSigning,
     now: () => deps.ctx.now().getTime(),
     demo: null,
-  });
+  };
+  registerDamRoutes(app, damApi);
+  // V2: the Explorer and the market simulator read the dams' books and work here too. Market data, trading, rewards and Shield answer "not connected", with the reason.
+  registerDamV2Routes(app, { ...damApi, demoV2: null, events: async (mint) => ((await damStore.getConfig(mint)) ? damStore.events(mint) : null), config: (mint) => damStore.getConfig(mint) });
 
   app.get("/v1/openapi.json", async () => openApiDocument(deps.env.NEXT_PUBLIC_API_URL));
 

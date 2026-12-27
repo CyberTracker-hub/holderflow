@@ -15,7 +15,8 @@ import { buildWorld, type World } from "@holderflow/dam/sim";
 import Fastify from "fastify";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { registerDamRoutes } from "./routes/dam";
+import { registerDamRoutes, type DamApi } from "./routes/dam";
+import { DemoV2State, registerDamV2Routes } from "./routes/damV2";
 import { registerXLayerRoutes, type XLayerToken } from "./routes/xlayer";
 import { LaunchError, buildLaunchParams, predictTokenAddress } from "@holderflow/xlayer";
 
@@ -128,7 +129,8 @@ app.post("/v1/x/demo/launch", async (request, reply) => {
   }
 });
 
-registerDamRoutes(app, {
+const demoV2 = new DemoV2State();
+const damApi: DamApi = {
   reader: {
     // The reader is rebuilt per call because a reset replaces the world.
     list: () => createReader(world.store, { executionEnabled: true }).list(),
@@ -153,11 +155,15 @@ registerDamRoutes(app, {
     // Starting over also forgets the simulated X Layer launches.
     reset: async () => {
       xTokens.clear();
+      demoV2.reset();
       await fresh();
     },
     saved: save,
   },
-});
+};
+registerDamRoutes(app, damApi);
+registerDamV2Routes(app, { ...damApi, demoV2, events: async (mint) => ((await world.store.getConfig(mint)) ? world.store.events(mint) : null), config: (mint) => world.store.getConfig(mint) });
+
 
 /** What the site's header asks every API for. In the demo nobody is signed in and nothing can execute on a chain. */
 app.get("/v1/health", async () => ({ status: "ok", network: "simulation", checks: { database: true, redis: true, rpc: true }, execution: { enabled: false, blockedBy: ["SIMULATION"] }, demoMode: true }));

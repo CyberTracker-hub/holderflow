@@ -148,6 +148,9 @@ importers:
       '@holderflow/security':
         specifier: workspace:*
         version: link:../../packages/security
+      '@holderflow/shield':
+        specifier: workspace:*
+        version: link:../../packages/shield
       '@holderflow/types':
         specifier: workspace:*
         version: link:../../packages/types
