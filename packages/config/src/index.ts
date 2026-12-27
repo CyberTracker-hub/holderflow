@@ -81,6 +81,20 @@ const EnvSchema = z.object({
   ADMIN_WALLETS: z.string().default(""),
 
   DISTRIBUTION_EXECUTION_ENABLED: bool,
+  /**
+   * The DAM engine (cost-aware buybacks, liquidity deposits, LP burns). Comma-separated mints of
+   * the coins it runs; empty: it runs none. A listed coin is no longer run by the Igloo round
+   * runner. Only a coin paired with SOL whose vault has never run an Igloo round is taken.
+   */
+  DAM_ENGINE_MINTS: z
+    .string()
+    .default("")
+    .transform((value) => value.split(",").map((mint) => mint.trim()).filter(Boolean))
+    .refine((mints) => mints.every((mint) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)), "DAM_ENGINE_MINTS must be a comma-separated list of mint addresses"),
+  /** Whether the DAM engine may sign. Off: it books deposits, measures and plans, and signs nothing. Also needs every switch ordinary execution needs. */
+  DAM_EXECUTION_ENABLED: bool,
+  /** In addition, for mainnet. Off: nothing the DAM engine plans is signed on mainnet. */
+  DAM_MAINNET_EXECUTION: bool,
   MAINNET_EXECUTION_ENABLED: bool,
   MAINNET_EXECUTION_ACK: optionalString,
 
@@ -181,6 +195,8 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
   const env = parsed.data;
   const issues: string[] = [];
   if (env.NODE_ENV === "production" && env.DEMO_MODE) issues.push("DEMO_MODE must be false in production");
+  if (env.DAM_EXECUTION_ENABLED && !env.DISTRIBUTION_EXECUTION_ENABLED) issues.push("DAM_EXECUTION_ENABLED requires DISTRIBUTION_EXECUTION_ENABLED");
+  if (env.DAM_MAINNET_EXECUTION && !env.DAM_EXECUTION_ENABLED) issues.push("DAM_MAINNET_EXECUTION requires DAM_EXECUTION_ENABLED");
   if (env.DISTRIBUTION_EXECUTION_ENABLED && env.SIGNER_PROVIDER !== "remote") {
     issues.push("DISTRIBUTION_EXECUTION_ENABLED requires SIGNER_PROVIDER=remote");
   }

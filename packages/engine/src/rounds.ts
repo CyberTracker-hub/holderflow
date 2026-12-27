@@ -141,6 +141,11 @@ type PurchaseResolution =
 export async function runCampaignRound(ctx: EngineContext, campaignId: string, options: RoundOptions): Promise<RoundResult> {
   const blocks = await ctx.executionBlocks();
   if (blocks.length > 0) return { outcome: "SKIPPED", reason: `execution blocked: ${blocks.join(", ")}` };
+  if (ctx.damMints?.size) {
+    // Two engines must never spend from one vault: a coin on the DAM engine gets no Igloo round.
+    const campaign = await ctx.db.campaign.findUnique({ where: { id: campaignId }, select: { mint: true } });
+    if (campaign && ctx.damMints.has(campaign.mint)) return { outcome: "SKIPPED", reason: "this coin is run by the DAM engine" };
+  }
   if (!(await acquireCampaignLock(ctx.db, campaignId, options.jobId, LOCK_TTL_MS, ctx.now()))) {
     return { outcome: "SKIPPED", reason: "another worker holds the campaign lock" };
   }

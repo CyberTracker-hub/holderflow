@@ -502,3 +502,109 @@ export function validateBurnInstructions(instructions: readonly TransactionInstr
   if (burns !== 1) violations.push({ index: -1, rule: "BURN_COUNT", detail: "exactly one burn is allowed" });
   return violations;
 }
+
+export interface LpDepositPolicy {
+  vault: PublicKey;
+  /** The dam's own coin: the pool's base mint. */
+  mint: PublicKey;
+  /** What the pool trades the coin against. SOL pools: the wrapped-SOL mint. */
+  quoteMint: PublicKey;
+  /** The coin's own pool and that pool's LP mint. The signer derives both itself; it never takes them from the request. */
+  pool: PublicKey;
+  lpMint: PublicKey;
+  ammProgram: PublicKey;
+  /** SOL pools only: at most this many lamports may be wrapped for the deposit. Other pools: nothing is wrapped. */
+  maxWrapLamports: bigint;
+  maxPriorityFeeMicroLamports: bigint;
+  maxComputeUnits: number;
+}
+
+/** Anchor discriminator of PumpSwap's `deposit` (pump_amm IDL): lp_token_amount_out, max_base_amount_in, max_quote_amount_in. */
+export const AMM_DEPOSIT_DISCRIMINATOR = [242, 35, 198, 137, 82, 225, 242, 182] as const;
+/** Positions in `deposit`'s account list. */
+const DEPOSIT_ACCOUNTS = { pool: 0, user: 2, baseMint: 3, quoteMint: 4, lpMint: 5, userBase: 6, userQuote: 7, userLp: 8 } as const;
+
+/** What a `deposit` instruction asks for, read from its data. Null when the data is not a deposit. */
+export function readDepositArgs(ix: TransactionInstruction): { lpOut: bigint; maxBaseIn: bigint; maxQuoteIn: bigint } | null {
+  if (ix.data.length !== 32 || !AMM_DEPOSIT_DISCRIMINATOR.every((byte, i) => ix.data[i] === byte)) return null;
+  return { lpOut: u64(ix.data, 8), maxBaseIn: u64(ix.data, 16), maxQuoteIn: u64(ix.data, 24) };
+}
+
+/**
+ * A liquidity deposit may contain only:
+ *   - compute budget instructions within caps,
+ *   - the creation of the vault's own token accounts for the coin, the quote token and the LP token,
+ *   - for a SOL pool: wrapping lamports into the vault's own wSOL account (bounded), and closing
+ *     that account back into the vault,
+ *   - exactly one PumpSwap `deposit` into the coin's own pool, with the vault as the depositor
+ *     and the vault's own token accounts as the source and as the place the LP tokens arrive.
+ * No withdrawal, no trade, no transfer, no approval and no authority change. What the deposit
+ * takes and what it returns is bounded separately, by simulating the transaction.
+ */
+export function validateLpDepositInstructions(instructions: readonly TransactionInstruction[], policy: LpDepositPolicy): Violation[] {
+  const violations = checkSigners(instructions, policy.vault);
+  if (policy.quoteMint.equals(policy.mint)) violations.push({ index: -1, rule: "QUOTE_IS_COIN", detail: "a pool cannot trade a coin against itself" });
+  const solPool = policy.quoteMint.equals(NATIVE_MINT);
+  const wsolAta = getAssociatedTokenAddressSync(NATIVE_MINT, policy.vault, true, TOKEN_PROGRAM_ID);
+  const ownMints = [policy.mint.toBase58(), policy.quoteMint.toBase58(), policy.lpMint.toBase58()];
+  const ownAccount = (address: PublicKey | undefined, mint: PublicKey) =>
+    !!address && [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID].some((program) => address.equals(getAssociatedTokenAddressSync(mint, policy.vault, true, program)));
+  let wrapped = 0n;
+  let deposits = 0;
+
+  instructions.forEach((ix, index) => {
+    const program = ix.programId;
+
+    if (program.equals(ComputeBudgetProgram.programId)) {
+      violations.push(...checkComputeBudget(ix, index, policy.maxPriorityFeeMicroLamports, policy.maxComputeUnits));
+      return;
+    }
+
+    if (program.equals(SystemProgram.programId)) {
+      const isTransfer = ix.data.length === 12 && u32(ix.data, 0) === 2;
+      if (!solPool || !isTransfer) violations.push({ index, rule: "SYSTEM_INSTRUCTION", detail: "only a SOL pool's deposit may wrap lamports, and only by a transfer" });
+      else if (!key(ix, 0)?.equals(policy.vault) || !key(ix, 1)?.equals(wsolAta)) violations.push({ index, rule: "SYSTEM_TRANSFER_DESTINATION", detail: "lamports may only be wrapped into the vault's own wSOL account" });
+      else wrapped += u64(ix.data, 4);
+      return;
+    }
+
+    if (program.equals(ASSOCIATED_TOKEN_PROGRAM_ID)) {
+      const [payer, , owner, mint] = [0, 1, 2, 3].map((i) => key(ix, i));
+      const okShape = (ix.data.length === 0 || (ix.data.length === 1 && (ix.data[0] === 0 || ix.data[0] === 1))) && ix.keys.length === 6;
+      if (!okShape) violations.push({ index, rule: "ATA_INSTRUCTION", detail: "only Create/CreateIdempotent is allowed" });
+      else if (!payer?.equals(policy.vault) || !owner?.equals(policy.vault)) violations.push({ index, rule: "ATA_OWNER", detail: "token accounts may only be created for the vault itself" });
+      else if (!mint || !ownMints.includes(mint.toBase58())) violations.push({ index, rule: "ATA_MINT", detail: "only the coin, the quote token and the pool's LP token are allowed" });
+      return;
+    }
+
+    if (isTokenProgram(program)) {
+      const tag = ix.data[0];
+      if (solPool && tag === 17 && key(ix, 0)?.equals(wsolAta)) return; // SyncNative on own wSOL account
+      if (solPool && tag === 9 && key(ix, 0)?.equals(wsolAta) && key(ix, 1)?.equals(policy.vault) && key(ix, 2)?.equals(policy.vault)) return; // close own wSOL → vault
+      violations.push({ index, rule: "TOKEN_INSTRUCTION", detail: `top-level token instruction ${tag} is not allowed in a deposit` });
+      return;
+    }
+
+    if (program.equals(policy.ammProgram)) {
+      if (!readDepositArgs(ix)) {
+        violations.push({ index, rule: "AMM_INSTRUCTION", detail: "only a liquidity deposit is allowed" });
+        return;
+      }
+      deposits += 1;
+      const at = (i: number) => key(ix, i);
+      if (!at(DEPOSIT_ACCOUNTS.pool)?.equals(policy.pool)) violations.push({ index, rule: "OTHER_POOL", detail: "the deposit is not into this coin's own pool" });
+      if (!at(DEPOSIT_ACCOUNTS.user)?.equals(policy.vault)) violations.push({ index, rule: "DEPOSITOR", detail: "the vault must be the depositor" });
+      if (!at(DEPOSIT_ACCOUNTS.baseMint)?.equals(policy.mint) || !at(DEPOSIT_ACCOUNTS.quoteMint)?.equals(policy.quoteMint)) violations.push({ index, rule: "POOL_MINTS", detail: "the deposit names other mints than this pool's" });
+      if (!at(DEPOSIT_ACCOUNTS.lpMint)?.equals(policy.lpMint)) violations.push({ index, rule: "LP_MINT", detail: "the deposit names another LP mint than this pool's" });
+      if (!ownAccount(at(DEPOSIT_ACCOUNTS.userBase), policy.mint) || !ownAccount(at(DEPOSIT_ACCOUNTS.userQuote), policy.quoteMint)) violations.push({ index, rule: "DEPOSIT_SOURCE", detail: "the deposit must draw on the vault's own token accounts" });
+      if (!ownAccount(at(DEPOSIT_ACCOUNTS.userLp), policy.lpMint)) violations.push({ index, rule: "LP_DESTINATION", detail: "the LP tokens must arrive in the vault's own account" });
+      return;
+    }
+
+    violations.push({ index, rule: "PROGRAM_NOT_ALLOWED", detail: program.toBase58() });
+  });
+
+  if (wrapped > policy.maxWrapLamports) violations.push({ index: -1, rule: "WRAP_LIMIT", detail: `wraps ${wrapped} lamports, limit ${policy.maxWrapLamports}` });
+  if (deposits !== 1) violations.push({ index: -1, rule: "DEPOSIT_COUNT", detail: "exactly one deposit is allowed" });
+  return violations;
+}

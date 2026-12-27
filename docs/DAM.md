@@ -51,21 +51,52 @@ The ledger is a projection of an append-only event log. Each event has a unique 
 
 **Checked against Pump's public documentation (read, not executed):** the fee-sharing config is set once and its admin is then revoked; distribution is permissionless and pro rata; after migration the creator-fee sweeps must come first in the same transaction; PumpSwap's `deposit` instruction and LP mint derivation; a pool's recorded LP supply is not reduced by a direct burn, which is why an LP burn can be verified as permanent. The documentation does not say how LP is locked other than by burning, and does not say whether Pump itself can still change shareholders.
 
-**Not verified:** nothing new was run on devnet or mainnet. The real API's dam routes were exercised against an embedded PostgreSQL with fixture data, not against a live RPC endpoint.
+**Not verified:** nothing new was run on devnet or mainnet. The Pump programs themselves do not run in the local tests: the repository has no copy of them. What is tested locally is everything around them: what this code reads from a real pool (recorded from mainnet), the instructions Pump's own SDK builds for a deposit, the signer's rules and effect checks for those instructions, and how a landed transaction is read back. Whether a deposit and an LP burn land as expected is a devnet question.
 
-**Missing before DAM can execute on a chain:**
+## The DAM engine on a real chain
 
-1. A real `DamChain` adapter (PumpSwap buy, deposit and LP burn transactions, and the reads that settle them).
-2. Signer intents and policies for the liquidity deposit and the LP burn. The signer today only knows Igloo's buy and burn.
-3. Wiring the cycle runner into the worker, with the per-token and global pause flags in the operator console.
-4. A price-impact probe that takes the measurements the liquidity level is decided from.
-5. A run on devnet, then a review of the new transaction builders, before any mainnet switch.
+Built and tested as described above, and switched off until it is turned on per coin:
 
-Until then `executionEnabled` and `mainnetExecution` are `false` and the real API only reads.
+| Part | Where |
+| --- | --- |
+| Chain adapter: quotes, purchases through the existing venues, liquidity deposit, LP burn, reading outcomes | `packages/engine/src/damChain.ts`, `packages/blockchain/src/liquidity.ts` |
+| Signer: two new requests, `LP_DEPOSIT` and `LP_BURN` | `packages/blockchain/src/signer.ts`, rules in `packages/security/src/txPolicy.ts` |
+| Worker pass: configuration, deposits, price-impact measurement, the cycle runner | `packages/engine/src/damRun.ts`, `damLive.ts`, `apps/worker/src/main.ts` |
+| Signed transactions kept until their outcome is known | table `DamPrepared` |
+
+How the signer bounds the two new requests:
+
+- It derives the coin's pool and the pool's LP mint itself from the two mints. A request cannot name them.
+- A deposit may contain one PumpSwap `deposit` into that pool with the vault as depositor, the vault's own token accounts as source and destination, and for SOL the wrapping of at most the declared amount. No withdrawal, trade, transfer or approval.
+- It simulates the transaction and refuses it when more of the coin or of SOL leaves than declared, when fewer LP tokens arrive than declared, or when the per-transaction or daily limit is exceeded.
+- An LP burn must destroy exactly the declared LP tokens of that pool, move nothing else and cost no more than a network fee.
+
+Three settings turn it on, in this order:
+
+1. `DAM_ENGINE_MINTS`: the coins the DAM engine runs. A listed coin is no longer run by the Igloo round runner; the two never spend from one vault. With only this set, the engine books deposits, measures and plans, and signs nothing.
+2. `DAM_EXECUTION_ENABLED=true`: it may sign, where ordinary execution is on and nothing blocks it.
+3. `DAM_MAINNET_EXECUTION=true`: in addition, on mainnet.
+
+Pausing: a coin's own pause (creator or operator) stops new steps for that coin, and the operator console's global pause and emergency stop stop all signing. A transaction that was already sent is still followed to its outcome.
+
+Limits of this version:
+
+- Only coins paired with SOL. A coin paired with another token is skipped.
+- Only vaults that have never run an Igloo round. A coin with Igloo history stays on the Igloo engine.
+- The permanent lock is an LP burn. No lock program is used.
+- A dam's vault needs SOL for network fees and the rent of its token accounts. The Reservoir share stays in the vault and covers this once fees have arrived; a vault with nothing in it cannot act.
+- The signing service must be updated (`signer-up.sh`) before it understands the two new requests. The worker logs a warning while it does not.
+- There is no DAM panel in the operator console yet. The engine's state is on each dam's page and in the worker's log.
+
+**Still to do before real funds:**
+
+1. Run the whole cycle on devnet with a throwaway coin: purchase, burn, deposit, LP burn.
+2. Have the two new signer requests and the chain adapter reviewed by someone other than their author.
+3. Turn it on for one coin on mainnet with small amounts before any other.
 
 ## Migration and rollback
 
-- **Database:** one additive migration, `packages/database/prisma/migrations/20261227000000_dam/migration.sql`. Five new tables (`DamConfig`, `DamEvent`, `DamJob`, `DamLock`, `DamFlag`). No existing table is altered, renamed or backfilled, and no data is searched and replaced. Applied by the existing runner (`pnpm db:deploy`). To take it out: the two statements in the file's header. Dropping the tables undoes nothing that happened on a chain.
+- **Database:** two additive migrations, `20261227000000_dam` (five new tables: `DamConfig`, `DamEvent`, `DamJob`, `DamLock`, `DamFlag`) and `20261227010000_dam_prepared` (one: `DamPrepared`), under `packages/database/prisma/migrations/`. No existing table is altered, renamed or backfilled, and no data is searched and replaced. Applied by the existing runner (`pnpm db:deploy`). To take them out: the statements in each file's header. Dropping the tables undoes nothing that happened on a chain.
 - **Existing tokens:** shown from the existing tables as they are. Their mints, vaults, fee splits, blocks and receipts are unchanged; their old addresses (`/coin/<mint>`, `/coin/<mint>/block/<n>`) redirect to the dam and its receipt. Igloo blocks are listed apart from DAM sections and never counted as sections.
 - **Followers:** the browser's list from "My Village" is read as it is by My Dams.
 - **Code:** everything is on the local branch `dam-fun-rebuild`; `main` is untouched. Rolling back the code is deploying `main`.
@@ -79,7 +110,7 @@ Until then `executionEnabled` and `mainnetExecution` are `false` and the real AP
    - `NEXT_PUBLIC_BRAND_NAME`: if it is set to the old name, page titles keep it. Remove it or set `DAM.FUN`.
    - `CENTRAL_FEE_SHARE_BPS`: the default is now `2000` (80/20), was `3000`, in the code, in `infrastructure/deployment/compose.app.yml` and in `infrastructure/docker/Dockerfile.next` (the site is built with the same value the services run with; the two must never differ). If the server's `.env.production` sets the variable, production keeps that value until it is changed there. If it does not, fee locks made after this code is deployed are 80/20. That is the intended change, and it is the one behaviour change that deploying this branch brings to real transactions (the lock is signed by the creator in their own wallet, as before). Splits that are already locked never change. `pnpm preflight` prints the share in force.
 3. Deploy to staging, apply the migration, and read through a few real tokens' dams against Solscan.
-4. Build the five missing pieces above, run them on devnet, and have the new transaction builders reviewed.
+4. Update the signing service, then do the three steps under "Still to do before real funds".
 5. Keep DAM execution off on mainnet until all of that is done; turn it on per token first.
 
 ## Decisions left to the owner

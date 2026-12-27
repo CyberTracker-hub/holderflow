@@ -6,7 +6,7 @@ import rateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyInstance } from "fastify";
 import { createReader, type DamNetwork } from "@holderflow/dam";
 import { getHiddenMints } from "@holderflow/database";
-import { CompositeDamStore, LegacyDamSource, PgDamStore, type LegacySplitReading } from "@holderflow/engine";
+import { CompositeDamStore, LegacyDamSource, PgDamStore, damExecutionConfigured, splitReader, type LegacySplitReading } from "@holderflow/engine";
 import type { ApiDeps } from "./deps";
 import { CSRF_HEADER, HttpError, cached, toJson } from "./http";
 import { openApiDocument } from "./openapi";
@@ -70,7 +70,8 @@ export async function buildApp(deps: ApiDeps): Promise<FastifyInstance> {
 
   // Dams. Coins registered before DAM are read from the existing tables as they are; the DAM
   // tables hold what the DAM cycle runner writes. Nothing on this side signs anything: the
-  // level-2 engine is not started by the API, and `executionEnabled` is reported as off.
+  // DAM engine runs in the worker, and the API only reports whether it may sign.
+  const readSplit = splitReader(deps.ctx.readPumpState);
   const legacy = new LegacyDamSource({
     db: deps.ctx.db,
     network: deps.env.NEXT_PUBLIC_SOLANA_NETWORK as DamNetwork,
@@ -80,21 +81,19 @@ export async function buildApp(deps: ApiDeps): Promise<FastifyInstance> {
       // A final split cannot change, so it is remembered for a day; anything else is read again within a minute.
       const remembered = await deps.cache.get(`dam:split:${mint}`).catch(() => null);
       if (remembered) return JSON.parse(remembered) as LegacySplitReading | null;
-      const pump = await deps.ctx.readPumpState(mint).catch(() => null);
-      let reading: LegacySplitReading | null = null;
-      if (pump && pump.venue !== "NOT_PUMP") {
-        reading = pump.feeSharing ? { shareholders: pump.feeSharing.shareholders, final: pump.feeSharing.adminRevoked } : pump.creator ? { shareholders: [{ address: pump.creator, shareBps: 10_000 }], final: false } : null;
-      }
-      await deps.cache.set(`dam:split:${mint}`, JSON.stringify(reading), reading?.final ? 86_400 : pump ? 60 : 30).catch(() => undefined);
+      const reading = await readSplit(mint);
+      await deps.cache.set(`dam:split:${mint}`, JSON.stringify(reading), reading?.final ? 86_400 : reading ? 60 : 30).catch(() => undefined);
       return reading;
     },
   });
+  // Whether the DAM engine may sign is decided in the worker; here it is only reported.
+  const damSigning = damExecutionConfigured(deps.env);
   registerDamRoutes(app, {
-    reader: createReader(new CompositeDamStore(new PgDamStore(deps.ctx.db), legacy), { executionEnabled: false }),
+    reader: createReader(new CompositeDamStore(new PgDamStore(deps.ctx.db), legacy), { executionEnabled: damSigning }),
     mode: "live",
     newLaunchSplit: { ownBps: 10_000 - (deps.ctx.central?.shareBps ?? 0), bigDamBps: deps.ctx.central?.shareBps ?? 0 },
     network: deps.env.NEXT_PUBLIC_SOLANA_NETWORK,
-    executionEnabled: false,
+    executionEnabled: damSigning,
     now: () => deps.ctx.now().getTime(),
     demo: null,
   });

@@ -83,6 +83,8 @@ export interface EngineContext {
    * shareBps 0: every coin routes 100% of its creator fees to its own vault.
    */
   central?: { mainMint: string | null; shareBps: number };
+  /** Coins run by the DAM engine (DAM_ENGINE_MINTS). The Igloo round runner never runs a round for one of them. */
+  damMints?: ReadonlySet<string>;
   /** Where accrued creator fees are read from and collected. Absent: fees are never collected. */
   feeSource?: CreatorFeeSource;
   reader: ChainReader;

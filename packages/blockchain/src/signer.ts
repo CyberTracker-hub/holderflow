@@ -3,6 +3,7 @@ import {
   validateBurnInstructions,
   validateDistributionInstructions,
   validateFeeCollectionInstructions,
+  validateLpDepositInstructions,
   validateRefundInstructions,
   validatePairSwapInstructions,
   validateSwapInstructions,
@@ -104,6 +105,39 @@ export type SigningIntent =
     }
   | {
       /**
+       * Adds liquidity to the coin's own PumpSwap pool from what the vault holds. The request
+       * names no pool and no LP mint: the signer derives both from the two mints. The coin and
+       * the quote token can only go into that pool, bounded by the two ceilings, and the pool's
+       * LP tokens must arrive in the vault's own account.
+       */
+      kind: "LP_DEPOSIT";
+      campaignId: string;
+      roundId: string;
+      mint: string;
+      tokenProgram: string;
+      /** What the pool trades the coin against; the wrapped-SOL mint for a SOL pool. */
+      poolQuoteMint: string;
+      poolQuoteTokenProgram: string;
+      maxBaseIn: string;
+      /** Ceiling on the quote token leaving the vault: lamports for a SOL pool. */
+      maxQuoteIn: string;
+      minLpOut: string;
+    }
+  | {
+      /**
+       * Destroys LP tokens of the coin's own pool that the vault holds: the permanent lock.
+       * Nothing is sent anywhere and nothing is withdrawn from the pool.
+       */
+      kind: "LP_BURN";
+      campaignId: string;
+      roundId: string;
+      mint: string;
+      tokenProgram: string;
+      poolQuoteMint: string;
+      amount: string;
+    }
+  | {
+      /**
        * Returns a closed campaign's remaining SOL and tokens to its creator. The request
        * does not name a destination: the signer uses the address bound to the key at creation.
        */
@@ -126,7 +160,7 @@ export interface SignRequest {
  * recipient. `collect-fees`: it signs Pump.fun creator-fee collection for a vault. `burn`: it
  * signs the destruction of tokens a vault holds.
  */
-export const SIGNER_FEATURES = ["planned-amounts", "collect-fees", "burn", "pair-tokens"] as const;
+export const SIGNER_FEATURES = ["planned-amounts", "collect-fees", "burn", "pair-tokens", "liquidity"] as const;
 /** Reported by a signer that refuses refunds, so the application can say so truthfully. */
 export const SIGNER_NO_REFUNDS = "no-refunds";
 /** Reported by a signer that refuses every transfer of a vault's tokens: what a vault buys can only be burned. */
@@ -313,6 +347,11 @@ export class SigningCore implements VaultSigner {
     }
     const vaultAta = getAssociatedTokenAddressSync(mint, vault, true, tokenProgram);
 
+    if (intent.kind === "LP_DEPOSIT" || intent.kind === "LP_BURN") {
+      const lamportsOut = await this.authorizeLiquidity(intent, instructions, transaction, vault, mint, vaultAta);
+      return this.seal(request, keypair, message, lamportsOut);
+    }
+
     // The pair token of this request, when it has one, and the vault's own account of it.
     const pair = "quoteMint" in intent && intent.quoteMint ? { mint: new PublicKey(intent.quoteMint), program: new PublicKey(intent.quoteTokenProgram ?? "") } : null;
     if (pair) {
@@ -473,6 +512,86 @@ export class SigningCore implements VaultSigner {
     const signature = bs58.encode(signatureBytes);
     await this.deps.spendLog.record(request.keyId, lamportsOut, this.now(), signature);
     return { signature, lamportsOut };
+  }
+
+  /** The per-transaction and rolling limits, then the signature. Shared by the liquidity requests. */
+  private async seal(request: SignRequest, keypair: Keypair, message: VersionedTransaction["message"], lamportsOut: bigint): Promise<{ signature: string; lamportsOut: bigint }> {
+    const { limits } = this.deps;
+    if (lamportsOut > limits.maxLamportsPerTransaction) throw new SigningRejectedError("exceeds the signer's per-transaction limit");
+    if (limits.maxLamportsPerDay !== null) {
+      const spent = await this.deps.spendLog.total(request.keyId, this.now() - 86_400_000);
+      if (spent + lamportsOut > limits.maxLamportsPerDay) throw new SigningRejectedError("exceeds the signer's rolling 24-hour limit");
+    }
+    const signature = bs58.encode(nacl.sign.detached(message.serialize(), keypair.secretKey));
+    await this.deps.spendLog.record(request.keyId, lamportsOut, this.now(), signature);
+    return { signature, lamportsOut };
+  }
+
+  /**
+   * A liquidity deposit into, or a burn of LP tokens of, the coin's own PumpSwap pool. The pool
+   * and its LP mint are derived here from the two mints and checked against the chain; nothing
+   * about them is taken from the request. Returns what the transaction costs the vault in lamports.
+   */
+  private async authorizeLiquidity(
+    intent: Extract<SigningIntent, { kind: "LP_DEPOSIT" | "LP_BURN" }>,
+    instructions: Parameters<typeof validateLpDepositInstructions>[0],
+    transaction: VersionedTransaction,
+    vault: PublicKey,
+    mint: PublicKey,
+    vaultAta: PublicKey,
+  ): Promise<bigint> {
+    const { reader, limits } = this.deps;
+    const quoteMint = new PublicKey(intent.poolQuoteMint);
+    if (quoteMint.equals(mint)) throw new SigningRejectedError("a pool cannot trade a coin against itself");
+    const solPool = quoteMint.equals(NATIVE_MINT);
+    const pool = pumpSdk.canonicalPumpPoolPdaWithQuote(mint, quoteMint);
+    const lpMint = pumpSwapSdk.lpMintPda(pool);
+    const [poolAccount, lpMintAccount] = await reader.getMultipleAccounts([pool, lpMint]);
+    if (!poolAccount || !poolAccount.owner.equals(PUMP_AMM_PROGRAM)) throw new SigningRejectedError("the coin has no pool of its own on this pair");
+    if (!lpMintAccount || (!lpMintAccount.owner.equals(TOKEN_PROGRAM_ID) && !lpMintAccount.owner.equals(TOKEN_2022_PROGRAM_ID))) throw new SigningRejectedError("the pool's LP mint was not found");
+    const lpProgram = lpMintAccount.owner;
+    const lpAta = getAssociatedTokenAddressSync(lpMint, vault, true, lpProgram);
+    const common = { maxPriorityFeeMicroLamports: limits.maxPriorityFeeMicroLamports, maxComputeUnits: limits.maxComputeUnits };
+
+    let quoteAta: PublicKey | null = null;
+    if (intent.kind === "LP_DEPOSIT") {
+      const quoteProgram = new PublicKey(intent.poolQuoteTokenProgram);
+      if (!quoteProgram.equals(TOKEN_PROGRAM_ID) && !quoteProgram.equals(TOKEN_2022_PROGRAM_ID)) throw new SigningRejectedError("unsupported token program for the quote token");
+      if (BigInt(intent.minLpOut) <= 0n) throw new SigningRejectedError("a deposit must name the LP tokens it is to receive");
+      quoteAta = solPool ? null : getAssociatedTokenAddressSync(quoteMint, vault, true, quoteProgram);
+      assertNoViolations(validateLpDepositInstructions(instructions, { vault, mint, quoteMint, pool, lpMint, ammProgram: PUMP_AMM_PROGRAM, maxWrapLamports: solPool ? BigInt(intent.maxQuoteIn) : 0n, ...common }));
+    } else {
+      // The LP mint's decimals are read from the mint itself (byte 44 of an SPL mint).
+      const decimals = lpMintAccount.data.length > 44 ? lpMintAccount.data[44]! : 0;
+      assertNoViolations(validateBurnInstructions(instructions, { vault, mint: lpMint, tokenProgram: lpProgram, decimals, amount: BigInt(intent.amount), ...common }));
+    }
+
+    // Independent effect check: what does this transaction do to the vault?
+    const watch = quoteAta ? [vault, vaultAta, lpAta, quoteAta] : [vault, vaultAta, lpAta];
+    const [lamportsBefore, before] = await Promise.all([reader.getBalance(vault), reader.getMultipleAccounts(watch.slice(1))]);
+    const simulation = await reader.simulate(transaction, watch);
+    if (simulation.err) throw new SigningRejectedError(`simulation failed: ${JSON.stringify(simulation.err)}`);
+    const lamportsAfter = simulation.accounts[0]?.lamports ?? 0n;
+    const lamportsOut = (lamportsBefore > lamportsAfter ? lamportsBefore - lamportsAfter : 0n) + SIGNATURE_FEE_LAMPORTS;
+    const delta = (i: number) => tokenAmount(simulation.accounts[i + 1]?.data) - tokenAmount(before[i]?.data);
+    const [coin, lp, quote] = [delta(0), delta(1), quoteAta ? delta(2) : 0n];
+
+    if (intent.kind === "LP_BURN") {
+      if (lamportsOut > MAX_FEE_COLLECTION_COST_LAMPORTS) throw new SigningRejectedError("an LP burn would cost the vault more than a network fee");
+      if (-lp !== BigInt(intent.amount)) throw new SigningRejectedError("LP outflow does not equal the declared burn");
+      if (coin !== 0n) throw new SigningRejectedError("an LP burn must not move the vault's coin");
+      return lamportsOut;
+    }
+    if (coin > 0n || -coin > BigInt(intent.maxBaseIn)) throw new SigningRejectedError("deposits more of the coin than the declared ceiling");
+    if (lp < BigInt(intent.minLpOut)) throw new SigningRejectedError("receives fewer LP tokens than the declared minimum");
+    if (solPool) {
+      // The quote side is SOL: everything that leaves is the deposit, the fee and account rent.
+      if (lamportsOut > BigInt(intent.maxQuoteIn) + MAX_PAIR_TX_COST_LAMPORTS) throw new SigningRejectedError("deposits more SOL than the declared ceiling");
+    } else {
+      if (quote > 0n || -quote > BigInt(intent.maxQuoteIn)) throw new SigningRejectedError("deposits more of the quote token than the declared ceiling");
+      if (lamportsOut > MAX_PAIR_TX_COST_LAMPORTS) throw new SigningRejectedError("a deposit in a pair pool would cost the vault more SOL than fees and account rent");
+    }
+    return lamportsOut;
   }
 }
 

@@ -1,6 +1,6 @@
 import { loadEnv } from "@holderflow/config";
 import type { Prisma } from "@holderflow/database";
-import { MIN_AUTO_REFUND_LAMPORTS, PAIR_CATALOGUE_KEY, collectCreatorFees, convertPairTokens, createRuntime, ingestSignature, refreshPairCatalogue, refundToCreator, runCampaignRound } from "@holderflow/engine";
+import { MIN_AUTO_REFUND_LAMPORTS, PAIR_CATALOGUE_KEY, collectCreatorFees, convertPairTokens, createLiveDam, createRuntime, damExecutionConfigured, ingestSignature, refreshPairCatalogue, refundToCreator, runCampaignRound, runDamTick } from "@holderflow/engine";
 import { QUEUES, type RefundJob, type RoundJob, type VerifySignatureJob } from "@holderflow/types";
 import { Queue, Worker, type Job } from "bullmq";
 import pino from "pino";
@@ -206,6 +206,30 @@ async function refreshPairs(): Promise<void> {
 }
 void refreshPairs().catch((error: unknown) => logger.error({ error: String(error) }, "pair list check failed"));
 
+/**
+ * The DAM engine: the coins listed in DAM_ENGINE_MINTS. One pass at a time, in this process.
+ * Each pass books what reached a dam's vault, measures, and lets the cycle runner take its next
+ * steps; it signs only when DAM_EXECUTION_ENABLED (and, on mainnet, DAM_MAINNET_EXECUTION) is on
+ * and nothing blocks execution for the deployment. A coin's own pause and the global pause stop
+ * new steps; a transaction already sent is still followed to its outcome.
+ */
+const DAM_TICK_MS = 60_000;
+const dam = env.DAM_ENGINE_MINTS.length > 0 ? createLiveDam({ env, ctx, connection: runtime.reader.connection, owner: `worker-${process.pid}-${Date.now()}` }) : null;
+let damRunning = false;
+async function runDams(): Promise<void> {
+  if (!dam || damRunning) return;
+  damRunning = true;
+  try {
+    for (const report of await runDamTick(dam)) {
+      if (report.error) logger.warn({ mint: report.mint, error: report.error }, "dam pass failed");
+      else if (report.skipped) logger.info({ mint: report.mint, reason: report.skipped }, "dam skipped");
+      else if (report.steps.length > 0 || report.feesBooked > 0) logger.info({ mint: report.mint, steps: report.steps, feesBooked: report.feesBooked, waiting: report.waiting.map((w) => w.code) }, "dam advanced");
+    }
+  } finally {
+    damRunning = false;
+  }
+}
+
 const heartbeat = () => redis.set("hf:heartbeat:worker", new Date().toISOString(), "EX", 90).catch(() => undefined);
 void heartbeat();
 
@@ -214,11 +238,21 @@ const timers = [
   setInterval(() => void collectFees().catch((error: unknown) => logger.error({ error: String(error) }, "fee collector failed")), FEE_COLLECTION_MS),
   setInterval(() => void schedule().catch((error: unknown) => logger.error({ error: String(error) }, "scheduler failed")), SCHEDULE_MS),
   setInterval(() => void refreshPairs().catch((error: unknown) => logger.error({ error: String(error) }, "pair list check failed")), PAIR_CHECK_MS),
+  setInterval(() => void runDams().catch((error: unknown) => logger.error({ error: String(error) }, "dam pass failed")), DAM_TICK_MS),
   setInterval(() => void heartbeat(), 15_000),
 ];
 
 const health = startHealthServer(env.WORKER_PORT, async () => (await redis.ping()) === "PONG" && (await db.$queryRaw`SELECT 1`.then(() => true)));
 logger.info({ network: env.NEXT_PUBLIC_SOLANA_NETWORK, executionEnabled: env.DISTRIBUTION_EXECUTION_ENABLED, inactive: runtime.inactive }, "worker started");
+if (dam) {
+  // An older signing service does not know the liquidity requests: deposits and LP burns would be refused.
+  void Promise.resolve(ctx.signer.supports?.("liquidity") ?? false)
+    .then((ok) => {
+      if (!ok) logger.warn({}, "the signing service does not understand liquidity requests yet: update it (signer-up.sh) before the DAM engine may sign");
+    })
+    .catch(() => undefined);
+}
+if (dam) logger.info({ mints: env.DAM_ENGINE_MINTS, signing: damExecutionConfigured(env) }, damExecutionConfigured(env) ? "DAM engine on" : "DAM engine on without signing: deposits are booked and steps are planned, nothing is signed");
 if (!env.DISTRIBUTION_EXECUTION_ENABLED) logger.warn({}, "DISTRIBUTION_EXECUTION_ENABLED=false: rounds will be skipped; deposits are still recorded");
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {

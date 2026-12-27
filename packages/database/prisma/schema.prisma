@@ -641,3 +641,16 @@ model DamFlag {
   value     String
   updatedAt DateTime @updatedAt
 }
+
+/// A transaction the DAM cycle runner had signed, kept until its outcome is known: the runner
+/// stores the signature before anything is sent and looks it up afterwards. Holds no secret.
+model DamPrepared {
+  key       String   @id
+  signature String   @unique
+  mint      String
+  kind      String
+  data      Json
+  createdAt DateTime @default(now())
+
+  @@index([mint])
+}

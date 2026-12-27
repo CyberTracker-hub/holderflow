@@ -16,6 +16,10 @@
 | `packages/dam` (84) | pure + deterministic simulation | DAM: 80/20 and level-2 arithmetic incl. zero, one unit, odd and large amounts; liquidity level with hysteresis; buyback planner (single, split, wait); LP deposit sizing; lock classification; ledger and reconciliation; the cycle runner under crashes, duplicates, unknown results and two workers; the weekly race |
 | `packages/engine/src/dam.test.ts` (10) | real PostgreSQL | DAM store contract, a whole low-liquidity cycle with two workers, tokens from before DAM projected read-only (legacy 70/30, unverified, incomplete) |
 | `apps/api/src/dam.test.ts` (17) | HTTP via `inject`, simulation | `/v1/dam/*`: every activity line opens a receipt, the 20% followed to The Big DAM, same-ticker tokens kept apart, resumable launch without a second token, and no changing route outside the demo |
+| `packages/security/src/lpDeposit.test.ts` (7) | pure | What a liquidity deposit may contain: one deposit into the coin's own pool, bounded wrapping for SOL, nothing else |
+| `packages/blockchain/src/lpSigner.test.ts` (10) | scripted chain | The signer's decisions on a deposit and on an LP burn, from the measured effect |
+| `packages/blockchain/src/liquidity.test.ts` (5) | recorded mainnet pool | Reading a coin's pool; deposits built by Pump's SDK stay inside both ceilings and pass the signer's rules, for a pair pool and for a SOL pool |
+| `packages/engine/src/damChain.test.ts` (18) | scripted chain + PostgreSQL | The chain adapter (quotes, preparing, sending, reading back, lock evidence) and one worker pass over a registered coin, including the switches and the rule that keeps the two engines apart |
 | `apps/web/e2e/dam.spec.ts` (21) | browser against `pnpm demo` | The DAM.FUN visitor journey: home, search, map and list, launch and resume, a dam's tabs, receipts and their trail, replay, flow figures, race, calendar, old addresses, keyboard, missing things, API not answering, no wallet, and no sideways scrolling at 390, 768 and 1440 px |
 
 ```bash

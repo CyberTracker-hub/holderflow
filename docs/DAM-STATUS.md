@@ -39,11 +39,23 @@ Short log for the rebuild of Igloo into DAM.FUN. Newest entry last. On resume: r
 - Changed: `packages/database/prisma/schema.prisma` (five models appended), `packages/config/src/{index,branding}.ts`, `packages/ui/src/{styles.css,variants.ts}`, `apps/api/src/app.ts`, `apps/web/next.config.ts`, the launch and register pages, the docs pages, `apps/admin` wording, `.env.example`, `README.md`.
 - Removed from the site: the Igloo pages and components listed under decision 12 and their snow and ice artwork.
 
+## The DAM engine on a real chain (added 2026-12-27, evening)
+
+16. **Purchases reuse the venues the Igloo round runner already buys through** (bonding curve, then Jupiter for a migrated coin), under the existing `SWAP` request. Only the liquidity deposit and the LP burn are new on the signing side.
+17. **The signer derives the pool and the LP mint itself** and bounds a deposit by simulation: coin out, SOL out, LP tokens in. An LP burn must destroy exactly the declared amount and move nothing else.
+18. **A deposit is sized on the pool's own figures when it is built**, with Pump's SDK, inside the two ceilings the engine gives. The books are written from what the landed transaction did.
+19. **A purchase enforces the planned minimum on chain**: the venue's slippage allowance is set to the room between its price now and that minimum. If the price is already past it, nothing is signed.
+20. **A transaction is called gone only when the chain has passed its last valid block** and still does not know the signature. Until then it is pending and never sent again.
+21. **Per coin, opt-in** (`DAM_ENGINE_MINTS`), and the Igloo round runner refuses a listed coin. Signing needs `DAM_EXECUTION_ENABLED`, and on mainnet `DAM_MAINNET_EXECUTION`, on top of the deployment's own execution switches.
+22. **Pauses reuse what exists**: a coin's own pause and the operator console's global pause and emergency stop.
+23. **Only SOL-paired coins with no Igloo history** in this version.
+24. The signer test that lists the signer's features was updated for the new feature name (`liquidity`). No other existing test changed.
+
 ## Last passed check (2026-12-27)
 
 - `pnpm typecheck`: 18 of 18 packages.
 - `pnpm lint`: 17 of 17 packages.
-- `pnpm test`: 477 tests in 10 packages (366 before this work; 84 engine, 10 PostgreSQL store, 17 API routes added).
+- `pnpm test`: 517 tests in 10 packages (366 before this work).
 - `pnpm build`: passes.
 - Browser tests against `pnpm demo -- --build`: 21 of 21.
 - Screenshots at 390, 768 and 1440 px in `docs/screenshots/`.
@@ -53,4 +65,4 @@ Short log for the rebuild of Igloo into DAM.FUN. Newest entry last. On resume: r
 
 ## Next step
 
-The five missing pieces in [DAM.md](./DAM.md), starting with the real `DamChain` adapter and the signer intents for the liquidity deposit and the LP burn, on devnet.
+Run the whole cycle on devnet with a throwaway coin, have the signer requests and the chain adapter reviewed, then one coin on mainnet with small amounts. See [DAM.md](./DAM.md).

@@ -87,6 +87,7 @@ export function createRuntime(env: Env, logger: Logger): Runtime {
     ...(env.PAIRING_ENABLED ? { pairVenues: [new PumpPairCurveVenue(reader.connection), new PumpPairPoolVenue(reader.connection)], pairList, pairCatalogue, pairCreators, ...(env.PAIR_MARKET_DATA === "dexscreener" ? { pairMarket: new DexScreenerPairMarket() } : {}) } : {}),
     ...(env.PAIRING_ENABLED && env.JUPITER_API_KEY ? { pairConverter: new JupiterPairConverter({ baseUrl: env.JUPITER_API_URL, apiKey: env.JUPITER_API_KEY }) } : {}),
     central: { mainMint: env.MAIN_TOKEN_MINT ?? null, shareBps: env.CENTRAL_FEE_SHARE_BPS },
+    damMints: new Set(env.DAM_ENGINE_MINTS),
     network: env.NEXT_PUBLIC_SOLANA_NETWORK,
     executionBlocks: async () => executionBlocks(env, await getSwitches(db)),
     readPumpState: (mint) => readPumpState(reader, mint),

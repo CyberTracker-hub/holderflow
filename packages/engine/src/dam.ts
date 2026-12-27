@@ -280,8 +280,9 @@ export class CompositeDamStore implements DamStore {
   }
   async events(mint: string) {
     // History from before DAM stays visible after a coin gets a DAM config.
-    const [old, own] = await Promise.all([this.legacy.events(mint), this.pg.events(mint)]);
-    return [...old, ...own];
+    const [old, own, config] = await Promise.all([this.legacy.events(mint), this.pg.events(mint), this.pg.getConfig(mint)]);
+    // A coin on the DAM engine books the deposits to its vault itself; only what the Igloo engine did is taken from the old tables.
+    return config?.engine === "DAM" ? [...old.filter((event) => event.kind.startsWith("LEGACY_")), ...own] : [...old, ...own];
   }
   async eventByKey(key: string) {
     return this.pg.eventByKey(key);
