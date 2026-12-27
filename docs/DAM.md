@@ -74,7 +74,8 @@ Until then `executionEnabled` and `mainnetExecution` are `false` and the real AP
 ## Before production
 
 1. Decide the domain. Nothing here assumes ownership of `dam.fun`; the redirects from old addresses are temporary (307) so they can be changed, and `NEXT_PUBLIC_APP_URL` decides every absolute link.
-2. Check the production environment for two settings.
+2. Check the production environment for three settings.
+   - `RECIPIENT_MODE`: the DAM.FUN site presents the burn mode only, so it should be `burn`.
    - `NEXT_PUBLIC_BRAND_NAME`: if it is set to the old name, page titles keep it. Remove it or set `DAM.FUN`.
    - `CENTRAL_FEE_SHARE_BPS`: the default is now `2000` (80/20), was `3000`, in the code, in `infrastructure/deployment/compose.app.yml` and in `infrastructure/docker/Dockerfile.next` (the site is built with the same value the services run with; the two must never differ). If the server's `.env.production` sets the variable, production keeps that value until it is changed there. If it does not, fee locks made after this code is deployed are 80/20. That is the intended change, and it is the one behaviour change that deploying this branch brings to real transactions (the lock is signed by the creator in their own wallet, as before). Splits that are already locked never change. `pnpm preflight` prints the share in force.
 3. Deploy to staging, apply the migration, and read through a few real tokens' dams against Solscan.
