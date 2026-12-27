@@ -89,6 +89,16 @@ const EnvSchema = z.object({
     .regex(/^0x[0-9a-fA-F]{40}$/)
     .optional()
     .or(z.literal("").transform(() => undefined)),
+  /**
+   * DAM.FUN's main token on X Layer, once it has been launched: the token The Big DAM buys and
+   * burns, and adds liquidity to. Unset: the site says the main token has not been launched yet.
+   * It only changes what the site shows; nothing is bought, burned or sent because of it.
+   */
+  XLAYER_MAIN_TOKEN_ADDRESS: z
+    .string()
+    .regex(/^0x[0-9a-fA-F]{40}$/)
+    .optional()
+    .or(z.literal("").transform(() => undefined)),
   /** Where the API reads X Layer from when it checks a reported launch. */
   XLAYER_RPC_URL: z.string().url().default("https://rpc.xlayer.tech"),
   /** Host name of the view-only Igloo site that runs next to the main site (e.g. igloopad.fun). Unset: there is none. */

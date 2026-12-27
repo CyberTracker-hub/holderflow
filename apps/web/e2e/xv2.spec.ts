@@ -206,6 +206,17 @@ test("X Layer explorer and verify: find the launch, check its terms, and see a c
   await expect(page.getByText("That is not a token address or a transaction.", { exact: false })).toBeVisible();
 });
 
+test("The Big DAM: what its share is for, and that no contract enforces it", async ({ page }) => {
+  await page.goto("/x/how-it-works#big-dam");
+  const bigDam = page.getByRole("region", { name: "The Big DAM" });
+  await expect(bigDam.getByRole("heading", { name: "What it is for" })).toBeVisible();
+  await expect(bigDam.getByText("to buy that token and burn it, and to add liquidity to it", { exact: false })).toBeVisible();
+  await expect(bigDam.getByText("The main token has not been launched yet", { exact: false })).toBeVisible();
+  await expect(bigDam.getByText("No contract makes The Big DAM do this.", { exact: false })).toBeVisible();
+  await expect(bigDam.getByText("How much goes to burning and how much to liquidity is not fixed.", { exact: false })).toBeVisible();
+  await expect(bigDam.getByText("Not launched yet", { exact: true })).toBeVisible();
+});
+
 test("X Layer connect: listed, eligible, read only and unsupported, each with its reason", async ({ page }) => {
   const t = (await tokens(page)).find((x) => x.name === "Birch Lodge")!;
   await page.goto(`/x/connect?q=${t.address}`);

@@ -42,11 +42,12 @@ let facts: () => Promise<TokenFacts> = async () => UNREAD;
 let factReads = 0;
 let balance: () => Promise<bigint | null> = async () => null;
 
-async function build(bigDam: string | null): Promise<FastifyInstance> {
+async function build(bigDam: string | null, mainToken: string | null = null): Promise<FastifyInstance> {
   const instance = Fastify({ logger: false });
   await instance.register(multipart);
   registerXLayerRoutes(instance, {
     bigDam,
+    mainToken,
     simulated: false,
     store: {
       list: async () => [...rows.values()],
@@ -92,6 +93,15 @@ describe("the X Layer register", () => {
     const body = (await app.inject({ method: "GET", url: "/v1/x/config" })).json<{ enabled: boolean; chain: { id: number }; portal: string; bigDam: string; split: Record<string, number>; taxRates: number[] }>();
     expect(body).toMatchObject({ enabled: true, chain: { id: 196 }, portal: FLAP_XLAYER.portal, bigDam: BIG_DAM, split: { bigDamBps: 2_000, burnBps: 4_000, liquidityBps: 4_000 }, taxRates: [100, 300, 500, 1_000] });
     expect((await off.inject({ method: "GET", url: "/v1/x/config" })).json<{ enabled: boolean }>().enabled).toBe(false);
+  });
+
+  it("names the main token only once one is set", async () => {
+    expect((await app.inject({ method: "GET", url: "/v1/x/config" })).json<{ mainToken: string | null }>().mainToken).toBeNull();
+    const MAIN = "0x00000000000000000000000000000000000a7777";
+    const withMain = await build(BIG_DAM, MAIN);
+    expect((await withMain.inject({ method: "GET", url: "/v1/x/config" })).json<{ mainToken: string | null }>().mainToken).toBe(MAIN);
+    expect((await withMain.inject({ method: "GET", url: "/v1/x/big-dam" })).json<{ mainToken: string | null }>().mainToken).toBe(MAIN);
+    await withMain.close();
   });
 
   it("lists a launch once the chain shows it is a DAM launch, and the same report twice is one token", async () => {
@@ -223,7 +233,7 @@ describe("a listed token's figures, read from X Layer", () => {
   it("shows The Big DAM's address and balance, and an unread balance as unread", async () => {
     clock += 31_000;
     balance = async () => 3n * 10n ** 18n;
-    expect((await app.inject({ method: "GET", url: "/v1/x/big-dam" })).json()).toEqual({ address: BIG_DAM, simulated: false, balanceWei: "3000000000000000000", readAtMs: clock, tokens: 1 });
+    expect((await app.inject({ method: "GET", url: "/v1/x/big-dam" })).json()).toEqual({ address: BIG_DAM, simulated: false, balanceWei: "3000000000000000000", readAtMs: clock, tokens: 1, mainToken: null });
     clock += 31_000;
     balance = async () => Promise.reject(new Error("fetch failed"));
     expect((await app.inject({ method: "GET", url: "/v1/x/big-dam" })).json<{ balanceWei: string | null }>().balanceWei).toBeNull();

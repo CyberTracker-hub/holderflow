@@ -94,6 +94,7 @@ export async function buildApp(deps: ApiDeps): Promise<FastifyInstance> {
   // DAM.FUN on X Layer: a register of launches, each read from the chain before it is listed. Signs nothing.
   const xApi: XLayerApi = {
     bigDam: deps.env.XLAYER_BIG_DAM_ADDRESS ?? null,
+    mainToken: deps.env.XLAYER_MAIN_TOKEN_ADDRESS ?? null,
     simulated: false,
     store: {
       list: async () => (await deps.ctx.db.xLayerToken.findMany({ orderBy: { createdAt: "desc" }, take: 500 })).map(xLayerRow),

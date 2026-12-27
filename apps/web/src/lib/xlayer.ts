@@ -11,6 +11,7 @@ export interface XConfig {
   chain: { id: number; name: string; currency: { symbol: string; decimals: number }; rpcUrls: string[]; explorer: string };
   portal: string;
   bigDam: string | null;
+  mainToken: string | null;
   split: { bigDamBps: number; burnBps: number; liquidityBps: number };
   taxRates: number[];
 }
@@ -57,6 +58,8 @@ export interface XBigDam {
   balanceWei: string | null;
   readAtMs: number;
   tokens: number;
+  /** DAM.FUN's main token, once launched. Null: not launched yet. */
+  mainToken: string | null;
 }
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 export const useXChain = (address: string) => useQuery({ queryKey: ["x", "chain", address.toLowerCase()], queryFn: () => api<XChain>(`/v1/x/tokens/${address}/chain`), enabled: ADDRESS.test(address), retry: false, refetchInterval: 60_000 });

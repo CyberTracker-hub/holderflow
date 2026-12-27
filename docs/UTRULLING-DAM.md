@@ -79,9 +79,14 @@ NEXT_PUBLIC_API_URL=https://api.DITT-DOMENE
 ADMIN_APP_URL=https://admin.DITT-DOMENE
 IGLOO_DOMAIN=igloopad.fun
 XLAYER_BIG_DAM_ADDRESS=0xDIN-ADRESSE
+XLAYER_MAIN_TOKEN_ADDRESS=
 XLAYER_RPC_URL=https://rpc.xlayer.tech
 NEXT_PUBLIC_BRAND_NAME=
 ```
+
+`XLAYER_MAIN_TOKEN_ADDRESS` står tom til hovedtokenet er lansert. Når du har lansert det, limer du inn adressen her og ruller ut på nytt. Da viser siden adressen på The Big DAM-kortet. Innstillingen endrer bare tekst og en lenke. Den kjøper, brenner eller sender ingenting.
+
+The Big DAM kjøper og brenner ikke av seg selv. Det er en adresse du styrer, så hvert kjøp, hver brenning og hvert likviditetsinnskudd er en transaksjon du selv sender fra den lommeboken. Siden sier dette åpent.
 
 La disse stå avslått. De gjelder Solana-motoren, som ikke skal på nå:
 

@@ -33,7 +33,7 @@ Launch modes (Standard, Rewards, Fair Launch) were not rebuilt: the X Layer laun
 - `packages/xlayer/src/index.ts`: reading the curve, quotes, the wallet transactions for a trade, decoding the Portal's trade events, `simulateTax`. 20 tests.
 - `apps/api/src/routes/xlayerV2.ts`: the routes and the demo's simulated curve (`DemoXState`). `apps/api/src/xlayerV2.test.ts`: 15 tests, nine in the demo and six against a scripted chain.
 - `apps/web/src/components/dam/x/`: the views and pages. `apps/web/src/lib/xv2.ts`: what they read.
-- `apps/web/e2e/xv2.spec.ts`: 9 browser tests, including 390, 768 and 1440 px.
+- `apps/web/e2e/xv2.spec.ts`: 10 browser tests, including 390, 768 and 1440 px.
 - `docs/API-V2.md`, section "X Layer": the routes with example answers.
 
 ## Decisions taken alone
@@ -57,17 +57,17 @@ These are the things a test against a scripted chain cannot show. Each needs one
 ## Last passed check (2026-12-27, late)
 
 - `pnpm typecheck`: 22 of 22 tasks. `pnpm lint`: 21 of 21 tasks.
-- `pnpm test`: 632 tests in 12 packages (610 before): api 104 (was 89), xlayer 20 (was 13), the rest unchanged.
+- `pnpm test`: 633 tests in 12 packages (610 before): api 105 (was 89), xlayer 20 (was 13), the rest unchanged.
 - `pnpm build`: passes.
-- Browser tests against `pnpm demo -- --fresh --build`: 47 of 47 (38 from before, unchanged, and 9 new) in each of the last three full runs.
-- One earlier run of the new tests failed once on the launch form, which for a moment held two copies of the "Name" field while the page was being streamed in. The test now waits for the page to settle. It did not happen again in the four runs since; the cause is the page's streaming, not confirmed beyond that.
+- Browser tests against `pnpm demo -- --fresh --build`: 48 of 48 (38 from before, unchanged, and 10 new) in the last full run; 47 of 47 in the four full runs before the test of The Big DAM's text was added.
+- One earlier run of the new tests failed once on the launch form, which for a moment held two copies of the "Name" field while the page was being streamed in. The test now waits for the page to settle. It did not happen again in the five runs since; the cause is the page's streaming, not confirmed beyond that.
 - Screenshots in `docs/screenshots/x-v2-*`. Simulated data only.
 - Not repeated: the clean-clone start and the rehearsal of the server images.
 
 ## Decisions for the owner
 
 1. **The four checks above**, on X Layer, with a small amount, before the Terminal is offered to anyone.
-2. **What The Big DAM does with its 20%** (buy the main token and burn it, add liquidity, or both). The site's text about The Big DAM waits for this.
+2. **The Big DAM: decided, both.** Its share buys the main token and burns it, and adds liquidity to it. The site says so, and says that no contract enforces it. Still open: how much goes to each (the site says "not fixed"), and the main token itself, which is not launched. After launching it, set `XLAYER_MAIN_TOKEN_ADDRESS`.
 3. **Holders and a burn-by-burn timeline** need an indexer on X Layer. Worth building only if the Terminal is going to be the place people trade.
 4. **A Shield key and Rewards**: same open questions as on Solana.
 5. **Push.** The branch is local. Say so and it goes to GitHub as `dam-v2`.

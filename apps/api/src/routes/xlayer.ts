@@ -31,6 +31,8 @@ export interface XLayerToken {
 export interface XLayerApi {
   /** The Big DAM's address on X Layer. Null: launching on X Layer is not set up in this deployment. */
   bigDam: string | null;
+  /** DAM.FUN's main token on X Layer: what The Big DAM buys and burns, and adds liquidity to. Null or absent: not launched yet. */
+  mainToken?: string | null;
   simulated: boolean;
   store: {
     list(): Promise<XLayerToken[]>;
@@ -95,6 +97,7 @@ export function registerXLayerRoutes(app: FastifyInstance, x: XLayerApi): void {
     chain: { id: XLAYER.id, name: XLAYER.name, currency: XLAYER.nativeCurrency, rpcUrls: XLAYER.rpcUrls, explorer: XLAYER.explorer },
     portal: FLAP_XLAYER.portal,
     bigDam: x.bigDam,
+    mainToken: x.mainToken ?? null,
     split: DAM_SPLIT,
     taxRates: TAX_RATES,
   }));
@@ -155,7 +158,7 @@ export function registerXLayerRoutes(app: FastifyInstance, x: XLayerApi): void {
     if (x.bigDam === null) return fail(reply, 409, "NOT_CONFIGURED", "Launching on X Layer is not set up in this deployment.");
     const bigDam = x.bigDam;
     const read = await fresh("big-dam", async () => ({ balance: await x.balance(bigDam), readAtMs: x.now() })).catch(() => ({ balance: null, readAtMs: x.now() }));
-    return { address: bigDam, simulated: x.simulated, balanceWei: text(read.balance), readAtMs: read.readAtMs, tokens: (await x.store.list()).length };
+    return { address: bigDam, simulated: x.simulated, balanceWei: text(read.balance), readAtMs: read.readAtMs, tokens: (await x.store.list()).length, mainToken: x.mainToken ?? null };
   });
 
   app.post("/v1/x/tokens", async (request, reply) => {
