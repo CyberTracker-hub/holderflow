@@ -15,3 +15,5 @@ playwright-report
 test-results
 secrets/
 backups/
+# State of the local simulation (pnpm demo)
+apps/api/data/

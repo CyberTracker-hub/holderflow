@@ -59,26 +59,26 @@ export function LockFees({ c, prominent = false }: { c: CampaignDetail; prominen
   const central = fmtBps(plan?.centralShareBps ?? 0);
   const confirmText =
     (split
-      ? `Lock this coin's Pump.fun creator fees: ${own} to this coin's vault and ${central} to the central vault?`
-      : "Send 100% of this coin's Pump.fun creator fees to the campaign vault?") +
+      ? `Lock this coin's Pump.fun creator fees: ${own} to this token's dam and ${central} to The Big DAM?`
+      : "Send 100% of this coin's Pump.fun creator fees to this token's dam?") +
     "\n\nThis is permanent. Pump.fun locks the split after it is set: you will never be able to change it or receive these fees yourself again." +
     `\n\nIf the vault is empty, ${starter} from your wallet is also sent to the vault so it can pay its network fees.` +
     (CREATOR_REFUNDS ? "" : " Nothing that enters the vault can be paid back to you.");
   return (
     <div className="rounded-md border border-line p-4">
-      <p className="font-medium">{split ? `Lock creator fees: ${own} to this vault, ${central} to the central igloo` : "Send all creator fees to this vault"}</p>
+      <p className="font-medium">{split ? `Lock creator fees: ${own} to this vault, ${central} to The Big DAM` : "Send all creator fees to this vault"}</p>
       <p className="mt-1 text-sm text-muted">
         {split
-          ? `One signature in your wallet sets two receivers for the coin's creator fees on Pump.fun: this vault gets ${own} and the central igloo gets ${central}.`
+          ? `One signature in your wallet sets two receivers for the coin's creator fees on Pump.fun: this vault gets ${own} and The Big DAM gets ${central}.`
           : plan?.isMain
-            ? "This is the main token: its vault is the central igloo. One signature in your wallet sets it as the only receiver of the coin's creator fees on Pump.fun."
+            ? "This is the main token: its vault is The Big DAM. One signature in your wallet sets it as the only receiver of the coin's creator fees on Pump.fun."
             : "One signature in your wallet sets this vault as the only receiver of the coin's creator fees on Pump.fun."}{" "}
         It costs a small network fee. It cannot be undone: Pump.fun locks the split, and you can never take these fees yourself again.
       </p>
       <p className="mt-2 text-sm text-muted">Your wallet needs about {walletNeeds} for this. If the vault is empty, the same signature also sends {starter} from your wallet to the vault.{c.pair ? ` That is more than for a SOL coin: this vault earns ${c.pair.symbol}, not SOL, and with this much it can spend its first fees on buying the coin instead of on network fees.` : ""} The vault pays the network fees for collecting its own creator fees, so it needs a little SOL to start. That SOL stays in the vault and cannot be taken out again.</p>
       {split && plan?.centralVault && (
         <p className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-muted">
-          Central igloo: <Address value={plan.centralVault} href={solscanAccount(plan.centralVault)} chars={6} />
+          The Big DAM: <Address value={plan.centralVault} href={solscanAccount(plan.centralVault)} chars={6} />
         </p>
       )}
       {session.address !== c.creatorWallet ? (

@@ -36,7 +36,32 @@ const csp = [
 const config: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
-  transpilePackages: ["@holderflow/ui", "@holderflow/config", "@holderflow/core", "@holderflow/types"],
+  transpilePackages: ["@holderflow/ui", "@holderflow/config", "@holderflow/core", "@holderflow/types", "@holderflow/dam"],
+  /**
+   * Addresses from before the rebuild keep working. A token's page used to be /coin/<mint>, and
+   * that address is written into on-chain metadata as the token's website, so it must lead to
+   * the same token for good. Temporary (307) for now, so nothing is cached by browsers while the
+   * rebuild is under review; switch to `permanent: true` once it is live.
+   */
+  async redirects() {
+    const to = (source: string, destination: string) => ({ source, destination, permanent: false });
+    return [
+      to("/explore", "/river"),
+      to("/my-village", "/my-dams"),
+      to("/central", "/big-dam"),
+      to("/blueprint", "/how-it-works"),
+      to("/coin/:mint/block/:number(\\d+)", "/dam/:mint/receipt/legacy-:number"),
+      to("/coin/:mint", "/dam/:mint"),
+      // Pages about recipients of distributions: nothing is handed out, so they lead to the dams.
+      to("/enroll", "/river"),
+      to("/leaderboard", "/race"),
+      to("/analytics", "/river"),
+      to("/network", "/river"),
+      to("/wallet/:address", "/river"),
+      to("/docs/igloo", "/docs/dam"),
+      ...["introduction", "how-it-works", "registering", "creator-fees", "vault", "distribution", "enrollment", "eligibility", "analytics", "troubleshooting"].map((slug) => to(`/docs/${slug}`, "/docs")),
+    ];
+  },
   async headers() {
     return [
       {

@@ -20,7 +20,6 @@ async function exactWorld(scenario: "LOW" | "NORMAL" | "WAITING_FOR_POOL", lock:
   return { world, mint: token.mint };
 }
 
-const kinds = (events: DamEvent[]) => events.map((e) => e.kind).filter((k) => k !== "IMPACT_OBSERVED");
 const books = async (world: World, mint: string) => projectLedger(mint, await world.store.events(mint));
 
 describe("one cycle from fee to section", () => {
@@ -436,7 +435,7 @@ describe("the demo", () => {
     expect(by("FROST").split).toMatchObject({ status: "LEGACY_SPLIT", figures: "70/30", label: "Legacy split" });
     expect(by("FROST")).toMatchObject({ legacyBlocks: 3, sections: 0, engine: "IGLOO_LEGACY" });
     expect(by("TMBR").split).toMatchObject({ status: "LOCKED_80_20", figures: "80/20" });
-    expect(by("TMBR").sections).toBe(3);
+    expect(by("TMBR").sections).toBe(7);
     expect(by("DRIFT")).toMatchObject({ stage: "FEE_SETUP_INCOMPLETE" });
     expect(by("DRIFT").split.status).toBe("INCOMPLETE");
     expect(by("REED").split.status).toBe("UNVERIFIED");
@@ -529,8 +528,8 @@ describe("the demo", () => {
     const reader = createReader(world.store, { executionEnabled: true });
     const timber = (await reader.list()).find((d) => d.symbol === "TMBR")!;
     const days = (await reader.calendar(timber.mint))!;
-    expect(days.reduce((s, d) => s + d.locks, 0)).toBe(3);
-    expect(days.reduce((s, d) => s + d.buybacks, 0)).toBeGreaterThanOrEqual(3);
+    expect(days.reduce((s, d) => s + d.locks, 0)).toBe(7);
+    expect(days.reduce((s, d) => s + d.buybacks, 0)).toBeGreaterThanOrEqual(7);
     const frost = (await reader.list()).find((d) => d.symbol === "FROST")!;
     expect((await reader.calendar(frost.mint))!.reduce((s, d) => s + d.legacyBlocks, 0)).toBe(3);
   });

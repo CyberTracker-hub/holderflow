@@ -2,28 +2,9 @@
 @import "@holderflow/ui/styles.css";
 @source "../../../../packages/ui/src";
 
-/*
- * On a desktop the whole site is drawn at 80% of the browser's default size: every size in the
- * design is in rem, so shrinking the root font shrinks all of it together. The two widest
- * breakpoints move by the same factor (media queries always count 1rem as 16px), so a window
- * gets the layout it would have had at 80% browser zoom. Phones and tablets are left at full
- * size, and the two smallest text sizes have a floor so they stay readable.
- */
-@theme {
-  --breakpoint-xl: 64rem;
-  --breakpoint-2xl: 76.8rem;
-  --text-xs: max(0.75rem, 11px);
-  --text-sm: max(0.875rem, 12px);
-}
-@media (min-width: 64rem) {
-  html {
-    font-size: 80%;
-  }
-}
-
 .container-page {
   width: 100%;
-  max-width: 92rem;
+  max-width: 82rem;
   margin-inline: auto;
   padding-inline: 1.25rem;
 }
@@ -33,9 +14,27 @@
   }
 }
 
+/* A sheet of the map: paper with a fine ink frame. */
+.sheet {
+  background: var(--color-surface);
+  border: 2px solid var(--color-pine);
+  border-radius: var(--radius-lg);
+}
+/* A ruled ledger: rows divided by hairlines, no boxes around them. */
+.ledger > * + * {
+  border-top: 1px solid var(--color-line-soft);
+}
+/* A label set like the lettering on a map: small, wide, never capitals-only. */
+.map-label {
+  font-size: var(--text-xs);
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  color: var(--color-muted);
+}
+
 /* Long-form documentation */
 .prose-docs {
-  max-width: 72ch;
+  max-width: 68ch;
 }
 .prose-docs h2 {
   font-size: var(--text-xl);
@@ -44,7 +43,7 @@
 }
 .prose-docs p,
 .prose-docs li {
-  color: color-mix(in srgb, var(--color-text) 82%, var(--color-muted));
+  color: color-mix(in srgb, var(--color-text) 86%, var(--color-muted));
 }
 .prose-docs p + p {
   margin-top: 0.85rem;
@@ -64,7 +63,7 @@
 .prose-docs code {
   font-family: var(--font-mono);
   font-size: 0.86em;
-  background: var(--color-surface);
+  background: var(--color-paper-2);
   border: 1px solid var(--color-line);
   border-radius: var(--radius-sm);
   padding: 0.08em 0.35em;
@@ -72,7 +71,7 @@
 .prose-docs pre {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  background: var(--color-ink-2);
+  background: var(--color-paper-2);
   border: 1px solid var(--color-line);
   border-radius: var(--radius-md);
   padding: 1rem;
@@ -86,83 +85,76 @@
   text-underline-offset: 3px;
 }
 
-/* ─────────────── holiday look (23 Dec to 1 Jan, see lib/holiday.ts) ─────────────── */
-.holiday-flake {
-  position: absolute;
-  top: 0;
-  border-radius: 9999px;
-  background: var(--color-ice-edge);
-  animation-name: holiday-fall;
-  animation-timing-function: linear;
-  animation-iteration-count: infinite;
-  will-change: transform;
+/* ─────────────── the dam drawing ─────────────── */
+.dam-log {
+  cursor: pointer;
+  outline: none;
 }
-@keyframes holiday-fall {
-  from {
-    transform: translate3d(0, -4vh, 0);
+.dam-log:hover > rect:first-of-type,
+.dam-log:focus-visible > rect:first-of-type {
+  fill: #a8663d;
+}
+.dam-log:focus-visible > rect:first-of-type,
+.dam-log:focus-visible > circle:first-of-type {
+  stroke: var(--color-signal);
+  stroke-width: 4;
+}
+.dam-log:hover .dam-log-tag,
+.dam-log:focus-visible .dam-log-tag {
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: scale(1.35);
+}
+/* The signature moment: the beaver pulls a new log down from the bank into its place. Under two seconds, once. */
+.dam-log-in {
+  animation: dam-log-in 1.6s cubic-bezier(0.3, 0.7, 0.2, 1) both;
+}
+@keyframes dam-log-in {
+  0% {
+    transform: translate(var(--from-x), var(--from-y)) rotate(-8deg);
+    opacity: 0;
   }
-  to {
-    transform: translate3d(var(--drift, 0), 104vh, 0);
-  }
-}
-.holiday-bulb {
-  animation: holiday-twinkle 1.8s ease-in-out infinite;
-}
-@keyframes holiday-twinkle {
-  0%,
-  100% {
+  12% {
     opacity: 1;
   }
-  50% {
-    opacity: 0.45;
+  70% {
+    transform: translate(0, -6px) rotate(0deg);
+  }
+  84% {
+    transform: translate(0, 2px);
+  }
+  100% {
+    transform: none;
   }
 }
-/* Fewer flakes on a phone. */
-@media (max-width: 640px) {
-  .holiday-flake:nth-child(n + 20) {
-    display: none;
+.dam-beaver-pull {
+  animation: dam-beaver-pull 1.6s ease-in-out both;
+}
+@keyframes dam-beaver-pull {
+  0%,
+  100% {
+    transform: none;
+  }
+  30% {
+    transform: translate(-10px, 2px);
+  }
+  70% {
+    transform: translate(-22px, 4px);
   }
 }
+.dam-water {
+  transition: d 0.8s ease;
+}
+/* With reduced motion the log is simply there (the global rule in the theme ends every animation at once). */
 @media (prefers-reduced-motion: reduce) {
-  .holiday-snow {
-    display: none;
-  }
-  .holiday-bulb {
+  .dam-log-in,
+  .dam-beaver-pull {
     animation: none;
   }
 }
 
-/* ─────────────── a block that has just been built (see LiveIgloo) ─────────────── */
-.igloo-block-new {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: igloo-block-in 0.7s cubic-bezier(0.2, 0.9, 0.3, 1.25) both;
-}
-.igloo-block-seal rect {
-  animation: igloo-seal-glow 2.4s ease-out 0.5s both;
-}
-@keyframes igloo-block-in {
-  from {
-    opacity: 0;
-    transform: translateY(-18px) scale(0.6);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-@keyframes igloo-seal-glow {
-  0%,
-  100% {
-    filter: none;
-  }
-  35% {
-    filter: drop-shadow(0 0 7px var(--color-flow));
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .igloo-block-new,
-  .igloo-block-seal rect {
-    animation: none;
-  }
+/* ─────────────── the money flow: dashed trail lines ─────────────── */
+.trail {
+  stroke-dasharray: 2 9;
+  stroke-linecap: round;
 }

@@ -40,24 +40,22 @@ export function timeAgo(iso: string | null | undefined, now = Date.now()): strin
 
 export const fmtDate = (iso: string | null | undefined): string => (iso ? new Date(iso).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }) : "—");
 
-/** What a campaign state is called where vaults buy, lock and burn. Unknown states fall back to the badge's own wording. */
-export const IGLOO_STATE: Record<string, string> = {
-  AWAITING_FUNDS: "Gathering snow",
-  READY: "Ready to build",
-  QUOTING: "Building",
-  PURCHASING: "Building",
-  PURCHASE_CONFIRMED: "Building",
-  SELECTING_RECIPIENTS: "Sealing",
-  DISTRIBUTING: "Sealing",
-  RECONCILING: "Sealing",
-  COMPLETED: "Under construction",
+/** What a vault's state is called on a dam's page. Unknown states fall back to plain words. */
+const DAM_STATE: Record<string, string> = {
+  AWAITING_FUNDS: "Waiting for fees",
+  READY: "Ready",
+  QUOTING: "Buying",
+  PURCHASING: "Buying",
+  PURCHASE_CONFIRMED: "Buying",
+  SELECTING_RECIPIENTS: "Burning",
+  DISTRIBUTING: "Burning",
+  RECONCILING: "Burning",
+  COMPLETED: "Active",
   PAUSED: "Paused",
   FAILED: "Needs attention",
   CLOSED: "Closed",
 };
-
-/** The same, for a card: a coin that has not bought anything yet is still on its foundation. */
-export const iglooState = (state: string, blocks: number): string => (blocks === 0 && (state === "AWAITING_FUNDS" || state === "READY") ? "Foundation" : (IGLOO_STATE[state] ?? state.charAt(0) + state.slice(1).toLowerCase().replace(/_/g, " ")));
+export const damState = (state: string): string => DAM_STATE[state] ?? state.charAt(0) + state.slice(1).toLowerCase().replace(/_/g, " ");
 
 export const EVENT_LABEL: Record<string, string> = {
   "campaign.registered": "Campaign registered",

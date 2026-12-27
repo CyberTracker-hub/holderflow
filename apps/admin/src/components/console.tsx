@@ -271,8 +271,8 @@ function CampaignsTab({ canAct, isOwner }: { canAct: boolean; isOwner: boolean }
                       onClick={() =>
                         window.confirm(
                           c.hidden
-                            ? `Show ${c.token.symbol ? `$${c.token.symbol}` : c.mint} in the Village, the feeds and the leaderboards again?`
-                            : `Hide ${c.token.symbol ? `$${c.token.symbol}` : c.mint} from the Village, the feeds and the leaderboards? Its own page still opens with its link, its vault keeps running and the site's totals still count it.`,
+                            ? `Show ${c.token.symbol ? `$${c.token.symbol}` : c.mint} on the River, in the lists and in The Race again?`
+                            : `Hide ${c.token.symbol ? `$${c.token.symbol}` : c.mint} from the River, the lists and The Race? Its own page still opens with its link, its vault keeps running and the site's totals still count it.`,
                         ) && listing.mutate({ id: c.id, hidden: !c.hidden })
                       }
                     >

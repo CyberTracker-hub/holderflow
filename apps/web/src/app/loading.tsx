@@ -1,9 +1,9 @@
 export default function Loading() {
   return (
-    <div className="container-page py-16" role="status" aria-live="polite">
-      <div className="h-8 w-64 animate-pulse rounded-sm bg-line/70" />
-      <div className="mt-6 h-40 animate-pulse rounded-lg bg-line/40" />
+    <div className="container-page py-10" aria-busy role="status">
       <span className="sr-only">Loading</span>
+      <div className="h-12 w-72 animate-pulse rounded-md bg-paper-2" />
+      <div className="mt-6 h-72 animate-pulse rounded-lg bg-paper-2" />
     </div>
   );
 }

@@ -10,7 +10,7 @@ export const BURNS = process.env.NEXT_PUBLIC_RECIPIENT_MODE === "burn";
 /** The platform's main token; its vault is the central vault. Empty until it is set on the server. */
 export const MAIN_TOKEN_MINT = process.env.NEXT_PUBLIC_MAIN_TOKEN_MINT ?? "";
 /** Basis points of every other coin's creator fees that the lock button sends to the central vault. */
-export const CENTRAL_SHARE_BPS = Number(process.env.NEXT_PUBLIC_CENTRAL_FEE_SHARE_BPS ?? "3000") || 0;
+export const CENTRAL_SHARE_BPS = Number(process.env.NEXT_PUBLIC_CENTRAL_FEE_SHARE_BPS ?? "2000") || 0;
 /** Whether a creator can close a campaign and be paid what is left in its vault (CREATOR_REFUNDS_ENABLED on the server). */
 export const CREATOR_REFUNDS = process.env.NEXT_PUBLIC_CREATOR_REFUNDS === "true";
 export const RPC_URL = process.env.NEXT_PUBLIC_SOLANA_RPC_URL ?? "https://api.devnet.solana.com";

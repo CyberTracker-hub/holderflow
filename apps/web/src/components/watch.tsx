@@ -11,7 +11,7 @@ export function StarButton({ mint, name, variant = "icon", className }: { mint: 
   const watch = useWatchlist();
   const on = watch.has(mint);
   const blocked = !on && watch.full;
-  const label = on ? `Remove ${name} from My Village` : blocked ? `My Village holds ${MAX_FOLLOWED} coins at most. Remove one to add ${name}.` : `Add ${name} to My Village`;
+  const label = on ? `Remove ${name} from My Dams` : blocked ? `My Dams holds ${MAX_FOLLOWED} coins at most. Remove one to add ${name}.` : `Add ${name} to My Dams`;
   if (variant === "button") {
     return (
       <Button variant="secondary" size="sm" aria-pressed={on} disabled={blocked} title={label} onClick={() => watch.toggle(mint)} className={className}>
@@ -56,11 +56,11 @@ export function NotifyToggle() {
     if (now === "granted") watch.setNotify(true);
   };
   return (
-    <div className="rounded-[22px] border-2 border-line bg-surface p-5">
+    <div className="sheet p-5">
       <div className="flex flex-wrap items-center gap-3">
         <Button variant={on ? "secondary" : undefined} disabled={permission === "unsupported" || permission === "denied"} aria-pressed={on} onClick={() => void press()}>
           {on ? <BellOff className="size-4" aria-hidden /> : <Bell className="size-4" aria-hidden />}
-          {on ? "Turn notifications off" : "Notify me about new blocks"}
+          {on ? "Turn notifications off" : "Notify me about new burns"}
         </Button>
         <span className="text-sm font-semibold" role="status">
           {on ? "Notifications are on." : permission === "denied" ? "Blocked in this browser." : permission === "unsupported" ? "Not available in this browser." : "Notifications are off."}
@@ -71,7 +71,7 @@ export function NotifyToggle() {
           ? "This browser has notifications blocked for this site. Allow them in the browser's settings for this site, then press the button again."
           : permission === "unsupported"
             ? "This browser cannot show notifications from a web page."
-            : "You get a notification when a coin in My Village builds a block. It works while this site is open in a tab, on a computer. Most phone browsers do not allow it. Your list stays in this browser and is not sent to us."}
+            : "You get a notification when a coin in My Dams buys back and burns. It works while this site is open in a tab, on a computer. Most phone browsers do not allow it. Your list stays in this browser and is not sent to us."}
       </p>
     </div>
   );
@@ -92,15 +92,15 @@ export function notifyBlock(event: RealtimeEvent): void {
   const name = event.symbol ? `$${event.symbol}` : "A coin you follow";
   const mint = event.mint;
   try {
-    const notification = new Notification(`${name} built block${typeof round === "number" ? ` #${round}` : ""}`, {
-      body: event.data?.decision === "FRACTURE" ? "Fractured: half of the new block was burned, the other half stays locked in the vault." : "Sealed: the vault burned everything it held.",
+    const notification = new Notification(`${name} bought back and burned`, {
+      body: event.data?.decision === "FRACTURE" ? "Fractured: half of the new purchase was burned, the other half stays locked in the vault." : "Sealed: the vault burned everything it held.",
       // One notification per block, however many tabs of the site are open.
-      tag: `igloo-block-${mint}-${typeof round === "number" ? round : event.seq}`,
+      tag: `dam-burn-${mint}-${typeof round === "number" ? round : event.seq}`,
       icon: "/icon.svg",
     });
     notification.onclick = () => {
       window.focus();
-      window.location.assign(`/coin/${mint}`);
+      window.location.assign(`/dam/${mint}`);
       notification.close();
     };
   } catch {

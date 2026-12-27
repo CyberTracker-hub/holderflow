@@ -9,13 +9,15 @@
     "start": "next start --port 3000",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "brand": "tsx --tsconfig scripts/tsconfig.json scripts/export-brand.tsx"
   },
   "dependencies": {
+    "@fontsource-variable/bricolage-grotesque": "^6.0.1",
     "@fontsource-variable/figtree": "^5.3.1",
-    "@fontsource/titan-one": "^5.3.1",
     "@holderflow/config": "workspace:*",
     "@holderflow/core": "workspace:*",
+    "@holderflow/dam": "workspace:*",
     "@holderflow/types": "workspace:*",
     "@holderflow/ui": "workspace:*",
     "@solana/wallet-adapter-base": "^0.9.27",

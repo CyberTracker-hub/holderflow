@@ -165,6 +165,18 @@ export class SimChain implements DamChain {
     return { status: "FINALIZED", atMs: tx.atMs, effects: tx.effects! };
   }
 
+  /** The markets and where their scripts are, for the demo's file. Transactions in flight are not kept: the demo always runs a dam until it is quiet. */
+  snapshot(): { clockMs: number; markets: SimMarket[]; ticks: Array<[string, number]> } {
+    return { clockMs: this.clockMs, markets: [...this.markets.values()].map((m) => structuredClone(m)), ticks: [...this.tickIndex.entries()] };
+  }
+
+  restore(snapshot: ReturnType<SimChain["snapshot"]>): void {
+    this.clockMs = snapshot.clockMs;
+    this.markets.clear();
+    for (const m of snapshot.markets) this.markets.set(m.mint, structuredClone(m));
+    this.tickIndex = new Map(snapshot.ticks);
+  }
+
   /** How many transactions of a kind have landed for a mint. Tests use it to prove nothing ran twice. */
   landed(mint: string, kind: ChainIntent["kind"]): number {
     return [...this.byKey.values()].filter((t) => t.state === "LANDED" && t.intent.mint === mint && t.intent.kind === kind).length;

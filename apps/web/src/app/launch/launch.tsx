@@ -73,7 +73,7 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
       // The mint keypair is generated here in the browser and never leaves it. It is made first
       // so the coin's own page on this site can be written into the metadata as its website.
       const mint = Keypair.generate();
-      const website = autoWebsite ? `${window.location.origin}/coin/${mint.publicKey.toBase58()}` : optional(form.website);
+      const website = autoWebsite ? `${window.location.origin}/dam/${mint.publicKey.toBase58()}` : optional(form.website);
       const validation = await api<Validation>("/v1/launch/validate", { method: "POST", body: { name: form.name, symbol: form.symbol, description: form.description, website, twitter: optional(form.twitter), telegram: optional(form.telegram), creator: address } });
       if (!validation.valid) throw new Error(validation.problems.join(" "));
 
@@ -151,7 +151,7 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
             <Notice tone="good" title="Token created">
               The creation transaction is finalized. <a className="text-sky underline" href={solscanTx(phase.signature)} target="_blank" rel="noreferrer noopener">View it on Solscan</a>.
             </Notice>
-            <Button onClick={() => router.push(`/register?mint=${phase.mint}`)}>Register a campaign for this token</Button>
+            <Button onClick={() => router.push(`/register?mint=${phase.mint}`)}>Continue: give this token its dam</Button>
           </div>
         ) : phase.name === "review" || phase.name === "sending" ? (
           <div className="grid gap-5">
@@ -168,7 +168,7 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
                     ["Metadata URI", phase.uri],
                     ["Estimated cost (rent + fees)", phase.prepared.estimatedCostLamports ? fmtSol(phase.prepared.estimatedCostLamports, 6) : "Could not be estimated"],
                     ["Your wallet balance", phase.prepared.balanceLamports ? fmtSol(phase.prepared.balanceLamports, 6) : "Could not be read"],
-                    ["Creator-fee routing", "Not changed by launching. You configure it on Pump.fun after registering a campaign."],
+                    ["Creator fees", "Not changed by this transaction. The next step writes the fee split shown on this page; you sign that separately, and it is permanent."],
                   ].map(([k, v]) => (
                     <div key={k} className="flex items-baseline justify-between gap-4 border-b border-line-soft py-2.5">
                       <dt className="text-muted">{k}</dt>
@@ -249,7 +249,7 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
               <Notice tone="warn" title={`What pairing with ${pair.symbol} means`}>
                 <ul className="list-disc pl-4">
                   <li>
-                    Creator fees are paid in {pair.symbol}, not SOL. Your coin's vault buys the coin with {pair.symbol}; the central vault's share is exchanged for SOL.
+                    Creator fees are paid in {pair.symbol}, not SOL. Your coin's vault buys the coin with {pair.symbol}; The Big DAM's share is exchanged for SOL.
                   </li>
                   <li>The vault earns no SOL but pays network fees in SOL. It starts on the SOL you send it at registration and then tops itself up by exchanging a little {pair.symbol}.</li>
                   {pairWarnings(pair).map((line) => (
@@ -262,7 +262,7 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
             {autoWebsite && (
               <div className="rounded-[16px] bg-sky-dim px-4 py-3 text-sm">
                 <p className="font-bold">Website</p>
-                <p className="text-muted">Set automatically to your coin's own page on this site (…/coin/your-mint-address). You see the exact address before you sign.</p>
+                <p className="text-muted">Set automatically to your coin's own page on this site (…/dam/your-mint-address). You see the exact address before you sign.</p>
               </div>
             )}
             <div className={autoWebsite ? "grid gap-5 sm:grid-cols-2" : "grid gap-5 sm:grid-cols-3"}>
@@ -279,14 +279,14 @@ export function Launch({ stacked = false }: { stacked?: boolean } = {}) {
               </Field>
             </div>
             <label className="flex items-start gap-2.5 text-sm">
-              <input type="checkbox" className="mt-1 size-4 accent-[#3d93c6]" checked={registerAfter} onChange={(e) => setRegisterAfter(e.target.checked)} />
+              <input type="checkbox" className="mt-1 size-4 accent-[#192E27]" checked={registerAfter} onChange={(e) => setRegisterAfter(e.target.checked)} />
               <span>
-                After launch, continue to campaign registration.
-                <span className="block text-muted">Launching alone starts no campaign and routes no fees.</span>
+                After launch, continue to give the token its dam.
+                <span className="block text-muted">Launching alone builds no dam and routes no fees.</span>
               </span>
             </label>
             <Button type="submit" size={stacked ? "lg" : "md"} className={stacked ? "display h-[4.5rem] text-2xl md:text-3xl" : undefined} loading={busy} disabled={!address}>
-              {address ? (signedIn ? (stacked ? "Launch Igloo" : "Prepare launch") : "Sign in and prepare launch") : "Connect a wallet to continue"}
+              {address ? (signedIn ? ("Review before signing") : "Sign in and prepare launch") : "Connect a wallet to continue"}
             </Button>
           </form>
         )}

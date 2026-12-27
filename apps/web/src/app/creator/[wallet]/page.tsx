@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { CreatorCoinsView } from "@/components/igloo-extras";
+import { CreatorCoinsView } from "@/components/vault-extras";
 
 export const metadata: Metadata = { title: "Creator" };
 

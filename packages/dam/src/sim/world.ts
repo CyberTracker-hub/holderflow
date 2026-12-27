@@ -194,13 +194,17 @@ export async function buildWorld(nowMs: number): Promise<World> {
   const big = await addToken(world, { label: "big", name: "Main Token (test data)", symbol: "MAIN", createdAtMs: nowMs - 40 * day, isBigDam: true }, "NORMAL");
   if (big.mint !== world.bigMint) throw new Error("Big DAM mint mismatch");
 
-  // Timber: a healthy dam, three cycles, normal liquidity.
+  // Timber: a healthy dam, seven cycles, normal liquidity.
   at(nowMs - 20 * day);
   const timber = await addToken(world, { label: "timber", name: "Timber", symbol: "TMBR", createdAtMs: world.chain.nowMs() }, "NORMAL");
   for (const [i, when, amount] of [
-    [1, nowMs - 15 * day, 60n * SOL],
-    [2, nowMs - 8 * day, 85n * SOL],
-    [3, thisWeek(0.35), 100n * SOL],
+    [1, nowMs - 19 * day, 60n * SOL],
+    [2, nowMs - 16 * day, 85n * SOL],
+    [3, nowMs - 13 * day, 42n * SOL],
+    [4, nowMs - 11 * day, 70n * SOL],
+    [5, nowMs - 9 * day, 55n * SOL],
+    [6, nowMs - 8 * day, 90n * SOL],
+    [7, thisWeek(0.35), 100n * SOL],
   ] as const) {
     at(when);
     await measure(world, timber.mint);

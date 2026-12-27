@@ -1,63 +1,78 @@
 /*
- * IGLOO design tokens (Tailwind v4 theme). Import after `@import "tailwindcss"`.
- * A snowfield: warm white ground, near-black chunky headings, pale ice-blue surfaces and one
- * mid blue for anything you can press. A fracture is the only warm tone. Token names are
- * historical ("ink" is the page ground, "flow" the action colour) so every component keeps working.
+ * DAM.FUN design tokens (Tailwind v4 theme). Import after `@import "tailwindcss"`.
+ *
+ * A printed trail map and a working drawing: dark ink on warm paper, one river blue, timber
+ * brown for what has been built and signal orange for the one thing to press and for survey
+ * markers. Token names from before the rebuild are kept ("ink" is the page ground, "flow" the
+ * colour of links and states) so every existing component keeps working.
  */
 @theme {
-  --color-ink: #fdfaf4;
-  --color-ink-2: #f1f6f9;
-  --color-surface: #ffffff;
-  --color-line: #b5d9ee;
-  --color-line-soft: #dcebf4;
-  --color-flow: #3d93c6;
-  --color-flow-dim: #d3e9f6;
-  --color-sky: #1d6c9c;
-  --color-sky-dim: #e2f0f9;
-  --color-text: #131517;
-  --color-muted: #5a6672;
-  --color-warn: #b8730f;
-  --color-bad: #c9364a;
-  /* A fracture is the one warm thing on the page. */
-  --color-fracture: #dd8433;
-  --color-fracture-dim: #fbe4cd;
-  /* Illustration colours: the dome, a block's edge, the doorway. */
-  --color-dome: #dbeef9;
-  --color-ice-edge: #7fbfe3;
-  --color-door: #2f7396;
+  /* The five colours of the brand. */
+  --color-paper: #f5f1e5;
+  --color-pine: #192e27;
+  --color-river: #397e91;
+  --color-timber: #90532f;
+  --color-signal: #f36b2b;
+
+  /* Derived from them. */
+  --color-paper-2: #ece6d4;
+  --color-paper-3: #e0d9c3;
+  --color-river-deep: #2b6475;
+  --color-water: #bfd9dc;
+  --color-water-2: #9cc5cb;
+  --color-timber-light: #c99a6b;
+  --color-timber-dark: #6c3d21;
+  --color-signal-dim: #fbd9c6;
+  --color-ice: #d7e8ee;
+
+  /* Names the older components use. */
+  --color-ink: #f5f1e5;
+  --color-ink-2: #ece6d4;
+  --color-surface: #fbf8ef;
+  --color-line: #a9ad9f;
+  --color-line-soft: #d6d5c8;
+  --color-flow: #2b6475;
+  --color-flow-dim: #d5e4e3;
+  --color-sky: #2b6475;
+  --color-sky-dim: #e1ebe8;
+  --color-text: #192e27;
+  --color-muted: #4f5d56;
+  --color-warn: #8a5210;
+  --color-bad: #a8342a;
+  --color-fracture: #90532f;
+  --color-fracture-dim: #ead9c6;
+  --color-dome: #d7e8ee;
+  --color-ice-edge: #397e91;
+  --color-door: #2b6475;
 
   --font-sans: "Figtree Variable", var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
-  --font-display: "Titan One", "Figtree Variable", ui-rounded, system-ui, sans-serif;
+  --font-display: "Bricolage Grotesque Variable", "Figtree Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, "SF Mono", Menlo, monospace;
 
-  /* Type scale: 1.2 minor third from a 15px body. */
-  --text-xs: 0.75rem;
-  --text-sm: 0.8125rem;
+  /* Type scale: a 1.25 major third from a 16px body. */
+  --text-xs: 0.78rem;
+  --text-sm: 0.875rem;
   --text-base: 1rem;
   --text-lg: 1.125rem;
-  --text-xl: 1.35rem;
-  --text-2xl: 1.62rem;
-  --text-3xl: 1.95rem;
-  --text-4xl: 2.8rem;
-  --text-5xl: 4rem;
-  --text-6xl: 5.4rem;
+  --text-xl: 1.25rem;
+  --text-2xl: 1.5625rem;
+  --text-3xl: 1.953rem;
+  --text-4xl: 2.441rem;
+  --text-5xl: 3.052rem;
+  --text-6xl: 3.815rem;
+  --text-7xl: 4.768rem;
 
-  --radius-sm: 8px;
-  --radius-md: 14px;
-  --radius-lg: 24px;
+  /* Small corners: a drawing, not a toy. */
+  --radius-sm: 2px;
+  --radius-md: 3px;
+  --radius-lg: 5px;
 
   --animate-ticker: ticker 60s linear infinite;
   --animate-pulse-dot: pulse-dot 2.4s ease-in-out infinite;
-  --animate-snow: snow 14s linear infinite;
 
   @keyframes ticker {
     to {
       transform: translateX(-50%);
-    }
-  }
-  @keyframes snow {
-    to {
-      transform: translateY(110%);
     }
   }
   @keyframes pulse-dot {
@@ -70,48 +85,49 @@
 @layer base {
   html {
     color-scheme: light;
-    background: var(--color-ink);
+    background: var(--color-paper);
   }
   body {
-    background: var(--color-ink);
+    background: var(--color-paper);
     color: var(--color-text);
     font-family: var(--font-sans);
     font-size: var(--text-base);
     font-weight: 450;
-    line-height: 1.55;
+    line-height: 1.5;
     -webkit-font-smoothing: antialiased;
-    font-feature-settings: "ss01", "cv11";
   }
   h1,
   h2,
   h3 {
     font-family: var(--font-display);
-    font-weight: 400;
-    letter-spacing: 0;
-    line-height: 1.05;
+    font-weight: 800;
+    font-stretch: 96%;
+    letter-spacing: -0.008em;
+    line-height: 1.04;
     text-wrap: balance;
   }
   p {
     text-wrap: pretty;
   }
   :focus-visible {
-    outline: 2px solid var(--color-sky);
+    outline: 3px solid var(--color-signal);
     outline-offset: 2px;
     border-radius: var(--radius-sm);
   }
   ::selection {
-    background: var(--color-flow);
-    color: var(--color-ink);
+    background: var(--color-pine);
+    color: var(--color-paper);
   }
-  /* Figures line up in tables and counters. */
+  /* Figures line up in tables, logs and counters. */
   .tabular {
-    font-variant-numeric: tabular-nums;
+    font-variant-numeric: tabular-nums lining-nums;
   }
   /* Big figures and names are set in the display face. */
   .display {
     font-family: var(--font-display);
-    font-weight: 400;
-    letter-spacing: 0;
+    font-weight: 800;
+    font-stretch: 96%;
+    letter-spacing: -0.008em;
   }
   @media (prefers-reduced-motion: reduce) {
     *,

@@ -1,15 +1,26 @@
-# IGLOO (repository name: holderflow)
+# DAM.FUN (repository name: holderflow)
 
-A launch platform for Pump.fun coins on Solana. Every coin gets its own vault. The coin's creator fees are locked to it, and the vault buys the coin back and burns it by a fixed rule (seal / fracture). 30% of every coin's creator fees go to the central vault, which is the main token's own vault and works the same way.
+**Pump launches it. DAM builds it.** A launch platform for Pump.fun tokens on Solana. Every token gets a dam: a share of its creator fees funds buybacks, adds liquidity and fills a reserve, and each verified permanent LP lock adds a section to the dam. Every step leaves a receipt.
 
-The same code can instead hand what it buys to enrolled wallets or to holders (`RECIPIENT_MODE=enrolled|holders|burn`); the site, the documentation it shows and the preflight follow the mode. Who receives is one deployment-wide choice (`RECIPIENT_MODE`): wallets that opted in and do not hold the token yet, each once per campaign; or every wallet that already holds the token, in proportion to its balance, in every round, with an opt-out. Every step is an on-chain transaction, and the dashboards are built from those transactions.
+```bash
+pnpm install
+pnpm demo        # the whole site on fixed test data: http://localhost:3000
+```
 
-> **Status: one small live run, not proven at scale.** The engine, signer, API and apps are built and covered by 364 automated tests plus 10 browser tests. On mainnet, one token was launched through the site and one round (a bonding-curve purchase and a distribution to one enrolled wallet) has completed. Not yet run with real money: automatic collection of creator fees, the 70/30 fee lock, buy-lock-burn (`RECIPIENT_MODE=burn`), paying holders (`RECIPIENT_MODE=holders`), and purchases through Jupiter. The 70/30 lock transaction has been simulated against mainnet (read-only) and accepted by Pump.fun's programs. Closing a campaign and refunding its creator is built but switched off: what enters a vault stays in the coin. There has been no independent security review. Read [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) first.
+`pnpm demo` needs no `.env`, database, RPC endpoint or wallet, and cannot sign or send anything. See [docs/DAM.md](./docs/DAM.md) for what is simulated, what is verified and what is missing before production.
+
+DAM.FUN is the rebuild of Igloo. Tokens launched before it keep their vault, their locked fee split and their history, shown as they are. The Igloo buy-and-burn engine described below still runs those vaults; the DAM cycle (buyback, liquidity, Reservoir) is built and tested in simulation and is switched off for real chains.
+
+> **Status: one small live run before the rebuild; the DAM engine has not executed on any chain.** On mainnet, one token was launched through the site and one round (a bonding-curve purchase and a distribution to one enrolled wallet) has completed. Not yet run with real money: automatic collection of creator fees, the fee lock, buy-lock-burn (`RECIPIENT_MODE=burn`), paying holders, purchases through Jupiter, and everything in the DAM cycle (cost-aware buybacks, liquidity deposits, LP locks). The DAM cycle is covered by tests against a deterministic simulation and is switched off for real chains. There has been no independent security review. DAM.FUN is an independent brand, not affiliated with or endorsed by Pump, and there is no token called DAM. Read [docs/DAM.md](./docs/DAM.md) and [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) first.
+
+The engine can also hand what it buys to enrolled wallets or to holders (`RECIPIENT_MODE=enrolled|holders|burn`). That code and its API are unchanged, but the DAM.FUN site presents the burn mode only.
 
 ## Documents
 
 | | |
 | --- | --- |
+| [docs/DAM.md](./docs/DAM.md) | DAM.FUN handover: start command, what is simulated, migration and rollback, steps before production |
+| [docs/DAM-STATUS.md](./docs/DAM-STATUS.md) | Working log of the rebuild: decisions, files, last passed check |
 | [LANSERING.md](./LANSERING.md) | Step-by-step launch guide for the operator (Norwegian) |
 | [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) | What works, what is unverified, what is missing |
 | [ARCHITECTURE.md](./ARCHITECTURE.md) | Processes, packages, the round runner |
@@ -68,7 +79,8 @@ pnpm db:generate      # Prisma client
 pnpm db:sql           # regenerate DDL from the schema (cross-check for migrations)
 pnpm db:deploy        # apply pending SQL migrations (the runner the tests use)
 pnpm preflight [mint] # read-only check of a configured deployment against its live services
-pnpm --filter @holderflow/web run e2e      # Playwright, needs a running stack
+pnpm demo             # the site on fixed test data, no services needed
+pnpm demo:e2e         # Playwright browser tests, needs `pnpm demo` running
 pnpm --filter @holderflow/api run openapi  # print the OpenAPI document
 ```
 
@@ -76,7 +88,7 @@ pnpm --filter @holderflow/api run openapi  # print the OpenAPI document
 
 ```
 apps/      web  admin  api  worker  indexer  signer
-packages/  core  analytics  config  types  security  blockchain  database  engine  ui  testing
+packages/  core  dam  analytics  config  types  security  blockchain  database  engine  ui  testing
 programs/  campaign-vault          (design only)
 infrastructure/  docker  deployment  monitoring
 scripts/   signer-init  signer-up  signer-backup  signer-restore  app-init  app-up  preflight  app-backup

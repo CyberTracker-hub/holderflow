@@ -1,0 +1,5 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "jsx": "react-jsx" },
+  "include": ["./*.tsx", "../src/components/dam/art.tsx", "../src/lib/dam-layout.ts"]
+}

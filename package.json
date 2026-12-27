@@ -18,7 +18,9 @@
     "db:sql": "pnpm --filter @holderflow/database run sql",
     "db:deploy": "pnpm --filter @holderflow/database run deploy",
     "preflight": "pnpm --filter @holderflow/worker run preflight",
-    "format": "prettier --write ."
+    "format": "prettier --write .",
+    "demo": "node scripts/demo.mjs",
+    "demo:e2e": "pnpm --filter @holderflow/web run e2e"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",

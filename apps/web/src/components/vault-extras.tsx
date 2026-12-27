@@ -1,0 +1,358 @@
+"use client";
+
+import { Address, Button, EmptyState, ErrorState, Skeleton, buttonStyles } from "@holderflow/ui";
+import { PublicKey } from "@solana/web3.js";
+import { useQuery } from "@tanstack/react-query";
+import { Check, ExternalLink, Minus, TriangleAlert } from "lucide-react";
+import Link from "next/link";
+import { useState } from "react";
+import { VERIFY_RPC_URLS, api, solscanAccount } from "@/lib/api";
+import { fmtBps, fmtCompactToken, fmtCount, fmtPpm, fmtSol, fmtToken, damState, timeAgo } from "@/lib/format";
+import { useNow } from "@/lib/hooks";
+import { burnFigures } from "@/lib/supply";
+import type { CampaignDetail, CreatorCoins } from "@/lib/types";
+
+const coinName = (c: { symbol: string | null; name: string | null }) => (c.symbol ? `$${c.symbol}` : (c.name ?? "Unnamed"));
+
+/* ─────────────────────────── check it yourself ─────────────────────────── */
+
+/** Pump.fun's fee program, which owns every fee-sharing account. */
+const PUMP_FEES_PROGRAM = "pfeeUxB6jkeY1Hxd7CsFCAjcbHA9rWtchMGdZ6VojVZ";
+
+interface RpcAccount {
+  owner: string;
+  lamports: number;
+  data: [string, string];
+}
+
+/** One JSON-RPC call from this browser straight to Solana. Finalized state, like the site's books. */
+async function rpcAt<T>(url: string, method: string, params: unknown[]): Promise<T> {
+  const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+  const body = (await response.json()) as { result?: T; error?: { message: string } };
+  if (!response.ok || body.error) throw new Error(body.error?.message ?? `The RPC answered ${response.status}.`);
+  return body.result as T;
+}
+
+const bytesOf = (base64: string): Uint8Array => Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
+const u64At = (bytes: Uint8Array, offset: number): bigint => bytes.slice(offset, offset + 8).reduceRight((sum, byte) => (sum << 8n) | BigInt(byte), 0n);
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, i) => byte === b[i]);
+
+interface ChainReading {
+  vaultLamports: bigint;
+  vaultTokens: bigint;
+  supply: bigint;
+  /** The vault's share as written in Pump.fun's fee-sharing account; null when it could not be read here. */
+  feeShareBps: number | null;
+  feeAccountIsPumps: boolean | null;
+  at: number;
+  /** The RPC endpoint that answered, as a host name. */
+  via: string;
+}
+
+/** Reads from the first endpoint that answers. Every figure of one reading comes from the same endpoint. */
+async function readChain(c: CampaignDetail): Promise<ChainReading> {
+  let last: unknown = new Error("No RPC endpoint is configured.");
+  for (const url of VERIFY_RPC_URLS) {
+    try {
+      return await readChainFrom(c, url);
+    } catch (error) {
+      last = error;
+    }
+  }
+  throw last;
+}
+
+async function readChainFrom(c: CampaignDetail, url: string): Promise<ChainReading> {
+  const rpc = <T,>(method: string, params: unknown[]) => rpcAt<T>(url, method, params);
+  const vault = c.vault!;
+  const finalized = { commitment: "finalized" };
+  // Plain account reads only: every RPC provider answers these, including the ones that refuse indexed queries.
+  const [balance, tokenAccount, mintAccount, feeAccount] = await Promise.all([
+    rpc<{ value: number }>("getBalance", [vault.address, finalized]),
+    vault.tokenAccount ? rpc<{ value: RpcAccount | null }>("getAccountInfo", [vault.tokenAccount, { ...finalized, encoding: "base64", dataSlice: { offset: 0, length: 72 } }]) : Promise.resolve({ value: null }),
+    // A mint account holds its supply as eight bytes at offset 36, under both token programs.
+    rpc<{ value: RpcAccount | null }>("getAccountInfo", [c.mint, { ...finalized, encoding: "base64", dataSlice: { offset: 36, length: 8 } }]),
+    c.feeSharing ? rpc<{ value: RpcAccount | null }>("getAccountInfo", [c.feeSharing.address, { ...finalized, encoding: "base64" }]) : Promise.resolve({ value: null }),
+  ]);
+  if (!mintAccount.value) throw new Error("The token's mint account was not found.");
+  if (mintAccount.value.owner !== c.tokenProgram) throw new Error("The token's mint account is not owned by the token program the site names.");
+  const supply = u64At(bytesOf(mintAccount.value.data[0]), 0);
+
+  let vaultTokens = 0n;
+  if (tokenAccount.value) {
+    // A token account starts with its mint (32 bytes), its owner (32 bytes) and the amount (8 bytes).
+    const data = bytesOf(tokenAccount.value.data[0]);
+    if (!sameBytes(data.slice(0, 32), new PublicKey(c.mint).toBytes()) || !sameBytes(data.slice(32, 64), new PublicKey(vault.address).toBytes())) {
+      throw new Error("The vault's token account on Solana is not what the site says it is.");
+    }
+    vaultTokens = u64At(data, 64);
+  }
+
+  let feeShareBps: number | null = null;
+  let feeAccountIsPumps: boolean | null = null;
+  if (feeAccount.value) {
+    feeAccountIsPumps = feeAccount.value.owner === PUMP_FEES_PROGRAM;
+    // Each shareholder is written as its address followed by its share in basis points (two bytes).
+    const data = bytesOf(feeAccount.value.data[0]);
+    const key = new PublicKey(vault.address).toBytes();
+    for (let i = 8; i + 34 <= data.length; i++) {
+      if (sameBytes(data.slice(i, i + 32), key)) {
+        feeShareBps = data[i + 32]! | (data[i + 33]! << 8);
+        break;
+      }
+    }
+  }
+  return { vaultLamports: BigInt(balance.value), vaultTokens, supply, feeShareBps, feeAccountIsPumps, at: Date.now(), via: new URL(url).host };
+}
+
+type Verdict = "match" | "ahead" | "consistent" | "problem" | "unknown";
+
+function VerdictMark({ verdict }: { verdict: Verdict }) {
+  if (verdict === "match") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-flow-dim px-2.5 py-0.5 text-xs font-bold text-flow">
+        <Check className="size-3.5" aria-hidden /> Matches
+      </span>
+    );
+  }
+  if (verdict === "problem") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-bad px-2.5 py-0.5 text-xs font-bold text-bad">
+        <TriangleAlert className="size-3.5" aria-hidden /> Does not match
+      </span>
+    );
+  }
+  if (verdict === "consistent") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-flow px-2.5 py-0.5 text-xs font-bold text-flow">
+        <Check className="size-3.5" aria-hidden /> Consistent
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full border border-line px-2.5 py-0.5 text-xs font-semibold text-muted">
+      <Minus className="size-3.5" aria-hidden /> {verdict === "ahead" ? "Solana is ahead" : "Not compared"}
+    </span>
+  );
+}
+
+/**
+ * Lets a visitor compare what this site says with what Solana says, from their own browser.
+ * The readings on the right never pass through this site's servers.
+ */
+export function VerifyBox({ c }: { c: CampaignDetail }) {
+  const [reading, setReading] = useState<ChainReading | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  if (!c.vault) return null;
+  const vault = c.vault;
+  const unit = c.symbol ? ` ${c.symbol}` : "";
+
+  const check = async () => {
+    setBusy(true);
+    setFailure(null);
+    try {
+      setReading(await readChain(c));
+    } catch (error) {
+      setReading(null);
+      setFailure(error instanceof Error ? error.message : "Solana could not be read just now.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const bookSol = BigInt(vault.bookBalanceLamports);
+  const bookTokens = BigInt(vault.bookTokenBalance);
+  const registered = BigInt(c.tokenSupply ?? "0");
+  const vaultBurned = BigInt(c.tokensBurned ?? "0");
+  const shown = burnFigures(c);
+  const gone = reading && registered > 0n ? registered - reading.supply : null;
+  const routing = c.feeRouting;
+
+  const rows: Array<{ label: string; site: string; chain: string | null; verdict: Verdict; note?: string }> = [
+    {
+      label: "SOL in the vault",
+      site: fmtSol(vault.bookBalanceLamports, 9),
+      chain: reading ? fmtSol(reading.vaultLamports.toString(), 9) : null,
+      verdict: !reading ? "unknown" : reading.vaultLamports === bookSol ? "match" : reading.vaultLamports > bookSol ? "ahead" : "problem",
+      note: reading && reading.vaultLamports > bookSol ? "New SOL shows on Solana first. The site records it once the transaction is final and has been read." : reading && reading.vaultLamports < bookSol ? "The vault holds less than the site's books say. That should never happen: please report it." : undefined,
+    },
+    {
+      label: "Tokens locked in the vault",
+      site: `${fmtToken(vault.bookTokenBalance, c.decimals, c.decimals)}${unit}`,
+      chain: reading ? `${fmtToken(reading.vaultTokens.toString(), c.decimals, c.decimals)}${unit}` : null,
+      verdict: !reading ? "unknown" : reading.vaultTokens === bookTokens ? "match" : reading.vaultTokens > bookTokens ? "ahead" : "problem",
+      note: reading && reading.vaultTokens > bookTokens ? "The vault holds more than the books say: a purchase that is not final yet, or tokens someone sent to it." : reading && reading.vaultTokens < bookTokens ? "The vault holds fewer tokens than the site's books say. That should never happen: please report it." : undefined,
+    },
+    {
+      // The site's figure is itself a reading of the supply, up to 30 seconds old; this is the visitor's own reading.
+      label: "Gone from the supply since the coin was registered",
+      site: shown.fromChain
+        ? `${fmtToken(shown.total.toString(), c.decimals, c.decimals)}${unit}, of which this vault burned ${fmtToken(vaultBurned.toString(), c.decimals, c.decimals)}`
+        : `${fmtToken(vaultBurned.toString(), c.decimals, c.decimals)}${unit} burned by this vault`,
+      chain: gone === null ? null : `${fmtToken(gone.toString(), c.decimals, c.decimals)}${unit}`,
+      verdict: gone === null ? "unknown" : gone < vaultBurned ? "problem" : gone === shown.total ? "match" : shown.fromChain && gone > shown.total ? "ahead" : "consistent",
+      note:
+        gone === null
+          ? undefined
+          : gone < vaultBurned
+            ? "Less is gone from the supply than the site says this vault burned. That should never happen: please report it."
+            : shown.fromChain && gone > shown.total
+              ? "More has been burned since the site last read the supply. The site reads it again within 30 seconds."
+              : gone > vaultBurned
+                ? "More is gone than this vault burned: other holders have burned tokens too. The vault's burns fit inside the total."
+                : undefined,
+    },
+    {
+      label: "The vault's share of creator fees",
+      site: routing?.status === "ACTIVE" ? `${fmtBps(routing.vaultShareBps)}${routing.locked ? ", locked" : ", not locked"}` : "not routed to the vault",
+      chain: reading?.feeShareBps !== null && reading?.feeShareBps !== undefined ? fmtBps(reading.feeShareBps) : null,
+      verdict: !reading || reading.feeShareBps === null || routing?.status !== "ACTIVE" ? "unknown" : reading.feeAccountIsPumps && reading.feeShareBps === routing.vaultShareBps ? "match" : "problem",
+      note: c.feeSharing ? "Read from Pump.fun's fee-sharing account for this coin. Whether its admin has been removed (the lock) is shown on that account's page." : "This coin has no fee-sharing account on Pump.fun.",
+    },
+  ];
+
+  const links: Array<[string, string]> = [
+    ["The vault", vault.solscan],
+    ["The token and its supply", solscanAccount(c.mint)],
+    ...(c.feeSharing ? ([["Pump.fun's fee-sharing account", c.feeSharing.solscan]] as Array<[string, string]>) : []),
+  ];
+
+  return (
+    <section aria-labelledby="verify-title" className="rounded-[22px] border-2 border-line bg-surface p-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="max-w-[62ch]">
+          <h2 id="verify-title" className="text-2xl">
+            Check it yourself
+          </h2>
+          <p className="mt-2 text-muted">Do not take this page's word for it. The button asks a public Solana RPC node directly from your browser and puts the answers next to what the site says. Nothing on the right passes through our servers.</p>
+        </div>
+        <Button onClick={() => void check()} loading={busy}>
+          {reading ? "Check again" : "Check against Solana"}
+        </Button>
+      </div>
+
+      {failure && (
+        <p role="alert" className="mt-4 rounded-md border border-warn/40 bg-warn/5 px-4 py-3 text-sm">
+          Solana could not be read: {failure} Nothing was compared. Try again, or open the accounts below on Solscan.
+        </p>
+      )}
+
+      <div className="mt-5 text-sm">
+        <div className="hidden border-b-2 border-line-soft py-2 font-semibold text-muted md:grid md:grid-cols-[1.25fr_1.3fr_1.5fr_8rem] md:gap-x-6" aria-hidden>
+          <span />
+          <span>This site says</span>
+          <span>Solana says{reading ? `, read ${new Date(reading.at).toLocaleTimeString("en-GB")} from ${reading.via}` : ""}</span>
+          <span />
+        </div>
+        <dl>
+          {rows.map((row) => (
+            <div key={row.label} className="grid gap-x-6 gap-y-1.5 border-b border-line-soft py-3 last:border-b-0 md:grid-cols-[1.25fr_1.3fr_1.5fr_8rem]">
+              <dt className="font-semibold">{row.label}</dt>
+              <dd className="tabular min-w-0 break-words">
+                <span className="mr-2 text-xs text-muted [font-variant-numeric:normal] md:hidden">This site:</span>
+                {row.site}
+              </dd>
+              <dd className="tabular min-w-0 break-words">
+                <span className="mr-2 text-xs text-muted [font-variant-numeric:normal] md:hidden">Solana:</span>
+                {row.chain ?? <span className="text-muted [font-variant-numeric:normal]">{reading ? "could not be read here" : "press the button"}</span>}
+                {reading && row.note && <p className="mt-1 max-w-[44ch] text-xs text-muted [font-variant-numeric:normal]">{row.note}</p>}
+              </dd>
+              <dd className="md:text-right">{reading && <VerdictMark verdict={row.verdict} />}</dd>
+            </div>
+          ))}
+        </dl>
+        {reading && <p className="mt-2 text-xs text-muted md:hidden">Solana was read at {new Date(reading.at).toLocaleTimeString("en-GB")} from {reading.via}.</p>}
+      </div>
+
+      <p className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+        <span className="text-muted">Or look for yourself on Solscan:</span>
+        {links.map(([label, href]) => (
+          <a key={label} href={href} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-sky hover:underline">
+            {label} <ExternalLink className="size-3.5" aria-hidden />
+          </a>
+        ))}
+      </p>
+      <p className="mt-2 max-w-[90ch] text-xs text-muted">A match shows the site's books agree with the chain right now. It does not show who can sign for the vault: that is explained under custody above.</p>
+    </section>
+  );
+}
+
+/* ─────────────────────────── creator page ─────────────────────────── */
+
+function LockState({ routing }: { routing: { status: string; vaultShareBps: number; locked: boolean } | null }) {
+  if (!routing) return <span className="text-muted">could not be read just now</span>;
+  if (routing.status !== "ACTIVE") return <span className="font-semibold text-warn">Fees not routed to the vault</span>;
+  return routing.locked ? (
+    <span className="inline-flex items-center gap-1.5 font-semibold text-flow">
+      <Check className="size-4" aria-hidden /> {fmtBps(routing.vaultShareBps)} to its vault, locked
+    </span>
+  ) : (
+    <span className="font-semibold text-warn">{fmtBps(routing.vaultShareBps)} to its vault, not locked: the creator can still change it</span>
+  );
+}
+
+/** Every coin one wallet registered here, with what Pump.fun's accounts say about its creator fees. */
+export function CreatorCoinsView({ wallet }: { wallet: string }) {
+  const now = useNow(30_000);
+  const { data, isLoading, error, refetch } = useQuery({ queryKey: ["creator", wallet], queryFn: () => api<CreatorCoins>(`/v1/creators/${wallet}`), refetchInterval: 60_000, retry: false });
+  if (isLoading) return <Skeleton className="h-96 rounded-[22px]" />;
+  if (error) {
+    const missing = "status" in error && error.status === 404;
+    return missing ? (
+      <EmptyState title="This wallet has registered no coin here">
+        <span className="tabular break-all">{wallet}</span> has no dam on this site. Tokens it may have created elsewhere are not listed.
+      </EmptyState>
+    ) : (
+      <ErrorState detail={error.message} onRetry={() => void refetch()} />
+    );
+  }
+  if (!data) return null;
+  const totals: Array<[string, string]> = [
+    [fmtCount(data.totals.coins), data.totals.coins === 1 ? "dam registered" : "dams registered"],
+    [`${fmtCount(data.totals.lockedToVault)} of ${fmtCount(data.totals.coins)}`, "with fees locked to the vault"],
+    [fmtCount(data.totals.blocksBuilt), "Igloo blocks built before DAM"],
+  ];
+  return (
+    <div className="grid gap-8">
+      <header>
+        <h1 className="text-4xl">Creator</h1>
+        <Address value={data.wallet} href={data.solscan} full className="mt-3 text-muted" />
+      </header>
+      <dl className="grid gap-3 sm:grid-cols-3">
+        {totals.map(([value, label]) => (
+          <div key={label} className="flex flex-col-reverse rounded-[22px] border-2 border-line bg-surface px-6 py-4">
+            <dt className="text-sm text-muted">{label}</dt>
+            <dd className="display tabular text-3xl">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <ul className="grid gap-4">
+        {data.coins.map((coin) => (
+          <li key={coin.mint} className="grid gap-x-6 gap-y-3 rounded-[22px] border-2 border-line bg-surface px-6 py-5 md:grid-cols-[1.2fr_1.6fr_auto] md:items-center">
+            <div className="min-w-0">
+              <Link href={`/dam/${coin.mint}`} className="display block truncate text-2xl hover:text-sky">
+                {coinName(coin)}
+              </Link>
+              <p className="mt-1 text-sm text-muted">
+                {coin.isMain ? "The Big DAM" : damState(coin.state)} · registered {timeAgo(coin.registeredAt, now)}
+                {coin.migrated ? " · graduated from the bonding curve" : ""}
+              </p>
+            </div>
+            <div className="grid gap-1 text-sm">
+              <LockState routing={coin.feeRouting} />
+              <span className="tabular text-muted">
+                {fmtCount(coin.blocksBuilt)} {coin.blocksBuilt === 1 ? "block" : "blocks"} · {fmtCompactToken(burnFigures(coin).total.toString(), coin.tokenDecimals)} burned · {fmtPpm(coin.frozenPpm)} of supply
+              </span>
+            </div>
+            <Link href={`/dam/${coin.mint}`} className={buttonStyles({ variant: "secondary", size: "sm" })}>
+              Open dam
+            </Link>
+          </li>
+        ))}
+      </ul>
+      <p className="max-w-[90ch] text-xs text-muted">{data.note} The lock is read from Pump.fun's fee-sharing account for each coin, not from this site's database.</p>
+    </div>
+  );
+}
+

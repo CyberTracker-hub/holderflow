@@ -13,7 +13,10 @@
 | `packages/engine` (54) | PostgreSQL + LiteSVM | Registration, deposits, full rounds, limits, concurrency, opt-out, five crash-recovery scenarios, reconciliation failure, creator controls, analytics, closing and refunds (books at zero, late deposits, pause, three failure points, owner wind-down), running without a daily limit |
 | `apps/signer` (14) | LiteSVM | Encrypted key store, bound refund address, start-up key check, file secrets, HTTP API, tamper rejection, halt |
 | `apps/api` (27) | PostgreSQL + LiteSVM, HTTP via `inject` | Auth, registration, creator endpoints, closing and refunds, enrollment, webhooks, admin RBAC, public data, SSE, uploads, IPFS storage request shape |
-| `apps/web/e2e` (10) | browser against a running stack | Public pages, validation, pagination, filters, and no sideways scrolling at phone width on every main page |
+| `packages/dam` (84) | pure + deterministic simulation | DAM: 80/20 and level-2 arithmetic incl. zero, one unit, odd and large amounts; liquidity level with hysteresis; buyback planner (single, split, wait); LP deposit sizing; lock classification; ledger and reconciliation; the cycle runner under crashes, duplicates, unknown results and two workers; the weekly race |
+| `packages/engine/src/dam.test.ts` (10) | real PostgreSQL | DAM store contract, a whole low-liquidity cycle with two workers, tokens from before DAM projected read-only (legacy 70/30, unverified, incomplete) |
+| `apps/api/src/dam.test.ts` (17) | HTTP via `inject`, simulation | `/v1/dam/*`: every activity line opens a receipt, the 20% followed to The Big DAM, same-ticker tokens kept apart, resumable launch without a second token, and no changing route outside the demo |
+| `apps/web/e2e/dam.spec.ts` (21) | browser against `pnpm demo` | The DAM.FUN visitor journey: home, search, map and list, launch and resume, a dam's tabs, receipts and their trail, replay, flow figures, race, calendar, old addresses, keyboard, missing things, API not answering, no wallet, and no sideways scrolling at 390, 768 and 1440 px |
 
 ```bash
 pnpm test                                    # everything except e2e
@@ -53,15 +56,13 @@ Fixtures live in `packages/blockchain/src/testing` and are never imported by pro
 ## End-to-end in a browser
 
 ```bash
-pnpm --filter @holderflow/testing run dev-db                  # terminal 1
-export DATABASE_URL=… NEXT_PUBLIC_SOLANA_NETWORK=localnet
-pnpm --filter @holderflow/testing run local-pipeline
-pnpm --filter @holderflow/api start &                         # needs REDIS_URL, SOLANA_RPC_URL, SESSION_SECRET
-pnpm --filter @holderflow/web build && pnpm --filter @holderflow/web start &
-PLAYWRIGHT_CHANNEL=chrome pnpm --filter @holderflow/web run e2e
+pnpm demo -- --fresh --build                 # terminal 1: simulation API on :4000, the site on :3000
+PLAYWRIGHT_CHANNEL=chrome pnpm demo:e2e      # terminal 2
 ```
 
-The browser tests do not sign anything. Automating connect → register → fund → distribute → pause → resume in a browser needs a test wallet injected through the Wallet Standard; that is not built. The same sequence is covered by `apps/api/src/api.test.ts` and `packages/engine/src/engine.test.ts`.
+The browser tests run against the simulation, so they need no database, RPC endpoint or wallet, and sign nothing. They reset the simulation to its fixed test data when they start. They replaced the browser tests of the pages that the DAM.FUN site no longer has (the enrolled-recipient home page, leaderboard, network graph and wallet lookup); the API and engine tests of those features are unchanged.
+
+Signing in a browser (connect, launch on Pump, lock fees) is not automated: it needs a test wallet injected through the Wallet Standard, which is not built. The same sequences are covered by `apps/api/src/api.test.ts` and `packages/engine/src/engine.test.ts`.
 
 ## Containers
 

@@ -17,3 +17,37 @@ Short log for the rebuild of Igloo into DAM.FUN. Newest entry last. On resume: r
 
 ## Decisions
 
+1. **A separate, pure engine.** `@holderflow/dam` has no I/O and does not touch the Igloo round runner. The Igloo engine, its tables, seeds, program ids and API routes are unchanged, so nothing that runs today behaves differently.
+2. **Event log, not counters.** The ledger is a projection of append-only events with unique keys; jobs are versioned and guarded by a per-mint lease. Duplicates, restarts and two workers cannot count twice.
+3. **80/20 for new launches only.** `CENTRAL_FEE_SHARE_BPS` defaults to 2,000 (was 3,000). Splits already locked are read from the chain and shown as they are (`Legacy split 70/30`). No job re-divides what Pump has paid.
+4. **A section is a verified permanent LP lock.** Counted only when the engine can prove it (LP burned). A time lock is shown with its date, an unreadable one as "Lock unverified", a failed one as "Lock pending"; none of them adds a log. Buybacks, burns, unlocked liquidity and the Reservoir are separate lines and are never drawn as logs.
+5. **Buyback before liquidity in a cycle**, because a deposit changes the pool the buyback was planned against. Liquidity runs when no buy order can move.
+6. **Level-2 values, liquidity-level thresholds and buyback limits are defaults in code**, named as test starting values (`split.ts`, `regime.ts`, `buyback.ts`, `runner.ts`).
+7. **Execution is off.** `executionEnabled: false`, `mainnetExecution: false`. The real API serves `/v1/dam/*` read-only; routes that change anything exist only in the demo server.
+8. **Tokens from before DAM** are projected read-only from the existing tables (`LegacyDamSource`, engine `IGLOO_LEGACY`). Igloo blocks are kept apart from DAM sections.
+9. **No new token, mint, wallet, team fee or extra split.** DAM.FUN is a brand; the main token keeps its mint and its real name. No partnership with Pump is claimed anywhere.
+10. **Design.** Paper `#F5F1E5`, pine ink `#192E27`, river `#397E91`, timber `#90532F`, signal `#F36B2B`. Bricolage Grotesque for the wordmark and headings, Figtree for text, tabular figures for numbers. One ink line, flat fills, small corners, hard-edged buttons. All artwork is drawn in `art.tsx` and exported as SVG.
+11. **Old addresses redirect** (`/explore`, `/my-village`, `/central`, `/blueprint`, `/coin/...`). Temporary redirects until the domain is decided.
+12. **Pages for the enrolled and holders recipient modes were removed from the site** (leaderboard, network graph, wallet lookup, analytics, enroll). The live mode is burn. Their API routes and engine code are untouched; their addresses lead to the River.
+13. **Followers are kept.** My Dams reads the same browser storage key as My Village.
+14. **The old browser tests were replaced, not edited to pass.** `apps/web/e2e/public.spec.ts` tested the removed pages; `apps/web/e2e/dam.spec.ts` (21 tests) covers the new site. No unit or integration test was weakened or removed.
+15. **Prettier was not applied.** The repository has no Prettier configuration and its existing files do not pass `prettier --check`; applying it would rewrite files this work did not touch. Lint is the style gate and passes.
+
+## Files
+
+- New: `packages/dam/**`, `packages/engine/src/dam.ts` (+ test), `packages/database/prisma/migrations/20261227000000_dam/`, `apps/api/src/routes/dam.ts`, `apps/api/src/demo.ts`, `apps/api/src/dam.test.ts`, `scripts/demo.mjs`, `apps/web/src/components/dam/**`, `apps/web/src/lib/dam*.ts`, `apps/web/src/lib/server-dam.ts`, the pages under `apps/web/src/app/{river,my-dams,dam,big-dam,race,how-it-works,brand}`, `apps/web/public/brand/*.svg`, `apps/web/e2e/dam.spec.ts`, `docs/DAM.md`, `docs/screenshots/`.
+- Changed: `packages/database/prisma/schema.prisma` (five models appended), `packages/config/src/{index,branding}.ts`, `packages/ui/src/{styles.css,variants.ts}`, `apps/api/src/app.ts`, `apps/web/next.config.ts`, the launch and register pages, the docs pages, `apps/admin` wording, `.env.example`, `README.md`.
+- Removed from the site: the Igloo pages and components listed under decision 12 and their snow and ice artwork.
+
+## Last passed check (2026-12-27)
+
+- `pnpm typecheck`: 18 of 18 packages.
+- `pnpm lint`: 17 of 17 packages.
+- `pnpm test`: 477 tests in 10 packages (366 before this work; 84 engine, 10 PostgreSQL store, 17 API routes added).
+- `pnpm build`: passes.
+- Browser tests against `pnpm demo -- --build`: 21 of 21.
+- Screenshots at 390, 768 and 1440 px in `docs/screenshots/`.
+
+## Next step
+
+The five missing pieces in [DAM.md](./DAM.md), starting with the real `DamChain` adapter and the signer intents for the liquidity deposit and the LP burn, on devnet.

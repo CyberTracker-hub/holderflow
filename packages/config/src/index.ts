@@ -140,11 +140,16 @@ const EnvSchema = z.object({
   MAIN_TOKEN_MINT: optionalString,
   /**
    * Share of each other coin's creator fees that the "lock fees" button sends to the central
-   * vault, in basis points (3000 = 30%; the coin's own vault gets the rest). 0: no central
-   * share, every coin routes 100% to its own vault. While this is above 0 and the central
-   * vault does not exist yet, the button refuses to lock anything, because a lock is permanent.
+   * vault (The Big DAM), in basis points. DAM's fixed split for new launches is 2000 (20%; the
+   * token's own dam gets 80%). 0: no central share, every coin routes 100% to its own vault.
+   * While this is above 0 and the central vault does not exist yet, the button refuses to lock
+   * anything, because a lock is permanent.
+   *
+   * The default was 3000 (Igloo's 70/30) before the DAM rebuild. A split that is already locked
+   * on-chain is not affected by this value: it only decides what the next lock writes. A
+   * deployment that sets the variable explicitly keeps its own value.
    */
-  CENTRAL_FEE_SHARE_BPS: z.coerce.number().int().min(0).max(9_000).default(3_000),
+  CENTRAL_FEE_SHARE_BPS: z.coerce.number().int().min(0).max(9_000).default(2_000),
   DEMO_MODE: bool,
 
 

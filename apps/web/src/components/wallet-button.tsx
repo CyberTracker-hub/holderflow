@@ -68,14 +68,14 @@ export function WalletButton() {
     <>
       {address ? (
         <div className="relative" ref={menuRef}>
-          <Button variant="secondary" size={BURNS ? "md" : "sm"} className={BURNS ? "h-10 px-3 text-sm md:h-12 md:px-6 md:text-lg" : undefined} onClick={() => setMenu((open) => !open)} aria-haspopup="menu" aria-expanded={menu}>
-            <span className={`size-2 rounded-full ${signedIn ? "bg-flow" : "bg-muted"}`} aria-hidden />
+          <Button variant="secondary" size="md" className="h-11 px-3 text-sm sm:px-4 sm:text-base" onClick={() => setMenu((open) => !open)} aria-haspopup="menu" aria-expanded={menu}>
+            <span className={`size-2 rounded-full ${signedIn ? "bg-river" : "bg-line"}`} aria-hidden />
             <span className="tabular">{shortAddress(address)}</span>
             <ChevronDown className="size-3.5" aria-hidden />
           </Button>
           {menu && (
-            <div role="menu" className="absolute right-0 z-50 mt-2 w-64 rounded-lg border border-line bg-surface p-1.5 shadow-2xl shadow-sky/20">
-              <p className="px-2.5 pt-1.5 pb-2 text-xs text-muted">{signedIn ? "Signed in. You can manage your campaigns." : "Connected. Sign in to manage campaigns."}</p>
+            <div role="menu" className="absolute right-0 z-50 mt-2 w-64 rounded-lg border-2 border-pine bg-surface p-1.5 shadow-[4px_4px_0_0_var(--color-pine)]">
+              <p className="px-2.5 pt-1.5 pb-2 text-xs text-muted">{signedIn ? "Signed in. You can manage your dams." : "Connected. Sign in to manage your dams."}</p>
               {!signedIn && (
                 <button role="menuitem" disabled={busy} onClick={() => run(session.signIn)} className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-ink-2">
                   <ShieldCheck className="size-4 text-flow" aria-hidden /> Sign in with wallet
@@ -109,12 +109,15 @@ export function WalletButton() {
           )}
         </div>
       ) : (
-        <Button size={BURNS ? "md" : "sm"} className={BURNS ? "h-10 px-4 text-sm font-bold md:h-14 md:px-8 md:text-lg" : undefined} onClick={() => setPicker(true)} loading={connecting}>
-          <Wallet className="size-4" aria-hidden /> Connect wallet
+        <Button variant="secondary" size="md" className="h-11 px-3 text-sm sm:px-4 sm:text-base" onClick={() => setPicker(true)} loading={connecting}>
+          <Wallet className="size-4" aria-hidden />
+          <span>
+            Connect<span className="max-[26rem]:sr-only"> wallet</span>
+          </span>
         </Button>
       )}
 
-      <dialog ref={dialogRef} onClose={() => setPicker(false)} className="m-auto w-[min(26rem,calc(100vw-2rem))] rounded-lg border border-line bg-surface p-0 text-text backdrop:bg-black/70">
+      <dialog ref={dialogRef} onClose={() => setPicker(false)} className="m-auto w-[min(26rem,calc(100vw-2rem))] rounded-lg border-2 border-pine bg-surface p-0 text-text backdrop:bg-pine/60">
         <div className="flex items-center justify-between border-b border-line px-5 py-4">
           <h2 className="text-lg">Connect a wallet</h2>
           <button onClick={() => setPicker(false)} aria-label="Close" className="text-muted hover:text-text">

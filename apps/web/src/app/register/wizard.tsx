@@ -161,7 +161,7 @@ function SettingsForm({ value, onChange, problems }: { value: CampaignSettingsIn
 function VaultStep({ registered, mint }: { registered: Registered; mint: string }) {
   const [qr, setQr] = useState<string | null>(null);
   useEffect(() => {
-    QRCode.toDataURL(registered.vaultAddress, { margin: 1, width: 180, color: { dark: "#07090d", light: "#f4f7fa" } }).then(setQr).catch(() => setQr(null));
+    QRCode.toDataURL(registered.vaultAddress, { margin: 1, width: 180, color: { dark: "#192E27", light: "#F5F1E5" } }).then(setQr).catch(() => setQr(null));
   }, [registered.vaultAddress]);
   // Asked often while the lock is the thing being waited for, so the page moves on by itself once it has landed.
   const live = useQuery({ queryKey: ["token", mint], queryFn: () => api<CampaignDetail>(`/v1/tokens/${mint}`), refetchInterval: 8_000 });
@@ -172,14 +172,14 @@ function VaultStep({ registered, mint }: { registered: Registered; mint: string 
   // What the lock sends when the vault holds less than `below`: 0.01 SOL, or 0.03 SOL for a paired coin.
   const VAULT_STARTER_LAMPORTS = BigInt(c?.vaultStarter?.lamports ?? "10000000");
   const hasStarter = balance !== null && balance >= BigInt(c?.vaultStarter?.below ?? "5000000");
-  // The lock can only be made here while the coin is on its curve and the central vault exists. Otherwise there is nothing to wait for on this page.
+  // The lock can only be made here while the coin is on its curve and The Big DAM exists. Otherwise there is nothing to wait for on this page.
   const cannotLockHere = Boolean(c?.bondingCurve?.migrated) || Boolean(c?.feePlan?.notReady) || routing.status === "FEE_SHARING_WITHOUT_VAULT" || routing.status === "NOT_PUMP";
   const mayContinue = !BURNS || locked || cannotLockHere;
   const split = CENTRAL_SHARE_BPS > 0 && !(MAIN_TOKEN_MINT && mint === MAIN_TOKEN_MINT);
   return (
     <div className="grid gap-6">
       <Notice tone="good" title="Campaign registered">
-        Your campaign exists and has its own vault. {BURNS ? (locked ? "Its creator fees are locked. You are done here." : "One thing is left: lock the creator fees, below.") : "Nothing happens until SOL arrives in it."}
+        Your token has its dam account (called its vault below). {BURNS ? (locked ? "Its creator fees are locked. You are done here." : "One thing is left: lock the creator fees, below.") : "Nothing happens until SOL arrives in it."}
       </Notice>
 
       {BURNS && (
@@ -187,7 +187,7 @@ function VaultStep({ registered, mint }: { registered: Registered; mint: string 
           <h3 className="text-xl">{locked ? "Creator fees are locked" : "Last step: lock the creator fees"}</h3>
           {locked ? (
             <p className="mt-2 text-sm">
-              <StatusBadge status="ACTIVE" /> {fmtBps(routing.vaultShareBps)} of this coin&apos;s creator fees go to this vault{split ? `, ${fmtBps(CENTRAL_SHARE_BPS)} to the central igloo` : ""}. Pump.fun has locked the split.
+              <StatusBadge status="ACTIVE" /> {fmtBps(routing.vaultShareBps)} of this coin&apos;s creator fees go to this vault{split ? `, ${fmtBps(CENTRAL_SHARE_BPS)} to The Big DAM` : ""}. Pump.fun has locked the split.
             </p>
           ) : (
             <>
@@ -229,7 +229,7 @@ function VaultStep({ registered, mint }: { registered: Registered; mint: string 
       <Panel className="p-5">
         <h3 className="text-lg">Route creator fees to the vault</h3>
         <p className="mt-3 text-sm text-muted">
-          The quick way: on <Link href={`/coin/${mint}`} className="text-sky hover:underline">your campaign page</Link>, press “Lock 100% of creator fees to the vault” and approve it in your wallet. That sends every creator fee of this coin to the vault, permanently. It works while the coin is still on its bonding curve.
+          The quick way: on <Link href={`/dam/${mint}/manage`} className="text-sky hover:underline">your dam's controls</Link>, press “Lock 100% of creator fees to the vault” and approve it in your wallet. That sends every creator fee of this coin to the vault, permanently. It works while the coin is still on its bonding curve.
         </p>
         <p className="mt-3 text-sm text-muted">Or do it on Pump.fun yourself, for example to give the vault less than 100%:</p>
         <ol className="mt-3 grid list-decimal gap-2 pl-5 text-sm text-muted">
@@ -245,12 +245,12 @@ function VaultStep({ registered, mint }: { registered: Registered; mint: string 
       )}
       <div className="grid justify-items-start gap-2">
         {mayContinue ? (
-          <Link href={`/coin/${mint}`} className={buttonStyles({})}>
-            Open your coin&apos;s page
+          <Link href={`/dam/${mint}`} className={buttonStyles({})}>
+            Open your token&apos;s dam
           </Link>
         ) : (
           <>
-            <Button disabled>Open your coin&apos;s page</Button>
+            <Button disabled>Open your token&apos;s dam</Button>
             <p className="text-sm text-muted">Lock the creator fees first. This button opens as soon as the lock is confirmed, usually within a minute of signing.</p>
           </>
         )}
@@ -345,8 +345,8 @@ export function RegisterWizard({ initialMint }: { initialMint: string }) {
                   <Notice tone="bad" title="This token cannot be registered">
                     <ul className="list-disc pl-4">{p.blocking.map((b) => <li key={b}>{b}</li>)}</ul>
                     {p.existingCampaignId && (
-                      <Link href={`/coin/${w.mint}`} className="mt-2 inline-block text-sky hover:underline">
-                        Open the existing campaign
+                      <Link href={`/dam/${w.mint}`} className="mt-2 inline-block text-sky hover:underline">
+                        Open its dam
                       </Link>
                     )}
                   </Notice>
@@ -413,7 +413,7 @@ export function RegisterWizard({ initialMint }: { initialMint: string }) {
             {BURNS ? <Row label="What is bought">Burned. All of it when the price is at or above the previous purchase; half now and half at the next seal when it is below</Row> : PAYS_HOLDERS ? <Row label="Who receives">Every holder of the token except you, in proportion to its balance, in every round</Row> : <Row label="Each recipient receives at least">{w.settings.minValuePerRecipientSol} SOL of tokens</Row>}
             <Row label="Price impact / slippage limits">{`${fmtBps(w.settings.maxPriceImpactBps)} / ${fmtBps(w.settings.slippageBps)}`}</Row>
             <Row label="Protocol fee taken from the vault">None. 100% of vault funds go to purchases and the costs below.</Row>
-            {BURNS && CENTRAL_SHARE_BPS > 0 && <Row label="Creator fees, once you lock them">{MAIN_TOKEN_MINT && w.mint === MAIN_TOKEN_MINT ? "100% to this vault, which is the central igloo" : `${fmtBps(10_000 - CENTRAL_SHARE_BPS)} to this coin's vault, ${fmtBps(CENTRAL_SHARE_BPS)} to the central igloo. Permanent`}</Row>}
+            {BURNS && CENTRAL_SHARE_BPS > 0 && <Row label="Creator fees, once you lock them">{MAIN_TOKEN_MINT && w.mint === MAIN_TOKEN_MINT ? "100% to this vault, which is The Big DAM" : `${fmtBps(10_000 - CENTRAL_SHARE_BPS)} to this coin's vault, ${fmtBps(CENTRAL_SHARE_BPS)} to The Big DAM. Permanent`}</Row>}
             <Row label="Costs paid from the vault">{BURNS ? "Network fees for collecting, buying and burning" : PAYS_HOLDERS ? "Network fees. Holders already have a token account, so rent is rarely needed" : "Network fees, and about 0.002 SOL rent per new recipient token account"}</Row>
             <Row label="Kept in the vault as operating reserve">0.02 SOL</Row>
             <Row label="Taking SOL back out of the vault">{CREATOR_REFUNDS ? "Only by closing the campaign, which is final: what is left is sent to your creator wallet" : BURNS ? "Not possible. The campaign cannot be closed, and what enters the vault is only ever spent on buying this token, which is then burned" : "Not possible. The campaign cannot be closed, and what enters the vault is only ever spent on buying this token and delivering it"}</Row>
@@ -444,7 +444,7 @@ export function RegisterWizard({ initialMint }: { initialMint: string }) {
               </Notice>
             </div>
           )}
-          <Nav back={() => w.set({ step: 3 })} next={() => register.mutate()} nextLabel="Sign and register campaign" disabled={!w.accepted || !address} loading={register.isPending} />
+          <Nav back={() => w.set({ step: 3 })} next={() => register.mutate()} nextLabel="Sign and register this token" disabled={!w.accepted || !address} loading={register.isPending} />
         </Panel>
       )}
 
