@@ -23,6 +23,7 @@ The engine can also hand what it buys to enrolled wallets or to holders (`RECIPI
 | [docs/DAM-STATUS.md](./docs/DAM-STATUS.md) | Working log of the rebuild: decisions, files, last passed check |
 | [docs/DAM-V2-STATUS.md](./docs/DAM-V2-STATUS.md) | DAM V2 (Explorer, Terminal, Intelligence, Shield, Rewards, Connect): what exists per module, what is simulated, what is missing |
 | [docs/DAM-V2-XLAYER.md](./docs/DAM-V2-XLAYER.md) | DAM V2 on X Layer with OKB: the same modules on Flap's contracts, trading from the visitor's own wallet, what is simulated, and what to check on the chain first |
+| [docs/VERCEL.md](./docs/VERCEL.md) | Running the X Layer site on Vercel with the register in Supabase: what runs where, the settings, the limits |
 | [docs/API-V2.md](./docs/API-V2.md) | The read API: routes, example answers, paging, limits, errors |
 | [LANSERING.md](./LANSERING.md) | Step-by-step launch guide for the operator (Norwegian) |
 | [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) | What works, what is unverified, what is missing |

@@ -18,10 +18,12 @@ COPY pnpm-lock.yaml pnpm-workspace.yaml package.json turbo.json tsconfig.base.js
 COPY packages/config ./packages/config
 COPY packages/core ./packages/core
 COPY packages/dam ./packages/dam
+COPY packages/shield ./packages/shield
 COPY packages/types ./packages/types
 COPY packages/ui ./packages/ui
 COPY packages/ui-igloo ./packages/ui-igloo
 COPY packages/xlayer ./packages/xlayer
+COPY packages/xlayer-api ./packages/xlayer-api
 COPY apps/${APP} ./apps/${APP}
 # The package store is kept on the build machine between builds (see Dockerfile.service).
 RUN --mount=type=cache,id=holderflow-pnpm-store,target=/pnpm/store \

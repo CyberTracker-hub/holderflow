@@ -323,11 +323,11 @@ export function XTokenPage({ address }: { address: string }) {
         ) : (
           <>
             <p className="mt-2 max-w-[66ch]">The split is in the transaction that created the token. This site read it from X Layer before it listed the token; you can read the same thing yourself. The figures above are asked from the token and its tax processor each time, and are not stored here.</p>
-            <ul className="mt-4 flex flex-wrap gap-3">
+            <ul className="mt-4 flex flex-wrap gap-3 [&>li]:max-w-full">
               <li><a href={explorerTx(t.txHash)} target="_blank" rel="noreferrer" className={buttonStyles({ variant: "secondary" })}>The launch transaction</a></li>
               <li><a href={explorerAddress(t.address)} target="_blank" rel="noreferrer" className={buttonStyles({ variant: "secondary" })}>The token on the explorer</a></li>
               {config.data?.bigDam && <li><a href={explorerAddress(config.data.bigDam)} target="_blank" rel="noreferrer" className={buttonStyles({ variant: "secondary" })}>The Big DAM&apos;s address</a></li>}
-              <li><a href={explorerAddress(DEAD_ADDRESS)} target="_blank" rel="noreferrer" className={buttonStyles({ variant: "secondary" })}>The dead address that holds the LP tokens</a></li>
+              <li><a href={explorerAddress(DEAD_ADDRESS)} target="_blank" rel="noreferrer" className={`${buttonStyles({ variant: "secondary" })} h-auto min-h-11 max-w-full py-2 text-left whitespace-normal`}>The dead address that holds the LP tokens</a></li>
             </ul>
           </>
         )}

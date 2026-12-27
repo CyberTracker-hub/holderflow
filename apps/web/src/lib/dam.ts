@@ -1,7 +1,7 @@
 import { formatUnits } from "@holderflow/core";
 import type { BigDamDto, CalendarDayDto, DamDetailDto, DamSummaryDto, EventLineDto, RaceDto, ReceiptDto, ReplayDto, StrategyComparisonDto } from "@holderflow/dam/dto";
 import { useQuery } from "@tanstack/react-query";
-import { NETWORK, api } from "./api";
+import { NETWORK, XLAYER_ONLY, api } from "./api";
 
 export type { BigDamDto, CalendarDayDto, DamDetailDto, DamSummaryDto, EventLineDto, RaceDto, ReceiptDto, ReplayDto, StrategyComparisonDto };
 
@@ -24,7 +24,8 @@ export const MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 /** Which environment the API is: the local simulation, or a deployment's own data. Unknown until it answers. */
 export function useDamStatus() {
-  return useQuery({ queryKey: ["dam", "status"], queryFn: () => api<DamStatus>("/v1/dam/status"), staleTime: 60_000, retry: 1 });
+  // An X Layer-only deployment has no Solana API to ask.
+  return useQuery({ queryKey: ["dam", "status"], queryFn: () => api<DamStatus>("/v1/dam/status"), staleTime: 60_000, retry: 1, enabled: !XLAYER_ONLY });
 }
 
 export const useRiver = (search = "") => useQuery({ queryKey: ["dam", "river", search], queryFn: () => api<{ items: DamSummaryDto[]; total: number; asOf: string }>(`/v1/dam/river${search ? `?search=${encodeURIComponent(search)}` : ""}`), refetchInterval: 30_000, placeholderData: (previous) => previous });

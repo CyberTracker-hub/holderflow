@@ -35,7 +35,8 @@
     "recharts": "^3.2.0",
     "zod": "^4.1.12",
     "zustand": "^5.0.8",
-    "@holderflow/xlayer": "workspace:*"
+    "@holderflow/xlayer": "workspace:*",
+    "@holderflow/xlayer-api": "workspace:*"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.0",

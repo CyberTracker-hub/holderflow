@@ -1,4 +1,10 @@
-export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
+/**
+ * True for a deployment that is X Layer only: no Solana section, and the X Layer API served by
+ * the site itself on the same domain (see src/app/v1/x). Set at build time.
+ */
+export const XLAYER_ONLY = process.env.NEXT_PUBLIC_XLAYER_ONLY === "1";
+/** Where the API is. Empty means this site's own domain. */
+export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? (XLAYER_ONLY ? "" : "http://localhost:4000");
 export const NETWORK = process.env.NEXT_PUBLIC_SOLANA_NETWORK ?? "devnet";
 /**
  * How this deployment chooses recipients (RECIPIENT_MODE on the server): true when every holder

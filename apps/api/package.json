@@ -29,6 +29,7 @@
     "@holderflow/shield": "workspace:*",
     "@holderflow/types": "workspace:*",
     "@holderflow/xlayer": "workspace:*",
+    "@holderflow/xlayer-api": "workspace:*",
     "@solana/web3.js": "^1.98.4",
     "bullmq": "^5.61.0",
     "fastify": "^5.6.1",
