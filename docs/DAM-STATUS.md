@@ -47,6 +47,9 @@ Short log for the rebuild of Igloo into DAM.FUN. Newest entry last. On resume: r
 - `pnpm build`: passes.
 - Browser tests against `pnpm demo -- --build`: 21 of 21.
 - Screenshots at 390, 768 and 1440 px in `docs/screenshots/`.
+- A one-minute walkthrough of the demo in `docs/screenshots/walkthrough.mp4` (simulated data only).
+- Clean start: a fresh clone of this branch with no `.env`, then `pnpm install` and `pnpm demo`, serves the site and the simulation API.
+- Secrets: the staged changes were searched for keys, tokens and key-shaped strings; none found. No `.env`, key file or demo state file is committed.
 
 ## Next step
 
