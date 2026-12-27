@@ -11,12 +11,13 @@ RUN corepack enable && corepack prepare pnpm@10.28.0 --activate
 WORKDIR /repo
 ARG APP
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json turbo.json tsconfig.base.json ./
-# Only what a website is made of: its own app and the four shared packages it imports (the same
-# four as `transpilePackages` in its next.config.ts). A change anywhere else in the repository
+# Only what a website is made of: its own app and the shared packages it imports (the same
+# ones as `transpilePackages` in its next.config.ts). A change anywhere else in the repository
 # leaves this image untouched, so it is not rebuilt. If a website starts importing another
 # workspace package, add it here: the build stops with "module not found" until it is.
 COPY packages/config ./packages/config
 COPY packages/core ./packages/core
+COPY packages/dam ./packages/dam
 COPY packages/types ./packages/types
 COPY packages/ui ./packages/ui
 COPY apps/${APP} ./apps/${APP}
@@ -32,8 +33,9 @@ ARG NEXT_PUBLIC_CREATOR_REFUNDS=false
 ARG NEXT_PUBLIC_MAIN_TOKEN_MINT=
 ARG NEXT_PUBLIC_CENTRAL_FEE_SHARE_BPS=2000
 ARG NEXT_PUBLIC_VERIFY_RPC_URLS=
-ARG NEXT_PUBLIC_BRAND_NAME=IGLOO
-ARG NEXT_PUBLIC_BRAND_TICKER=IGLOO
+# Empty: the site's own defaults (DAM.FUN, and no ticker: there is no token called DAM).
+ARG NEXT_PUBLIC_BRAND_NAME=
+ARG NEXT_PUBLIC_BRAND_TICKER=
 ENV NEXT_PUBLIC_APP_URL=${NEXT_PUBLIC_APP_URL} \
     NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} \
     NEXT_PUBLIC_SOLANA_NETWORK=${NEXT_PUBLIC_SOLANA_NETWORK} \
