@@ -1,8 +1,8 @@
 # DAM.FUN V2 on X Layer: status
 
-The owner's decision after V2 was built on Solana: the product is on **X Layer, with OKB**. This is V2 rebuilt there, on the same local branch `dam-v2`. The Solana V2 is untouched and still under **Solana** in the menu.
+The owner's decision after V2 was built on Solana: the product is on **X Layer, with OKB**. This is V2 rebuilt there, on the same branch `dam-v2`. The Solana V2 is untouched and still under **Solana** in the menu.
 
-**Nothing here is deployed or pushed. Nothing was run against X Layer: this sandbox cannot reach its RPC endpoint. No transaction was sent and no key was used.** Everything below is tested on the local simulation and against a scripted chain that answers in the encoding Flap's published interfaces describe.
+**Nothing here is deployed. Nothing was run against X Layer: this sandbox cannot reach its RPC endpoint. No transaction was sent and no key was used.** Everything below is tested on the local simulation and against a scripted chain that answers in the encoding Flap's published interfaces describe.
 
 ## Try it
 
@@ -67,7 +67,7 @@ These are the things a test against a scripted chain cannot show. Each needs one
 ## Decisions for the owner
 
 1. **The four checks above**, on X Layer, with a small amount, before the Terminal is offered to anyone.
-2. **The Big DAM: decided, both.** Its share buys the main token and burns it, and adds liquidity to it. The site says so, and says that no contract enforces it. Still open: how much goes to each (the site says "not fixed"), and the main token itself, which is not launched. After launching it, set `XLAYER_MAIN_TOKEN_ADDRESS`.
+2. **The Big DAM: decided, both.** Its share buys the main token and burns it, and adds liquidity to it. The site says so, and says that no contract enforces it. Half to each (decided the same night); the site states it as DAM.FUN's own rule. Still open: the main token itself, which is not launched. After launching it, set `XLAYER_MAIN_TOKEN_ADDRESS`.
 3. **Holders and a burn-by-burn timeline** need an indexer on X Layer. Worth building only if the Terminal is going to be the place people trade.
 4. **A Shield key and Rewards**: same open questions as on Solana.
-5. **Push.** The branch is local. Say so and it goes to GitHub as `dam-v2`.
+5. **Push: done.** The owner said yes; the branch is on GitHub as `dam-v2`. `main` is untouched and nothing is deployed.

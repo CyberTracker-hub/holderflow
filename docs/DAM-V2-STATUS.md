@@ -1,6 +1,6 @@
 # DAM.FUN V2: status
 
-Working log for the V2 assignment (`DAM-FUN-V2.md`). Local branch `dam-v2`, cut from `dam-fun-rebuild` at `7a9a50f`. **Nothing here is deployed, pushed or run against a real chain. No real transaction was sent and no key was used.**
+Working log for the V2 assignment (`DAM-FUN-V2.md`). Branch `dam-v2`, cut from `dam-fun-rebuild` at `7a9a50f`; local while it was built, and put on GitHub later the same night when the owner asked for it. **Nothing here is deployed or run against a real chain. No real transaction was sent and no key was used.**
 
 **Later the same night the owner chose X Layer, and V2 was rebuilt there. That part is in [`DAM-V2-XLAYER.md`](./DAM-V2-XLAYER.md), with the newest check results. This file is the Solana V2, which is unchanged.**
 
@@ -49,7 +49,7 @@ V2 is built on the Solana side of the site, as the assignment says ("do not swit
 6. Market data, trading, rewards and Shield answer "not available" with the concrete reason on a real deployment, never with made-up figures.
 7. The simulated tape moves around the price a quote is given at, so chart, trades and trade panel agree.
 8. The demo's "next lock" control also resets the lock's attempts, as an operator would to retry: only the lock is retried, never the deposit.
-9. Nothing was pushed. The assignment says a local branch and no public publishing, and the repository is public.
+9. Nothing was pushed during the assignment: it says a local branch and no public publishing, and the repository is public. The owner later asked for the branch on GitHub, and it was pushed then.
 
 ## Known oddities in the test data
 
@@ -77,4 +77,4 @@ V2 is built on the Solana side of the site, as the assignment says ("do not swit
 3. **Trading from the site.** Building and testing a swap for a visitor's wallet is its own piece of work, with its own review.
 4. **A Shield key.** Where it is kept, who may sign with it, and whether an off-chain attestation is worth shipping without enforcement.
 5. **Rewards.** Whether to offer them at all, and what funds a pot.
-6. **Push.** The branch is local. Say so and it goes to GitHub as `dam-v2`.
+6. **Push: done**, at the owner's word. `main` is untouched.

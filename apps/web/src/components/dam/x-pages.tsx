@@ -26,7 +26,7 @@ export function Split() {
   const rows: Array<[string, bigint, string, string]> = [
     ["Burned", parts.burn, "bg-timber", "That share of the tax is burned."],
     ["Liquidity, for good", parts.liquidity, "bg-river", "Added to the token's pool. The LP tokens go to the dead address, so nobody can take the liquidity out."],
-    ["The Big DAM", parts.bigDam, "bg-signal", "Paid to The Big DAM, DAM.FUN's own address. It is for buying and burning DAM.FUN's main token and adding liquidity to it."],
+    ["The Big DAM", parts.bigDam, "bg-signal", "Paid to The Big DAM, DAM.FUN's own address. Half is for buying and burning DAM.FUN's main token, half for adding liquidity to it."],
   ];
   return (
     <section className="sheet p-6" aria-label="Where the tax goes">
@@ -222,8 +222,8 @@ export function BigDamCard() {
       </div>
       <p className="mt-2 max-w-[66ch]">The Big DAM is DAM.FUN&apos;s own address on X Layer. Every token launched here is created with it as the receiver of 20% of the tax that is left after Flap&apos;s fee. That is the only thing DAM.FUN is paid.</p>
       <h3 className="mt-5 text-lg">What it is for</h3>
-      <p className="mt-1 max-w-[66ch]">The OKB it receives is for DAM.FUN&apos;s main token: to buy that token and burn it, and to add liquidity to it. {d?.mainToken ? "" : "The main token has not been launched yet, so none of this has happened so far."}</p>
-      <p className="mt-2 max-w-[66ch] text-sm text-muted">No contract makes The Big DAM do this. It is an address DAM.FUN controls, and each purchase, burn and liquidity addition is a transaction DAM.FUN sends from it. How much goes to burning and how much to liquidity is not fixed.{d && !d.simulated ? " Everything the address does is public on the explorer, at the address below." : ""}</p>
+      <p className="mt-1 max-w-[66ch]">The OKB it receives is for DAM.FUN&apos;s main token. Half is for buying that token and burning it. The other half is for adding liquidity to it. {d?.mainToken ? "" : "The main token has not been launched yet, so none of this has happened so far."}</p>
+      <p className="mt-2 max-w-[66ch] text-sm text-muted">No contract makes The Big DAM do this. It is an address DAM.FUN controls, and each purchase, burn and liquidity addition is a transaction DAM.FUN sends from it. The half-and-half rule is DAM.FUN&apos;s own, and nothing on the chain holds it to it.{d && !d.simulated ? " Everything the address does is public on the explorer, at the address below." : ""}</p>
       {dam.isLoading ? (
         <div className="mt-4 h-16 animate-pulse rounded-lg bg-paper-2" aria-busy />
       ) : !d ? (
