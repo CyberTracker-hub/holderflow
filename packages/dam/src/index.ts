@@ -12,4 +12,5 @@ export * from "./intelligence";
 export * from "./rewards";
 export * from "./connect";
 export * from "./explorer";
+export * from "./fairLaunch";
 export type * from "./dto";

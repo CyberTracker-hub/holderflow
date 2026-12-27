@@ -21,13 +21,14 @@ const LINKS: ReadonlyArray<readonly [string, string]> = [
 ];
 const SOLANA_LINKS: ReadonlyArray<readonly [string, string]> = [
   ["/river", "River"],
+  ["/explorer", "Explorer"],
   ["/my-dams", "My Dams"],
   ["/race", "The Race"],
   ["/big-dam", "The Big DAM"],
   ["/how-it-works", "How a dam is built"],
   ["/launch", "Launch on Solana"],
 ];
-const SOLANA_PATHS = ["/solana", "/river", "/dam", "/my-dams", "/race", "/big-dam", "/how-it-works", "/launch", "/register", "/creator", "/docs"];
+const SOLANA_PATHS = ["/solana", "/river", "/dam", "/my-dams", "/race", "/big-dam", "/how-it-works", "/launch", "/register", "/creator", "/docs", "/explorer", "/verify", "/connect", "/simulator", "/wallet"];
 const under = (pathname: string, href: string) => pathname === href || pathname.startsWith(`${href}/`);
 export const inSolanaSection = (pathname: string) => SOLANA_PATHS.some((href) => under(pathname, href));
 
@@ -148,8 +149,8 @@ export function DamChrome() {
 export function DamFooter() {
   const groups: Array<[string, Array<[string, string]>]> = [
     ["X Layer", [["/", "Tokens launched here"], ["/x/launch", "Launch a token"], ["/x/how-it-works", "How it works"], ["/x/how-it-works#big-dam", "The Big DAM"]]],
-    ["Solana dams", [["/solana", "Overview"], ["/river", "The River"], ["/race", "The Race"], ["/how-it-works", "How a dam is built"], ["/launch", "Launch on Solana"], ["/register", "Register an existing token"]]],
-    ["Reference", [["/docs", "Solana documentation"], ["/docs/fees", "Where the Solana fees go"], ["/docs/risks", "Risk disclosures"], ["/brand", "Brand and artwork"]]],
+    ["Solana dams", [["/solana", "Overview"], ["/river", "The River"], ["/explorer", "Explorer"], ["/race", "The Race"], ["/how-it-works", "How a dam is built"], ["/launch", "Launch on Solana"], ["/register", "Register an existing token"]]],
+    ["Tools", [["/verify", "Verify launch"], ["/connect", "Connect existing token"], ["/simulator", "Market Simulator"], ["/wallet", "My wallet"], ["/docs", "Solana documentation"], ["/docs/risks", "Risk disclosures"], ["/brand", "Brand and artwork"]]],
   ];
   return (
     <footer className="mt-24 border-t-2 border-pine bg-paper-2">

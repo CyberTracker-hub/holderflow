@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { projectBuy, projectSell, type PoolReserves } from "./amm";
 import { classifyConnect, type ConnectEvidence } from "./connect";
 import { searchExplorer } from "./explorer";
+import { simulateFairLaunch } from "./fairLaunch";
 import { PRICE_SCALE, depthLadder, executionAnalytics, healthScore, priceE12, simulateMarket, twapE12 } from "./intelligence";
 import { projectLedger } from "./ledger";
 import { REGIME_DEFAULTS, decideRegime, type ImpactObservation } from "./regime";
@@ -432,5 +433,27 @@ describe("the simulated market tape", () => {
     expect(holders.filter((h) => h.excluded).map((h) => h.label).sort()).toEqual(["Burned", "Pool", "This token's dam"]);
     expect(holders.find((h) => h.label === "Creator")).toMatchObject({ address: "Creator1", excluded: false });
     for (let i = 1; i < holders.length; i++) expect(holders[i - 1]!.balance >= holders[i]!.balance).toBe(true);
+  });
+});
+
+describe("the fair launch model", () => {
+  const T = 1_000_000n;
+  const sale = { forSale: 1_000n * T, pricePerToken: 1_000n, decimals: 6, capPerAddress: 300n * T };
+
+  it("fills at one price, holds every address to the limit across all its orders, and sets nothing aside", () => {
+    const r = simulateFairLaunch({ ...sale, orders: [{ buyer: "A", tokens: 200n * T }, { buyer: "A", tokens: 200n * T }, { buyer: "B", tokens: 300n * T }, { buyer: "C", tokens: 500n * T }, { buyer: "D", tokens: 500n * T }, { buyer: "E", tokens: 1n }] });
+    expect(r.fills.map((f) => [f.buyer, Number(f.filled / T), f.reason])).toEqual([["A", 200, "FILLED"], ["A", 100, "CAPPED"], ["B", 300, "FILLED"], ["C", 300, "CAPPED"], ["D", 100, "SOLD_OUT"], ["E", 0, "SOLD_OUT"]]);
+    expect(r).toMatchObject({ sold: 1_000n * T, unsold: 0n, buyers: 4, preAllocated: 0n, minBuyersToSellOut: 4n, raised: 1_000_000n });
+    // Everyone paid the same price per token.
+    for (const f of r.fills.filter((x) => x.filled > 0n)) expect(f.paid * T).toBe(f.filled * sale.pricePerToken);
+  });
+
+  it("rounds a fraction of a token up, never sells more than is offered, and refuses a sale with no price or no limit", () => {
+    const r = simulateFairLaunch({ ...sale, orders: [{ buyer: "A", tokens: 1n }, { buyer: "B", tokens: -5n }] });
+    expect(r.fills[0]).toMatchObject({ filled: 1n, paid: 1n });
+    expect(r.fills[1]).toMatchObject({ filled: 0n, reason: "NOTHING" });
+    expect(r.sold + r.unsold).toBe(sale.forSale);
+    expect(() => simulateFairLaunch({ ...sale, pricePerToken: 0n, orders: [] })).toThrow();
+    expect(() => simulateFairLaunch({ ...sale, capPerAddress: 0n, orders: [] })).toThrow();
   });
 });

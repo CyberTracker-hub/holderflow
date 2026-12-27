@@ -1,5 +1,6 @@
 "use client";
 
+import { ModePicker, ModePreview, type LaunchMode } from "./v2/launch-modes";
 import { buttonStyles } from "@holderflow/ui/variants";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
@@ -78,6 +79,8 @@ function SimulatedLaunch() {
   const [saved, setSaved] = useState<Saved | null>(null);
   const [ready, setReady] = useState(false);
   const [form, setForm] = useState({ name: "", symbol: "" });
+  const [mode, setMode] = useState<LaunchMode>("STANDARD");
+  const [firstBuy, setFirstBuy] = useState("");
   const [understood, setUnderstood] = useState(false);
 
   useEffect(() => {
@@ -149,6 +152,7 @@ function SimulatedLaunch() {
         </div>
         <p className="mt-3 max-w-[52ch] text-lg">This is the simulation: no wallet, nothing signed, nothing created on any chain. The steps and what they mean are the same as on a real launch.</p>
 
+        {!stage && <ModePicker mode={mode} onChange={setMode} />}
         <ol className="mt-8">
           <Step n={1} title="Create the token" state={stage ? "done" : "now"}>
             {stage ? (
@@ -229,6 +233,7 @@ function SimulatedLaunch() {
       <div>
         <h2 className="mb-3 text-2xl">What you are setting up</h2>
         <Preview symbol={symbol} simulated />
+        {!stage && <ModePreview mode={mode} firstBuy={firstBuy} onFirstBuy={setFirstBuy} />}
       </div>
     </div>
   );

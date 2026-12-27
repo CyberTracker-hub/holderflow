@@ -81,6 +81,20 @@ function DemoControls({ dam }: { dam: DamDetailDto }) {
       await refresh();
     },
   });
+  const [lock, setLock] = useState<"BURN" | "FAIL" | "TIMED" | "UNVERIFIED" | null>(null);
+  const lockAs = useMutation({
+    mutationFn: async (behaviour: "BURN" | "FAIL" | "TIMED" | "UNVERIFIED") => {
+      const before = dam.sectionList.map((s) => s.id);
+      await api(`/v1/dam/demo/tokens/${dam.mint}/lock`, { method: "POST", body: { behaviour } });
+      const after = await api<DamDetailDto>(`/v1/dam/tokens/${dam.mint}`);
+      return after.sectionList.find((s) => !before.includes(s.id))?.id ?? null;
+    },
+    onSuccess: async (built, behaviour) => {
+      setLock(behaviour);
+      await refresh();
+      if (built) router.replace(`${pathname}?built=${built}`, { scroll: false });
+    },
+  });
   if (dam.engine !== "DAM") return null;
   if (dam.stage !== "ACTIVE") {
     return (
@@ -114,6 +128,22 @@ function DemoControls({ dam }: { dam: DamDetailDto }) {
             ] as const
           ).map(([id, label]) => (
             <button key={id} onClick={() => change.mutate(id)} disabled={change.isPending} aria-pressed={scenario === id} className={`h-10 rounded-md border-2 border-pine px-3 text-sm font-semibold ${scenario === id ? "bg-pine text-paper" : "bg-surface hover:bg-paper-2"}`}>
+              {label}
+            </button>
+          ))}
+        </fieldset>
+        <fieldset className="flex flex-wrap items-center gap-2">
+          <legend className="sr-only">How the next LP lock turns out</legend>
+          <span className="text-sm font-semibold">The next lock</span>
+          {(
+            [
+              ["BURN", "Is confirmed"],
+              ["FAIL", "Fails"],
+              ["TIMED", "Has an end date"],
+              ["UNVERIFIED", "Cannot be verified"],
+            ] as const
+          ).map(([id, label]) => (
+            <button key={id} onClick={() => lockAs.mutate(id)} disabled={lockAs.isPending} aria-pressed={lock === id} className={`h-10 rounded-md border-2 border-pine px-3 text-sm font-semibold ${lock === id ? "bg-pine text-paper" : "bg-surface hover:bg-paper-2"}`}>
               {label}
             </button>
           ))}

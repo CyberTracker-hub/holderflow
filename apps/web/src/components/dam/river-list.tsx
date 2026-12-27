@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useDeferredValue, useState } from "react";
 import { LP_STATUS_TEXT, STAGE_TEXT, ago, fmtQuote, fmtSummary, shortMint, ticker, useRiver } from "@/lib/dam";
 import { useNow } from "@/lib/hooks";
+import { useMarkets } from "@/lib/v2";
 import { Beaver } from "./art";
 import { Chip, FollowButton, MiniDam, SimStamp, SplitBadge, TokenMark } from "./bits";
 
@@ -82,7 +83,25 @@ export function RiverList({ limit, heading = true, only }: { limit?: number; hea
   const river = useRiver(deferred);
   const now = useNow(30_000);
   const all = river.data?.items ?? [];
-  const items = (only ? all.filter((d) => only.includes(d.mint)) : all).slice(0, limit ?? 500);
+  const markets = useMarkets();
+  const market = new Map((markets.data?.items ?? []).map((m) => [m.mint, m]));
+  const filters = !heading && !only && markets.data?.available === true;
+  const [creator, setCreator] = useState("");
+  const [stage, setStage] = useState<"ALL" | "NEAR" | "MIGRATED">("ALL");
+  const [sort, setSort] = useState<"DEFAULT" | "VOLUME" | "PROGRESS" | "LIQUIDITY">("DEFAULT");
+  let shown = only ? all.filter((d) => only.includes(d.mint)) : all;
+  if (filters) {
+    const needle = creator.trim().toLowerCase();
+    if (needle) shown = shown.filter((d) => (market.get(d.mint)?.creator ?? "").toLowerCase().includes(needle));
+    // Near migration: on the curve and at least four fifths of the way.
+    if (stage === "NEAR") shown = shown.filter((d) => market.get(d.mint)?.migrated === false && (market.get(d.mint)?.progressBps ?? 0) >= 8_000);
+    if (stage === "MIGRATED") shown = shown.filter((d) => market.get(d.mint)?.migrated === true);
+    const big = (v: string | null | undefined) => BigInt(v ?? "0");
+    if (sort === "VOLUME") shown = [...shown].sort((a, b) => (big(market.get(b.mint)?.volume24h) > big(market.get(a.mint)?.volume24h) ? 1 : -1));
+    if (sort === "LIQUIDITY") shown = [...shown].sort((a, b) => (big(market.get(b.mint)?.liquidity) > big(market.get(a.mint)?.liquidity) ? 1 : -1));
+    if (sort === "PROGRESS") shown = [...shown].sort((a, b) => (market.get(b.mint)?.progressBps ?? 0) - (market.get(a.mint)?.progressBps ?? 0));
+  }
+  const items = shown.slice(0, limit ?? 500);
   return (
     <section aria-label="Dams">
       {heading && (
@@ -97,6 +116,37 @@ export function RiverList({ limit, heading = true, only }: { limit?: number; hea
       {!heading && !only && (
         <div className="mb-3">
           <SearchBox value={search} onChange={setSearch} id="river-search" />
+        </div>
+      )}
+      {filters && (
+        <div className="mb-3 flex flex-wrap items-end gap-x-4 gap-y-2" aria-label="Market filters">
+          <label className="grid gap-1 text-sm">
+            <span className="font-semibold">Creator</span>
+            <input value={creator} onChange={(e) => setCreator(e.target.value)} placeholder="Creator address" autoComplete="off" spellCheck={false} className="tabular h-10 w-56 max-w-full rounded-md border-2 border-pine bg-surface px-3" />
+          </label>
+          <div className="flex gap-1" role="group" aria-label="Migration">
+            {(
+              [
+                ["ALL", "All"],
+                ["NEAR", "Near migration"],
+                ["MIGRATED", "Migrated"],
+              ] as const
+            ).map(([id, label]) => (
+              <button key={id} type="button" aria-pressed={stage === id} onClick={() => setStage(id)} className={`h-10 rounded-md border-2 border-pine px-3 text-sm font-semibold ${stage === id ? "bg-pine text-paper" : "bg-surface hover:bg-paper-2"}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <label className="grid gap-1 text-sm">
+            <span className="font-semibold">Sort by</span>
+            <select value={sort} onChange={(e) => setSort(e.target.value as typeof sort)} className="h-10 rounded-md border-2 border-pine bg-surface px-2 font-semibold">
+              <option value="DEFAULT">Latest event</option>
+              <option value="VOLUME">Volume, 24 hours</option>
+              <option value="PROGRESS">Progress to migration</option>
+              <option value="LIQUIDITY">Liquidity</option>
+            </select>
+          </label>
+          <span className="text-xs text-muted">Market figures are a simulated tape.</span>
         </div>
       )}
       {river.isLoading ? (
@@ -120,7 +170,7 @@ export function RiverList({ limit, heading = true, only }: { limit?: number; hea
         <div className="sheet flex flex-wrap items-center gap-5 p-6">
           <Beaver pose="swim" className="h-20 w-auto" />
           <div>
-            <p className="display text-xl">{deferred ? `No dam matches "${deferred}"` : only ? "You are not following any dam yet" : "No dams yet"}</p>
+            <p className="display text-xl">{deferred ? `No dam matches "${deferred}"` : only ? "You are not following any dam yet" : filters && (creator.trim() || stage !== "ALL") ? "No dam matches these filters" : "No dams yet"}</p>
             <p className="mt-1 max-w-[52ch] text-sm text-muted">{deferred ? "Search looks at names, tickers and mint addresses. Two tokens can share a ticker; the mint address never repeats." : only ? "Press the star on any dam to keep it here. The list stays in this browser." : "The first token launched here builds the first one."}</p>
           </div>
         </div>

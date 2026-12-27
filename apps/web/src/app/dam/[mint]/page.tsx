@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
-import { TokenDam } from "@/components/dam/token-dam";
+import { TokenShell } from "@/components/dam/v2/token-shell";
 import { MINT_RE } from "@/lib/dam";
 import { fetchDam } from "@/lib/server-dam";
 
@@ -21,7 +21,7 @@ export default async function Page({ params }: { params: Promise<{ mint: string 
   if (!MINT_RE.test(mint)) notFound();
   return (
     <Suspense>
-      <TokenDam mint={mint} />
+      <TokenShell mint={mint} />
     </Suspense>
   );
 }

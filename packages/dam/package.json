@@ -9,7 +9,8 @@
     "./dto": "./src/dto.ts",
     "./split": "./src/split.ts",
     "./buyback": "./src/buyback.ts",
-    "./liquidity": "./src/liquidity.ts"
+    "./liquidity": "./src/liquidity.ts",
+    "./fairLaunch": "./src/fairLaunch.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
