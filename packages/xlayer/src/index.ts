@@ -15,7 +15,7 @@
  * github.com/flap-sh/FlapVaultExample and the launch skill in github.com/flap-sh/flap-skills.
  * The addresses are from docs.flap.sh, "Deployed Contract Addresses", X Layer.
  */
-import { decodeEventLog, decodeFunctionData, encodeFunctionData, getAddress, getContractAddress, isAddress, keccak256, toBytes, zeroAddress, zeroHash, type Address, type Hex } from "viem";
+import { decodeEventLog, decodeFunctionData, decodeFunctionResult, encodeFunctionData, getAddress, getContractAddress, isAddress, keccak256, toBytes, zeroAddress, zeroHash, type Address, type Hex } from "viem";
 
 export const XLAYER = {
   id: 196,
@@ -47,8 +47,10 @@ export const FLAP = {
 } as const;
 
 /**
- * The DAM split of a token's trading tax, in basis points of the tax. It is written into the
- * token when it is created and cannot be changed afterwards.
+ * The DAM split of a token's trading tax, in basis points of what is left of the tax after Flap's
+ * own fee. It is written into the token when it is created. Neither the creator nor DAM.FUN can
+ * change it afterwards; Flap's Portal administrators can change the address that receives The Big
+ * DAM's share (`setTokenBeneficiary`, `updateTaxTokenAddresses` in Flap's IPortal.sol).
  */
 export const DAM_SPLIT = {
   /** To The Big DAM (Flap: `mktBps`, paid to the beneficiary). */
@@ -330,3 +332,137 @@ export const explorerTx = (hash: string): string => `${XLAYER.explorer}/tx/${has
 export const explorerAddress = (address: string): string => `${XLAYER.explorer}/address/${address}`;
 /** The token's own page on Flap, where it is traded. */
 export const flapTokenUrl = (token: string): string => `https://flap.sh/token/${token}?chain=xlayer`;
+
+
+// --- What a launched token says about itself -----------------------------------------------
+
+const view = <const O extends readonly unknown[]>(name: string, outputs: O) => ({ type: "function", name, stateMutability: "view", inputs: [], outputs }) as const;
+
+/** The parts of Flap's IFlapTaxTokenV3 this site reads. */
+export const TAX_TOKEN_ABI = [
+  view("totalSupply", [{ type: "uint256" }]),
+  { type: "function", name: "balanceOf", stateMutability: "view", inputs: [{ name: "owner", type: "address" }], outputs: [{ type: "uint256" }] },
+  view("buyTaxRate", [{ type: "uint16" }]),
+  view("sellTaxRate", [{ type: "uint16" }]),
+  view("taxProcessor", [{ type: "address" }]),
+  view("state", [{ type: "uint8" }]),
+] as const;
+
+/** The parts of Flap's ITaxProcessor this site reads: who is paid, in what shares, and the running totals. */
+export const TAX_PROCESSOR_ABI = [
+  view("marketAddress", [{ type: "address" }]),
+  view("feeConfig", [
+    {
+      type: "tuple",
+      components: [
+        { name: "marketBps", type: "uint16" },
+        { name: "deflationBps", type: "uint16" },
+        { name: "lpBps", type: "uint16" },
+        { name: "dividendBps", type: "uint16" },
+        { name: "feeRate", type: "uint16" },
+        { name: "isWeth", type: "bool" },
+      ],
+    },
+  ]),
+  view("totalQuoteSentToMarketing", [{ type: "uint256" }]),
+  view("marketQuoteBalance", [{ type: "uint256" }]),
+  view("totalQuoteAddedToLiquidity", [{ type: "uint256" }]),
+  view("totalTokenAddedToLiquidity", [{ type: "uint256" }]),
+  view("lpQuoteBalance", [{ type: "uint256" }]),
+] as const;
+
+/** Flap's PoolState, in the order IFlapTaxTokenV3 declares it. */
+export const POOL_STATES = ["BONDING_CURVE", "MIGRATING", "TAX_ENFORCED_ANTI_FARMER", "TAX_ENFORCED", "TAX_FREE"] as const;
+export type PoolState = (typeof POOL_STATES)[number];
+
+/** One read-only call to a contract: the return data, as the chain gave it. */
+export type EthCall = (to: Address, data: Hex) => Promise<Hex>;
+
+/**
+ * What a token and its tax processor answered when asked. Every field is its own call; a field is
+ * null when that call failed or made no sense, so one missing answer never hides the others and
+ * nothing is filled in by guessing.
+ */
+export interface TokenFacts {
+  supply: bigint | null;
+  /** Tokens held by the dead address. */
+  dead: bigint | null;
+  state: PoolState | null;
+  taxRate: { buy: number; sell: number } | null;
+  processor: Address | null;
+  /** Who is paid The Big DAM's share right now. Flap's administrators can change it after launch. */
+  receiver: Address | null;
+  /** The shares the tax processor works to, and Flap's own fee rate, both as the processor reports them. */
+  split: { bigDamBps: number; burnBps: number; liquidityBps: number; dividendBps: number; flapFeeBps: number; paidInOkb: boolean } | null;
+  /** Paid out to the receiver so far, and what is waiting to be paid. */
+  sentToReceiver: bigint | null;
+  waitingForReceiver: bigint | null;
+  /** Added to the token's pool so far: the paired currency and the tokens. And what is waiting. */
+  liquidityQuote: bigint | null;
+  liquidityTokens: bigint | null;
+  waitingForLiquidity: bigint | null;
+}
+
+async function ask(call: EthCall, to: Address, abi: readonly unknown[], functionName: string, args: readonly unknown[] = []): Promise<unknown> {
+  try {
+    const out = await call(to, encodeFunctionData({ abi, functionName, args } as never));
+    if (!out || out === "0x") return null;
+    return decodeFunctionResult({ abi, functionName, data: out } as never);
+  } catch {
+    return null;
+  }
+}
+const amount = (value: unknown): bigint | null => (typeof value === "bigint" ? value : null);
+const count = (value: unknown): number | null => (typeof value === "number" || typeof value === "bigint" ? Number(value) : null);
+const address = (value: unknown): Address | null => (typeof value === "string" && isAddress(value) && value !== zeroAddress ? getAddress(value) : null);
+
+/** Asks a launched token and its tax processor what they hold, whom they pay and what they have paid. */
+export async function readTokenFacts(call: EthCall, token: string): Promise<TokenFacts> {
+  if (!isAddress(token)) throw new LaunchError("Not an X Layer address.");
+  const at = getAddress(token);
+  const [supply, dead, buy, sell, state, processor] = await Promise.all([
+    ask(call, at, TAX_TOKEN_ABI, "totalSupply"),
+    ask(call, at, TAX_TOKEN_ABI, "balanceOf", [DEAD_ADDRESS]),
+    ask(call, at, TAX_TOKEN_ABI, "buyTaxRate"),
+    ask(call, at, TAX_TOKEN_ABI, "sellTaxRate"),
+    ask(call, at, TAX_TOKEN_ABI, "state"),
+    ask(call, at, TAX_TOKEN_ABI, "taxProcessor"),
+  ]);
+  const p = address(processor);
+  const none = [null, null, null, null, null, null, null] as const;
+  const [receiver, config, sent, waiting, lpQuote, lpTokens, lpWaiting] = p
+    ? await Promise.all([
+        ask(call, p, TAX_PROCESSOR_ABI, "marketAddress"),
+        ask(call, p, TAX_PROCESSOR_ABI, "feeConfig"),
+        ask(call, p, TAX_PROCESSOR_ABI, "totalQuoteSentToMarketing"),
+        ask(call, p, TAX_PROCESSOR_ABI, "marketQuoteBalance"),
+        ask(call, p, TAX_PROCESSOR_ABI, "totalQuoteAddedToLiquidity"),
+        ask(call, p, TAX_PROCESSOR_ABI, "totalTokenAddedToLiquidity"),
+        ask(call, p, TAX_PROCESSOR_ABI, "lpQuoteBalance"),
+      ])
+    : none;
+  const c = config as { marketBps?: unknown; deflationBps?: unknown; lpBps?: unknown; dividendBps?: unknown; feeRate?: unknown; isWeth?: unknown } | null;
+  const buyRate = count(buy);
+  const sellRate = count(sell);
+  const stateIndex = count(state);
+  return {
+    supply: amount(supply),
+    dead: amount(dead),
+    state: stateIndex === null ? null : (POOL_STATES[stateIndex] ?? null),
+    taxRate: buyRate === null || sellRate === null ? null : { buy: buyRate, sell: sellRate },
+    processor: p,
+    receiver: address(receiver),
+    split:
+      c && count(c.marketBps) !== null && count(c.deflationBps) !== null && count(c.lpBps) !== null && count(c.dividendBps) !== null && count(c.feeRate) !== null
+        ? { bigDamBps: count(c.marketBps)!, burnBps: count(c.deflationBps)!, liquidityBps: count(c.lpBps)!, dividendBps: count(c.dividendBps)!, flapFeeBps: count(c.feeRate)!, paidInOkb: c.isWeth === true }
+        : null,
+    sentToReceiver: amount(sent),
+    waitingForReceiver: amount(waiting),
+    liquidityQuote: amount(lpQuote),
+    liquidityTokens: amount(lpTokens),
+    waitingForLiquidity: amount(lpWaiting),
+  };
+}
+
+/** True when a read found nothing at all: the chain did not answer, or there is no token at the address. */
+export const factsAreEmpty = (facts: TokenFacts): boolean => Object.values(facts).every((value) => value === null);

@@ -109,7 +109,7 @@ export function XLaunch() {
         <div>
           <h1 className="text-5xl md:text-6xl">Launch on X Layer</h1>
           <p className="mt-3 max-w-[62ch] text-lg">
-            The token is created on Flap, in one transaction from your own wallet. A tax on each trade builds its dam: {percent(DAM_SPLIT.burnBps)} of the tax is burned, {percent(DAM_SPLIT.liquidityBps)} is added as liquidity that nobody can take out, and {percent(DAM_SPLIT.bigDamBps)} goes to The Big DAM.
+            The token is created on Flap, in one transaction from your own wallet. A tax on each trade builds its dam. Flap takes its own fee from the tax first; of the rest, {percent(DAM_SPLIT.burnBps)} is burned, {percent(DAM_SPLIT.liquidityBps)} is added as liquidity that nobody can take out, and {percent(DAM_SPLIT.bigDamBps)} goes to The Big DAM.
           </p>
           {simulated && <SimStamp className="mt-3" />}
         </div>
@@ -156,7 +156,7 @@ export function XLaunch() {
               ["Its address will be", stage.address],
               ["Created by", `your wallet ${shortAddress(stage.account)}, on Flap's contract ${shortAddress(cfg?.portal ?? "")}`],
               ["Tax on each buy and sell", percent(stage.params.buyTaxRate)],
-              ["Of that tax", `${percent(stage.params.deflationBps)} burned, ${percent(stage.params.lpBps)} to liquidity (LP tokens to the dead address), ${percent(stage.params.mktBps)} to The Big DAM ${shortAddress(stage.params.beneficiary)}`],
+              ["Of that tax, after Flap's fee", `${percent(stage.params.deflationBps)} burned, ${percent(stage.params.lpBps)} to liquidity (LP tokens to the dead address), ${percent(stage.params.mktBps)} to The Big DAM ${shortAddress(stage.params.beneficiary)}`],
               ["Your first buy", stage.params.quoteAmt === 0n ? "none" : `${form.firstBuy} OKB, in the same transaction`],
               ["Network fee", `about ${stage.gas.toLocaleString("en-US")} gas, paid in OKB; your wallet shows the price`],
             ].map(([label, value]) => (
@@ -167,7 +167,7 @@ export function XLaunch() {
             ))}
           </dl>
           <p className="max-w-[70ch]">
-            This cannot be undone or changed afterwards: not the token, not the tax, not the split. Flap's contracts carry it out; DAM.FUN holds no key and cannot step in. The launch was tried against X Layer a moment ago and would have gone through.
+            This cannot be undone. The token, the tax and the split are written in when the token is created, and neither you nor DAM.FUN can change them afterwards. Flap&apos;s contracts carry it out: Flap takes its own fee from the tax before the split, and Flap&apos;s administrators can change the address that receives The Big DAM&apos;s share. DAM.FUN holds no key and cannot step in. The launch was tried against X Layer a moment ago and would have gone through.
           </p>
           <label className="flex items-start gap-3">
             <input type="checkbox" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} className="mt-1 size-5 accent-[#192E27]" />
@@ -222,7 +222,7 @@ export function XLaunch() {
               ))}
             </div>
             <p className="text-sm text-muted">
-              Of every {percent(form.taxRate)}: {percent(DAM_SPLIT.burnBps)} is burned, {percent(DAM_SPLIT.liquidityBps)} becomes permanent liquidity, {percent(DAM_SPLIT.bigDamBps)} goes to The Big DAM. Nothing of it is paid to you.
+              Of every {percent(form.taxRate)}, Flap takes its own fee first. Of the rest: {percent(DAM_SPLIT.burnBps)} is burned, {percent(DAM_SPLIT.liquidityBps)} becomes permanent liquidity, {percent(DAM_SPLIT.bigDamBps)} goes to The Big DAM. Nothing of it is paid to you.
             </p>
           </fieldset>
           <label className="grid gap-1.5 sm:max-w-xs">

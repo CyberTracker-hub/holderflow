@@ -14,7 +14,7 @@ import { registerAdminRoutes } from "./routes/admin";
 import { registerAuthRoutes } from "./routes/auth";
 import { registerCampaignRoutes } from "./routes/campaigns";
 import { registerDamRoutes } from "./routes/dam";
-import { registerXLayerRoutes, rpcLanded, uploadToFlap, type XLayerToken } from "./routes/xlayer";
+import { registerXLayerRoutes, rpcLanded, rpcReads, uploadToFlap, type XLayerToken } from "./routes/xlayer";
 import { allowedOrigins, registerEventRoutes } from "./routes/events";
 import { registerLaunchRoutes } from "./routes/launch";
 import { registerPublicRoutes } from "./routes/public";
@@ -109,6 +109,7 @@ export async function buildApp(deps: ApiDeps): Promise<FastifyInstance> {
       },
     },
     landed: rpcLanded(deps.env.XLAYER_RPC_URL),
+    ...rpcReads(deps.env.XLAYER_RPC_URL),
     upload: (input) => uploadToFlap(input),
     now: () => deps.ctx.now().getTime(),
   });

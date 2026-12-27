@@ -1,8 +1,6 @@
-import type { Metadata } from "next";
-import { XHome } from "@/components/dam/x-pages";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = { title: "X Layer", description: "Launch a token on X Layer through Flap with the DAM split: burned, permanent liquidity, and The Big DAM." };
-
+/** X Layer is the front page now. The address this page had keeps working. */
 export default function Page() {
-  return <XHome />;
+  redirect("/");
 }

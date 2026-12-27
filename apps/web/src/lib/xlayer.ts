@@ -32,6 +32,44 @@ export const useXConfig = () => useQuery({ queryKey: ["x", "config"], queryFn: (
 export const useXTokens = () => useQuery({ queryKey: ["x", "tokens"], queryFn: () => api<{ items: XToken[] }>("/v1/x/tokens"), refetchInterval: 30_000 });
 export const useXToken = (address: string) => useQuery({ queryKey: ["x", "token", address.toLowerCase()], queryFn: () => api<XToken>(`/v1/x/tokens/${address}`), enabled: /^0x[0-9a-fA-F]{40}$/.test(address), retry: false });
 
+/** A listed token's figures as its own contracts answered on X Layer. A null field is one that could not be read. */
+export interface XChain {
+  address: string;
+  simulated: boolean;
+  readAtMs: number;
+  supplyWei: string | null;
+  deadWei: string | null;
+  state: "BONDING_CURVE" | "MIGRATING" | "TAX_ENFORCED_ANTI_FARMER" | "TAX_ENFORCED" | "TAX_FREE" | null;
+  taxRate: { buy: number; sell: number } | null;
+  processor: string | null;
+  receiver: string | null;
+  receiverIsBigDam: boolean | null;
+  split: { bigDamBps: number; burnBps: number; liquidityBps: number; dividendBps: number; flapFeeBps: number; paidInOkb: boolean } | null;
+  sentToReceiverWei: string | null;
+  waitingForReceiverWei: string | null;
+  liquidityQuoteWei: string | null;
+  liquidityTokensWei: string | null;
+  waitingForLiquidityWei: string | null;
+}
+export interface XBigDam {
+  address: string;
+  simulated: boolean;
+  balanceWei: string | null;
+  readAtMs: number;
+  tokens: number;
+}
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+export const useXChain = (address: string) => useQuery({ queryKey: ["x", "chain", address.toLowerCase()], queryFn: () => api<XChain>(`/v1/x/tokens/${address}/chain`), enabled: ADDRESS.test(address), retry: false, refetchInterval: 60_000 });
+export const useXBigDam = () => useQuery({ queryKey: ["x", "big-dam"], queryFn: () => api<XBigDam>("/v1/x/big-dam"), retry: false, refetchInterval: 60_000 });
+
+export const POOL_STATE_LABEL: Record<NonNullable<XChain["state"]>, string> = {
+  BONDING_CURVE: "On Flap's bonding curve",
+  MIGRATING: "Moving to the exchange",
+  TAX_ENFORCED_ANTI_FARMER: "On the exchange, first days: tax on every pool",
+  TAX_ENFORCED: "On the exchange",
+  TAX_FREE: "The tax has ended",
+};
+
 export const shortAddress = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
 export const percent = (bps: number) => `${bps / 100}%`;
 

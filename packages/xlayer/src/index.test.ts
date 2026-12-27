@@ -1,6 +1,6 @@
-import { encodeAbiParameters, encodeEventTopics, encodeFunctionData, keccak256, toBytes, zeroAddress, type Hex } from "viem";
+import { decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodeFunctionData, encodeFunctionResult, getAddress, keccak256, toBytes, zeroAddress, type Address, type Hex } from "viem";
 import { describe, expect, it } from "vitest";
-import { DAM_SPLIT, DEAD_ADDRESS, FLAP, FLAP_XLAYER, LaunchError, PORTAL_ABI, TAX_DURATION_SECONDS, buildLaunchParams, launchTransaction, predictTokenAddress, saltSeed, searchSalt, splitTax, verifyLaunch, type LandedTransaction, type LaunchParams } from "./index";
+import { DAM_SPLIT, DEAD_ADDRESS, FLAP, FLAP_XLAYER, LaunchError, PORTAL_ABI, TAX_DURATION_SECONDS, TAX_PROCESSOR_ABI, TAX_TOKEN_ABI, buildLaunchParams, factsAreEmpty, readTokenFacts, type EthCall, launchTransaction, predictTokenAddress, saltSeed, searchSalt, splitTax, verifyLaunch, type LandedTransaction, type LaunchParams } from "./index";
 
 /**
  * The launch on X Layer, without a chain: what the creator is asked to sign, the salt Flap
@@ -161,5 +161,83 @@ describe("the split of a tax", () => {
     expect(splitTax(1n)).toEqual({ bigDam: 0n, burn: 0n, liquidity: 1n });
     expect(() => splitTax(-1n)).toThrow();
     expect(keccak256(toBytes("x"))).toMatch(/^0x[0-9a-f]{64}$/);
+  });
+});
+
+
+describe("what a launched token says about itself", () => {
+  const TOKEN = "0x00000000000000000000000000000000aaaa7777" as Address;
+  const PROCESSOR = getAddress("0x00000000000000000000000000000000bbbb0001");
+  const RECEIVER = "0x1111111111111111111111111111111111111111" as Address;
+  type Answers = Record<string, unknown>;
+
+  /** A chain that answers from a table, encoded the way a node would return it. A missing entry reverts. */
+  const chain = (contracts: Record<string, { abi: readonly unknown[]; answers: Answers }>): EthCall => async (to, data) => {
+    const contract = contracts[to.toLowerCase()];
+    if (!contract) return "0x";
+    const { functionName, args } = decodeFunctionData({ abi: contract.abi, data } as never) as { functionName: string; args?: readonly unknown[] };
+    const key = functionName === "balanceOf" ? `balanceOf:${String(args?.[0]).toLowerCase()}` : functionName;
+    if (!(key in contract.answers)) throw new Error("execution reverted");
+    return encodeFunctionResult({ abi: contract.abi, functionName, result: contract.answers[key] } as never);
+  };
+  const token: Answers = { totalSupply: 990_000_000n * 10n ** 18n, [`balanceOf:${DEAD_ADDRESS.toLowerCase()}`]: 4_000_000n * 10n ** 18n, buyTaxRate: 500, sellTaxRate: 500, state: 3, taxProcessor: PROCESSOR };
+  const processor: Answers = {
+    marketAddress: RECEIVER,
+    feeConfig: { marketBps: 2_000, deflationBps: 4_000, lpBps: 4_000, dividendBps: 0, feeRate: 600, isWeth: true },
+    totalQuoteSentToMarketing: 7n * 10n ** 18n,
+    marketQuoteBalance: 10n ** 17n,
+    totalQuoteAddedToLiquidity: 14n * 10n ** 18n,
+    totalTokenAddedToLiquidity: 2_500_000n * 10n ** 18n,
+    lpQuoteBalance: 3n * 10n ** 17n,
+  };
+  const both = (t: Answers = token, p: Answers = processor) => chain({ [TOKEN.toLowerCase()]: { abi: TAX_TOKEN_ABI, answers: t }, [PROCESSOR.toLowerCase()]: { abi: TAX_PROCESSOR_ABI, answers: p } });
+
+  it("reads supply, the dead address, the tax, the state, the receiver, the shares and the totals", async () => {
+    const facts = await readTokenFacts(both(), TOKEN);
+    expect(facts).toEqual({
+      supply: 990_000_000n * 10n ** 18n,
+      dead: 4_000_000n * 10n ** 18n,
+      state: "TAX_ENFORCED",
+      taxRate: { buy: 500, sell: 500 },
+      processor: PROCESSOR,
+      receiver: RECEIVER,
+      split: { bigDamBps: 2_000, burnBps: 4_000, liquidityBps: 4_000, dividendBps: 0, flapFeeBps: 600, paidInOkb: true },
+      sentToReceiver: 7n * 10n ** 18n,
+      waitingForReceiver: 10n ** 17n,
+      liquidityQuote: 14n * 10n ** 18n,
+      liquidityTokens: 2_500_000n * 10n ** 18n,
+      waitingForLiquidity: 3n * 10n ** 17n,
+    });
+    expect(factsAreEmpty(facts)).toBe(false);
+    // The shares the processor reports are the ones a DAM launch asks for.
+    expect([facts.split!.bigDamBps, facts.split!.burnBps, facts.split!.liquidityBps]).toEqual([DAM_SPLIT.bigDamBps, DAM_SPLIT.burnBps, DAM_SPLIT.liquidityBps]);
+  });
+
+  it("reports a receiver other than the one a token was launched with as it is", async () => {
+    const moved = "0x9999999999999999999999999999999999999999" as Address;
+    expect((await readTokenFacts(both(token, { ...processor, marketAddress: moved }), TOKEN)).receiver).toBe(moved);
+  });
+
+  it("leaves out only what could not be read, and guesses nothing", async () => {
+    const { totalQuoteSentToMarketing: _sent, feeConfig: _config, ...partial } = processor;
+    const facts = await readTokenFacts(both({ ...token, state: 9 }, partial), TOKEN);
+    expect(facts.sentToReceiver).toBeNull();
+    expect(facts.split).toBeNull();
+    expect(facts.state).toBeNull();
+    expect(facts.receiver).toBe(RECEIVER);
+    expect(facts.liquidityQuote).toBe(14n * 10n ** 18n);
+    // No tax processor: nothing about the tax is known, and the token's own figures still are.
+    const { taxProcessor: _none, ...bare } = token;
+    const alone = await readTokenFacts(both(bare), TOKEN);
+    expect(alone.processor).toBeNull();
+    expect(alone.receiver).toBeNull();
+    expect(alone.sentToReceiver).toBeNull();
+    expect(alone.supply).toBe(990_000_000n * 10n ** 18n);
+  });
+
+  it("is empty when the chain does not answer or there is no contract at the address", async () => {
+    expect(factsAreEmpty(await readTokenFacts(async () => "0x", TOKEN))).toBe(true);
+    expect(factsAreEmpty(await readTokenFacts(async () => Promise.reject(new Error("fetch failed")), TOKEN))).toBe(true);
+    await expect(readTokenFacts(both(), "not-an-address")).rejects.toThrow(LaunchError);
   });
 });

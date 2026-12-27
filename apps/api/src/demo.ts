@@ -91,6 +91,22 @@ registerXLayerRoutes(app, {
   },
   // The demo cannot see a chain, so a real transaction hash is never found here.
   landed: async () => null,
+  // A simulated token has never been traded: a full supply, nothing burned, nothing paid. Flap's own fee is not known here and is not made up.
+  facts: async (token) => ({
+    supply: 1_000_000_000n * 10n ** 18n,
+    dead: 0n,
+    state: "BONDING_CURVE",
+    taxRate: { buy: token.taxBuyBps, sell: token.taxSellBps },
+    processor: null,
+    receiver: SIM_BIG_DAM,
+    split: null,
+    sentToReceiver: 0n,
+    waitingForReceiver: 0n,
+    liquidityQuote: 0n,
+    liquidityTokens: 0n,
+    waitingForLiquidity: 0n,
+  }),
+  balance: async () => 0n,
   upload: async () => "simulated-metadata",
   now: () => Date.now(),
 });
@@ -134,7 +150,11 @@ registerDamRoutes(app, {
       world.chain.setTime(Math.max(world.chain.nowMs() + 1, Date.now() - 10 * 60_000));
       return world;
     },
-    reset: fresh,
+    // Starting over also forgets the simulated X Layer launches.
+    reset: async () => {
+      xTokens.clear();
+      await fresh();
+    },
     saved: save,
   },
 });

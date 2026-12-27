@@ -1,4 +1,4 @@
-import { DAM_SPLIT, FLAP_XLAYER, LaunchError, TAX_RATES, XLAYER, verifyLaunch, type LandedTransaction, type VerifiedLaunch } from "@holderflow/xlayer";
+import { DAM_SPLIT, FLAP_XLAYER, LaunchError, TAX_RATES, XLAYER, factsAreEmpty, readTokenFacts, verifyLaunch, type EthCall, type LandedTransaction, type TokenFacts, type VerifiedLaunch } from "@holderflow/xlayer";
 import type { FastifyInstance } from "fastify";
 
 /**
@@ -9,6 +9,10 @@ import type { FastifyInstance } from "fastify";
  * transaction from the chain itself and lists the token only if it is a successful launch on
  * Flap's Portal with the DAM split and The Big DAM as the receiver. What a client claims about
  * a launch is never stored.
+ *
+ * A listed token's figures (supply, who is paid the tax, what has been paid and added as
+ * liquidity) are asked from the token and its tax processor on X Layer when a page needs them,
+ * and kept for half a minute. They are never stored and never computed here.
  */
 export interface XLayerToken {
   address: string;
@@ -36,6 +40,10 @@ export interface XLayerApi {
   };
   /** The transaction and its receipt, read from X Layer. Null while the chain does not know it (yet). */
   landed(hash: string): Promise<LandedTransaction | null>;
+  /** What a listed token and its tax processor answer on X Layer right now. */
+  facts(token: XLayerToken): Promise<TokenFacts>;
+  /** OKB held by an address right now. Null when it could not be read. */
+  balance(address: string): Promise<bigint | null>;
   /** Stores the image and description with Flap and returns the CID a launch needs. */
   upload(input: { image: Buffer; mimeType: string; description: string; website: string | null; twitter: string | null; telegram: string | null }): Promise<string>;
   now(): number;
@@ -62,7 +70,23 @@ export const toToken = (launch: VerifiedLaunch, hash: string, nowMs: number, sim
   simulated,
 });
 
+/** How long an answer from the chain is reused. A page that refreshes does not become a call to X Layer each time. */
+const CHAIN_TTL_MS = 30_000;
+const text = (value: bigint | null) => (value === null ? null : value.toString());
+
 export function registerXLayerRoutes(app: FastifyInstance, x: XLayerApi): void {
+  const kept = new Map<string, { at: number; value: Promise<unknown> }>();
+  /** One read per key per half minute, shared by everyone who asks meanwhile. A failed read is not kept. */
+  const fresh = <T>(key: string, read: () => Promise<T>): Promise<T> => {
+    const hit = kept.get(key);
+    if (hit && x.now() - hit.at < CHAIN_TTL_MS) return hit.value as Promise<T>;
+    if (kept.size > 2_000) kept.clear();
+    const value = read();
+    kept.set(key, { at: x.now(), value });
+    value.catch(() => kept.delete(key));
+    return value;
+  };
+
   app.get("/v1/x/config", async () => ({
     enabled: x.bigDam !== null,
     simulated: x.simulated,
@@ -85,6 +109,51 @@ export function registerXLayerRoutes(app: FastifyInstance, x: XLayerApi): void {
     if (!ADDRESS.test(address)) return fail(reply, 400, "INVALID_ADDRESS", "Not an X Layer address.");
     const token = await x.store.get(address);
     return token ?? fail(reply, 404, "NOT_FOUND", "No DAM launch with this address.");
+  });
+
+  app.get("/v1/x/tokens/:address/chain", async (request, reply) => {
+    const { address } = request.params as { address: string };
+    if (!ADDRESS.test(address)) return fail(reply, 400, "INVALID_ADDRESS", "Not an X Layer address.");
+    // Only tokens in the register are read, so this is not a way to make the API call any contract.
+    const token = await x.store.get(address);
+    if (!token) return fail(reply, 404, "NOT_FOUND", "No DAM launch with this address.");
+    let read: { facts: TokenFacts; readAtMs: number };
+    try {
+      read = await fresh(`facts:${token.address.toLowerCase()}`, async () => {
+        const facts = await x.facts(token);
+        if (factsAreEmpty(facts)) throw new Error("nothing could be read");
+        return { facts, readAtMs: x.now() };
+      });
+    } catch {
+      return fail(reply, 502, "CHAIN_UNREADABLE", "X Layer did not answer, so this token's figures could not be read. The token itself is not affected.");
+    }
+    const f = read.facts;
+    return {
+      address: token.address,
+      simulated: token.simulated,
+      readAtMs: read.readAtMs,
+      supplyWei: text(f.supply),
+      deadWei: text(f.dead),
+      state: f.state,
+      taxRate: f.taxRate,
+      processor: f.processor,
+      receiver: f.receiver,
+      // Whether the tax still goes where the launch sent it. Null when the receiver could not be read.
+      receiverIsBigDam: f.receiver === null || x.bigDam === null ? null : f.receiver.toLowerCase() === x.bigDam.toLowerCase(),
+      split: f.split,
+      sentToReceiverWei: text(f.sentToReceiver),
+      waitingForReceiverWei: text(f.waitingForReceiver),
+      liquidityQuoteWei: text(f.liquidityQuote),
+      liquidityTokensWei: text(f.liquidityTokens),
+      waitingForLiquidityWei: text(f.waitingForLiquidity),
+    };
+  });
+
+  app.get("/v1/x/big-dam", async (_request, reply) => {
+    if (x.bigDam === null) return fail(reply, 409, "NOT_CONFIGURED", "Launching on X Layer is not set up in this deployment.");
+    const bigDam = x.bigDam;
+    const read = await fresh("big-dam", async () => ({ balance: await x.balance(bigDam), readAtMs: x.now() })).catch(() => ({ balance: null, readAtMs: x.now() }));
+    return { address: bigDam, simulated: x.simulated, balanceWei: text(read.balance), readAtMs: read.readAtMs, tokens: (await x.store.list()).length };
   });
 
   app.post("/v1/x/tokens", async (request, reply) => {
@@ -149,15 +218,20 @@ export async function uploadToFlap(input: Parameters<XLayerApi["upload"]>[0], fe
   return cid;
 }
 
-/** Reads a transaction and its receipt from X Layer over JSON-RPC. Null while either is missing. */
-export function rpcLanded(rpcUrl: string, fetchImpl: typeof fetch = fetch): XLayerApi["landed"] {
-  const call = async <T>(method: string, params: unknown[]): Promise<T | null> => {
+/** One JSON-RPC request to X Layer. Throws when the node does not answer or answers with an error. */
+function rpc(rpcUrl: string, fetchImpl: typeof fetch) {
+  return async <T>(method: string, params: unknown[]): Promise<T | null> => {
     const response = await fetchImpl(rpcUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), signal: AbortSignal.timeout(15_000) });
     if (!response.ok) throw new Error(`X Layer RPC answered ${response.status}`);
     const body = (await response.json()) as { result?: T | null; error?: { message?: string } };
     if (body.error) throw new Error(`X Layer RPC: ${body.error.message ?? "error"}`);
     return body.result ?? null;
   };
+}
+
+/** Reads a transaction and its receipt from X Layer over JSON-RPC. Null while either is missing. */
+export function rpcLanded(rpcUrl: string, fetchImpl: typeof fetch = fetch): XLayerApi["landed"] {
+  const call = rpc(rpcUrl, fetchImpl);
   return async (hash) => {
     const [tx, receipt] = await Promise.all([
       call<{ to: string | null; from: string; input: `0x${string}`; value: string }>("eth_getTransactionByHash", [hash]),
@@ -165,5 +239,18 @@ export function rpcLanded(rpcUrl: string, fetchImpl: typeof fetch = fetch): XLay
     ]);
     if (!tx || !receipt) return null;
     return { to: tx.to, from: tx.from, input: tx.input, value: BigInt(tx.value), status: receipt.status === "0x1" ? "success" : "reverted", logs: receipt.logs };
+  };
+}
+
+/** Read-only calls and balances on X Layer over JSON-RPC, at the latest block. Nothing is sent. */
+export function rpcReads(rpcUrl: string, fetchImpl: typeof fetch = fetch): Pick<XLayerApi, "facts" | "balance"> {
+  const call = rpc(rpcUrl, fetchImpl);
+  const ethCall: EthCall = async (to, data) => (await call<`0x${string}`>("eth_call", [{ to, data }, "latest"])) ?? "0x";
+  return {
+    facts: (token) => readTokenFacts(ethCall, token.address),
+    balance: async (address) => {
+      const hex = await call<string>("eth_getBalance", [address, "latest"]);
+      return hex === null ? null : BigInt(hex);
+    },
   };
 }

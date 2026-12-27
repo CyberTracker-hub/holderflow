@@ -57,16 +57,16 @@ Short log for the rebuild of Igloo into DAM.FUN. Newest entry last. On resume: r
 26. **Images can be built by GitHub and fetched by the server** (`app-up.sh --pull`), bound to the commit and to the server's settings. Rolling out stays manual.
 27. **Found while preparing this:** the site image did not include `packages/dam` and would not have built on the server, and it still defaulted the brand name to IGLOO. Both fixed, and the image build rehearsed from exactly the files the image contains.
 
-## Last passed check (2026-12-27)
+## Last passed check (2026-12-27, after X Layer became the front)
 
-- `pnpm typecheck`: 18 of 18 packages.
-- `pnpm lint`: 17 of 17 packages.
-- `pnpm test`: 517 tests in 10 packages (366 before this work).
-- `pnpm build`: passes.
-- Browser tests against `pnpm demo -- --build`: 21 of 21.
-- Screenshots at 390, 768 and 1440 px in `docs/screenshots/`.
-- A one-minute walkthrough of the demo in `docs/screenshots/walkthrough.mp4` (simulated data only).
-- Clean start: a fresh clone of this branch with no `.env`, then `pnpm install` and `pnpm demo`, serves the site and the simulation API.
+- `pnpm typecheck`: 21 of 21 tasks.
+- `pnpm lint`: 20 of 20 tasks.
+- `pnpm test`: 543 tests in 11 packages (366 before this work).
+- `pnpm build`: passes (web, admin, igloo).
+- Browser tests against `pnpm demo -- --fresh --build`: 24 of 24, in two full runs. In the first run after the change one unrelated test ("the flow diagram answers with exact figures") found its sentence twice on the page and failed; it passed in both full runs after that and in four repeats on its own. The cause was not found.
+- Screenshots at 390, 768 and 1440 px in `docs/screenshots/`. The `home-*` ones show the page that is now `/solana`; the `x-*` ones show the X Layer pages.
+- A 90-second walkthrough of the demo in `docs/screenshots/walkthrough.mp4` (simulated data only), filmed after X Layer became the front.
+- Clean start: a fresh clone of this branch with no `.env`, then `pnpm install` and `pnpm demo`, serves the site and the simulation API (checked before the X Layer work; not repeated after it).
 - Secrets: the staged changes were searched for keys, tokens and key-shaped strings; none found. No `.env`, key file or demo state file is committed.
 
 ## Next step
@@ -81,3 +81,19 @@ The owner decided to move the platform to X Layer (OKX's EVM layer 2, chain 196)
 - The split is fixed at launch and carried out by Flap's contracts: 20% of the tax to The Big DAM (`mktBps` 2000, the beneficiary), 40% burned (`deflationBps` 4000), 40% added as liquidity with the LP tokens sent to the dead address (`lpBps` 4000). There is no Reservoir on X Layer: Flap's token has no slot for one.
 - Source of the interface: Flap's own public repositories (`flap-sh/FlapVaultExample`, `flap-sh/flap-skills`) and docs.flap.sh. Addresses on X Layer are from Flap's "Deployed Contract Addresses" page.
 - Not possible from the build environment: reaching X Layer. Nothing here has been run against the chain; the site simulates the transaction against the chain before it asks for a signature.
+
+## X Layer as the front (2026-12-27, later that night)
+
+The owner had answered "move everything to X Layer", and asked for whatever could be done without them. Decisions, taken alone:
+
+28. `/` is the X Layer page. The page that was the front is `/solana`, unchanged. Every other Solana page keeps its address. `/x` leads to `/`.
+29. The menu is Tokens, How it works, Solana, and a "Launch a token" button. Inside the Solana section a second row carries its six links, and the Solana wallet button is shown only there: an X Layer launch asks for the EVM wallet itself. The test-network note of the Solana deployment is shown only in the Solana section, because it says nothing about X Layer.
+30. The front page's dam is drawn from the register: one log per token launched here, and the log opens the token. No water gauge, because nothing is measured by it.
+31. A token's page reads its figures from the token and its tax processor (Flap's `IFlapTaxTokenV3` and `ITaxProcessor`), through the API, for listed tokens only, kept 30 seconds. Each figure is its own call and is shown as "Not read" when it fails. This replaces "needs an indexer" for the running totals; a list of single events still needs one.
+32. **Correction.** The site said the split is carried out by Flap "and nobody can change it". Flap's `IPortal.sol` has `setTokenBeneficiary` and `updateTaxTokenAddresses` for Flap's administrators, and its tax processor takes Flap's fee before the split. The wording was changed everywhere it appeared (the split card, the launch form and review, the token page), `/x/how-it-works` has a "What can" list, and a token's page warns when its receiver is no longer The Big DAM. The owner was told at once, because a draft tweet repeated the wrong claim.
+33. The Big DAM on X Layer is described as DAM.FUN's own address and its only payment. What it does with the money is not decided by the owner yet and is not claimed anywhere.
+34. The headline of the X Layer front is "Every trade builds the dam." "Pump launches it. DAM builds it." stays on the Solana overview, where it is true.
+
+Tests: the browser test of the front page became two (the X Layer front, and the same assertions as before on the Solana overview, reached through the menu). The wallet test opens `/solana`. The X Layer test follows the new menu, checks the corrected sentences and the token's figures. One new browser test covers `/x/how-it-works`. The menu test clicks "The Race" in the Solana row on wide screens. No assertion about the Solana pages was removed. New unit tests: 4 in `packages/xlayer` (reading a token), 6 in `apps/api` (the two routes and the RPC reads).
+
+Not verified: the reads against the deployed contracts on X Layer (see DAM.md).

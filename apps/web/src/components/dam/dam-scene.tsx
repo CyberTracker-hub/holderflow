@@ -32,6 +32,10 @@ export interface DamSceneProps {
   showGauge?: boolean;
   /** Draw the dashed outlines of the next logs. Off for a vault that builds no sections. */
   ghosts?: boolean;
+  /** What pressing a log does, said after its label. A log opens a receipt unless the drawing says otherwise. */
+  action?: string;
+  /** What one log stands for when several share a log: "sections" unless the drawing says otherwise. */
+  unit?: string;
 }
 
 const ink = { stroke: INK, strokeWidth: 2.5, strokeLinejoin: "round", strokeLinecap: "round" } as const;
@@ -41,7 +45,7 @@ const ink = { stroke: INK, strokeWidth: 2.5, strokeLinejoin: "round", strokeLine
  * to the receipt that proves it; the small orange tag on its cut end is the marker. Water behind
  * the dam stands as high as the Reservoir. Nothing here moves because a price moved.
  */
-export function DamScene({ sections, legacyBlocks = 0, stage = "ACTIVE", water = 0, fresh = null, beaver = "place", valley: v = VALLEY, className, title, caption, showGauge = true, ghosts = true }: DamSceneProps) {
+export function DamScene({ sections, legacyBlocks = 0, stage = "ACTIVE", water = 0, fresh = null, beaver = "place", valley: v = VALLEY, className, title, caption, showGauge = true, ghosts = true, action = "Open the receipt.", unit = "sections" }: DamSceneProps) {
   const uid = useId().replace(/:/g, "");
   const iceCourses = legacyBlocks > 0 ? 1 : 0;
   const { logs, next } = layDam(sections, v, iceCourses);
@@ -159,9 +163,9 @@ export function DamScene({ sections, legacyBlocks = 0, stage = "ACTIVE", water =
         const { slot, items } = log;
         const first = items[0]!;
         const isFresh = animating && items.some((s) => s.id === fresh);
-        const label = items.length === 1 ? first.label : `${items.length} sections, from ${first.label}`;
+        const label = items.length === 1 ? first.label : `${items.length} ${unit}, from ${first.label}`;
         return (
-          <Link key={slot.index} href={first.href} aria-label={`${label}. Open the receipt.`} className={`dam-log ${isFresh ? "dam-log-in" : ""}`} style={isFresh ? ({ "--from-x": `${v.rightTopX - slot.x + 40}px`, "--from-y": `${v.crestY - slot.y - 30}px` } as React.CSSProperties) : undefined}>
+          <Link key={slot.index} href={first.href} aria-label={`${label}. ${action}`} className={`dam-log ${isFresh ? "dam-log-in" : ""}`} style={isFresh ? ({ "--from-x": `${v.rightTopX - slot.x + 40}px`, "--from-y": `${v.crestY - slot.y - 30}px` } as React.CSSProperties) : undefined}>
             <title>{label}</title>
             <rect x={slot.x + 1.5} y={slot.y - r} width={slot.length - 3} height={r * 2} rx={r} fill={TIMBER} {...ink} />
             <path d={`M${slot.x + r + 4} ${slot.y - r * 0.55}h${slot.length - r * 4}`} stroke={TIMBER_LIGHT} strokeWidth="2" strokeLinecap="round" />

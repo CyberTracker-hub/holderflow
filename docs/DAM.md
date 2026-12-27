@@ -96,28 +96,46 @@ Limits of this version:
 
 ## X Layer
 
-The owner decided to move the platform to X Layer, OKX's EVM layer 2 (chain 196, gas in OKB). Pump.fun does not exist there, so the X Layer side is built on Flap (flap.sh), which is deployed on X Layer. It is on the site under **X Layer** (`/x`).
+The owner decided to move the platform to X Layer, OKX's EVM layer 2 (chain 196, gas in OKB). Pump.fun does not exist there, so the X Layer side is built on Flap (flap.sh), which is deployed on X Layer.
+
+**X Layer is the front of the site.** `/` is the X Layer page (the list of tokens launched here), `/x/launch` launches, `/x/<address>` is a token, `/x/how-it-works` explains it. The header's button is "Launch a token"; there is no Solana wallet button outside the Solana section. The Solana dams are one section, under **Solana** (`/solana`, the page that was the front before), with their own row of links: River, My Dams, The Race, The Big DAM, How a dam is built, Launch on Solana. No Solana page was removed and none changed its address; `/x` leads to `/`.
 
 How a launch works:
 
 - The creator fills in the form on `/x/launch`. The site stores the image with Flap (through the API), finds the address Flap requires for a tax token (it must end in `7777`), and tries the launch against X Layer without sending it. A launch that would fail fails there, for free, with the chain's reason.
 - The creator reviews what will be signed and signs **one transaction in their own wallet**, straight to Flap's Portal (`newTokenV6`). DAM.FUN deploys no contract and holds no key on X Layer.
-- The split is written into the token and carried out by Flap's contracts: **20% of the trading tax to The Big DAM**, **40% burned**, **40% added as liquidity with the LP tokens sent to the dead address**. The creator chooses the tax (1%, 3%, 5% or 10% of each trade). No commission is taken for DAM.FUN on top.
+- The split is written into the token and carried out by Flap's contracts. **Flap takes its own fee from the tax first** (`feeRate` in the token's tax processor). Of the rest: **20% to The Big DAM**, **40% burned**, **40% added as liquidity with the LP tokens sent to the dead address**. The creator chooses the tax (1%, 3%, 5% or 10% of each trade). No commission is taken for DAM.FUN on top.
 - Afterwards the site reports the transaction's hash to the API. The API reads the transaction from X Layer itself and lists the token only if it is a successful launch on Flap's Portal with exactly that split and The Big DAM as receiver. What a browser claims is never stored.
 
-Where it is: `packages/xlayer` (the launch, the salt, reading a launch back; pure), `apps/api/src/routes/xlayer.ts` (the register), `apps/web/src/app/x` (the pages), table `XLayerToken`.
+What can change after a launch, from Flap's published `IPortal.sol`:
 
-To turn it on: set `XLAYER_BIG_DAM_ADDRESS` to an address the owner controls on X Layer and roll out. Empty: the pages say launching is not set up. The address is written into every token at launch and cannot be changed for that token.
+- Not by the creator and not by DAM.FUN: neither has a function for the tax, the split or the receiver.
+- **By Flap's administrators: the address that receives The Big DAM's share, and the address that receives Flap's fee** (`setTokenBeneficiary`, default admin; `updateTaxTokenAddresses`, default admin or tax manager). Flap also sets its own fee profile (`setFlapFeeProfile`).
+- The site says this where it shows the split, on the launch review and on `/x/how-it-works`. An earlier version of the site said nobody can change the split; that was wrong about the receiver and was corrected on 2026-12-27.
+
+What a token's page shows ("On X Layer now"): figures asked from the token and its tax processor on X Layer each time, kept for half a minute and never stored: the trading state, the tax, Flap's fee rate, the split in force, **the receiver right now (with a warning if it is no longer The Big DAM)**, what has been paid to the receiver and what waits, what has been added as liquidity, the supply and what the dead address holds. A figure that could not be read is shown as "Not read"; nothing is filled in. `/x/how-it-works` shows The Big DAM's address and its OKB balance. Routes: `GET /v1/x/tokens/:address/chain` (listed tokens only) and `GET /v1/x/big-dam`.
+
+The Big DAM on X Layer is described as what it is today: DAM.FUN's own address, paid 20% of the tax after Flap's fee, and nothing else. **What it does with what it receives is the owner's decision and is not written anywhere on the site yet** (a main coin that it buys and burns, or the platform's income).
+
+The dam on the front page is the register: one log for each token launched here, and a log opens its token. It measures nothing else, so it has no water gauge.
+
+Where it is: `packages/xlayer` (the launch, the salt, reading a launch back, reading a token's figures; pure), `apps/api/src/routes/xlayer.ts` (the register and the reads), `apps/web/src/app/x` and `apps/web/src/components/dam/x-*.tsx` (the pages), table `XLayerToken`.
+
+To turn it on: set `XLAYER_BIG_DAM_ADDRESS` to an address the owner controls on X Layer and roll out. Empty: the pages say launching is not set up. The address is written into every token at launch; DAM.FUN cannot change it for that token afterwards.
 
 Differences from the Solana side, by necessity:
 
 - No Reservoir: Flap's token has no slot for one. The split is 20 / 40 / 40.
 - No cost-aware buybacks and no liquidity levels: Flap's contracts convert the tax on their own schedule.
-- A token's page shows what was fixed at launch and where to verify it. It does not yet draw a dam or list each burn and liquidity deposit: that needs an indexer of Flap's events on X Layer, which is not built.
+- No list of each burn and each liquidity deposit, and no receipts per event: that needs an indexer of Flap's events on X Layer, which is not built. The running totals above come from the contracts' own counters.
 - Trading happens on Flap; the token's page links there.
 - Tokens on Solana stay on Solana. Nothing is moved.
 
-**Not verified, and it matters:** nothing here has been run against X Layer. The build environment cannot reach the chain, and Flap's documentation lists no X Layer testnet. The interface is taken from Flap's own public sources (`IPortal.sol` in `flap-sh/FlapVaultExample`, the launch skill in `flap-sh/flap-skills`, and the addresses on docs.flap.sh), which describe BNB Chain in most examples. Whether Flap's Portal on X Layer accepts this exact launch (tax token V3, native OKB, the V2 migrator, DEX 0) is shown by the simulation the site runs before it asks for a signature: if it does not, the site stops with the reason and nothing is sent. The first real launch should be a throwaway token with no first buy, checked on the explorer and on Flap before anything is announced. The link format to a token on Flap (`flap.sh/token/<address>?chain=xlayer`) is from a third-party source and should be checked on that first token.
+**Not verified, and it matters:** nothing here has been run against X Layer. The build environment cannot reach the chain, and Flap's documentation lists no X Layer testnet. The interface is taken from Flap's own public sources (`IPortal.sol`, `IFlapTaxTokenV3.sol` and `ITaxProcessor.sol` in `flap-sh/FlapVaultExample`, the launch skill in `flap-sh/flap-skills`, and the addresses on docs.flap.sh), which describe BNB Chain in most examples.
+
+- Whether Flap's Portal on X Layer accepts this exact launch (tax token V3, native OKB, the V2 migrator, DEX 0) is shown by the simulation the site runs before it asks for a signature: if it does not, the site stops with the reason and nothing is sent.
+- Whether the deployed token and tax processor answer the read functions the page uses is shown on the first real token: a function that is not there shows as "Not read". Flap's fee rate is read as basis points of the tax; that unit is an assumption from the field's neighbours in `PackedFeeConfig` and should be compared with Flap's own page for the token. Token amounts are shown with 18 decimals.
+- The first real launch should be a throwaway token with no first buy, checked on the explorer and on Flap before anything is announced. The link format to a token on Flap (`flap.sh/token/<address>?chain=xlayer`) is from a third-party source and should be checked on that first token.
 
 ## Two sites: DAM.FUN and Igloo
 

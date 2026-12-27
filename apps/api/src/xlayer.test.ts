@@ -1,9 +1,9 @@
 import multipart from "@fastify/multipart";
-import { FLAP_XLAYER, PORTAL_ABI, buildLaunchParams, launchTransaction, predictTokenAddress, saltSeed, searchSalt, type LandedTransaction, type LaunchParams } from "@holderflow/xlayer";
+import { FLAP_XLAYER, PORTAL_ABI, TAX_TOKEN_ABI, buildLaunchParams, launchTransaction, predictTokenAddress, saltSeed, searchSalt, type LandedTransaction, type LaunchParams, type TokenFacts } from "@holderflow/xlayer";
 import Fastify, { type FastifyInstance } from "fastify";
-import { encodeAbiParameters, encodeEventTopics, type Hex } from "viem";
+import { encodeAbiParameters, encodeEventTopics, encodeFunctionData, type Hex } from "viem";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { registerXLayerRoutes, rpcLanded, uploadToFlap, type XLayerToken } from "./routes/xlayer";
+import { registerXLayerRoutes, rpcLanded, rpcReads, uploadToFlap, type XLayerToken } from "./routes/xlayer";
 
 /**
  * The X Layer register: a launch is listed only after its transaction was read from the chain
@@ -35,6 +35,12 @@ const rows = new Map<string, XLayerToken>();
 const uploads: Array<{ description: string; website: string | null; bytes: number }> = [];
 let app: FastifyInstance;
 let off: FastifyInstance;
+/** The test's clock, and what the chain answers about a token and about The Big DAM's balance. */
+let clock = 1_800_000_000_000;
+const UNREAD: TokenFacts = { supply: null, dead: null, state: null, taxRate: null, processor: null, receiver: null, split: null, sentToReceiver: null, waitingForReceiver: null, liquidityQuote: null, liquidityTokens: null, waitingForLiquidity: null };
+let facts: () => Promise<TokenFacts> = async () => UNREAD;
+let factReads = 0;
+let balance: () => Promise<bigint | null> = async () => null;
 
 async function build(bigDam: string | null): Promise<FastifyInstance> {
   const instance = Fastify({ logger: false });
@@ -49,11 +55,16 @@ async function build(bigDam: string | null): Promise<FastifyInstance> {
       put: async (token) => void rows.set(token.address.toLowerCase(), token),
     },
     landed: async (hash) => chain.get(hash) ?? null,
+    facts: async () => {
+      factReads += 1;
+      return facts();
+    },
+    balance: () => balance(),
     upload: async (input) => {
       uploads.push({ description: input.description, website: input.website, bytes: input.image.length });
       return "bafytestcid";
     },
-    now: () => 1_800_000_000_000,
+    now: () => clock,
   });
   await instance.ready();
   return instance;
@@ -131,7 +142,117 @@ describe("the X Layer register", () => {
   });
 });
 
+describe("a listed token's figures, read from X Layer", () => {
+  const READ: TokenFacts = {
+    supply: 990_000_000n * 10n ** 18n,
+    dead: 4_000_000n * 10n ** 18n,
+    state: "TAX_ENFORCED",
+    taxRate: { buy: 300, sell: 300 },
+    processor: "0x00000000000000000000000000000000BBbB0001",
+    receiver: BIG_DAM,
+    split: { bigDamBps: 2_000, burnBps: 4_000, liquidityBps: 4_000, dividendBps: 0, flapFeeBps: 600, paidInOkb: true },
+    sentToReceiver: 7n * 10n ** 18n,
+    waitingForReceiver: 10n ** 17n,
+    liquidityQuote: 14n * 10n ** 18n,
+    liquidityTokens: 2_500_000n * 10n ** 18n,
+    waitingForLiquidity: 0n,
+  };
+  const figures = () => app.inject({ method: "GET", url: `/v1/x/tokens/${predictTokenAddress(dam.salt)}/chain` });
+
+  it("gives them as the chain gave them, and says the tax still goes to The Big DAM", async () => {
+    facts = async () => READ;
+    const response = await figures();
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      address: predictTokenAddress(dam.salt),
+      simulated: false,
+      readAtMs: clock,
+      supplyWei: "990000000000000000000000000",
+      deadWei: "4000000000000000000000000",
+      state: "TAX_ENFORCED",
+      taxRate: { buy: 300, sell: 300 },
+      processor: READ.processor,
+      receiver: BIG_DAM,
+      receiverIsBigDam: true,
+      split: READ.split,
+      sentToReceiverWei: "7000000000000000000",
+      waitingForReceiverWei: "100000000000000000",
+      liquidityQuoteWei: "14000000000000000000",
+      liquidityTokensWei: "2500000000000000000000000",
+      waitingForLiquidityWei: "0",
+    });
+  });
+
+  it("asks the chain once per half minute however many ask, then again", async () => {
+    const before = factReads;
+    await Promise.all([figures(), figures(), figures()]);
+    expect(factReads).toBe(before);
+    clock += 31_000;
+    await figures();
+    await figures();
+    expect(factReads).toBe(before + 1);
+  });
+
+  it("says so when the receiver is no longer The Big DAM, and leaves unread figures empty", async () => {
+    clock += 31_000;
+    facts = async () => ({ ...READ, receiver: "0x9999999999999999999999999999999999999999", sentToReceiver: null, split: null });
+    const body = (await figures()).json<{ receiver: string; receiverIsBigDam: boolean | null; sentToReceiverWei: string | null; split: unknown; supplyWei: string }>();
+    expect(body).toMatchObject({ receiver: "0x9999999999999999999999999999999999999999", receiverIsBigDam: false, sentToReceiverWei: null, split: null, supplyWei: "990000000000000000000000000" });
+    clock += 31_000;
+    facts = async () => ({ ...READ, receiver: null });
+    expect((await figures()).json<{ receiverIsBigDam: boolean | null }>().receiverIsBigDam).toBeNull();
+  });
+
+  it("reports an unreadable chain as that, does not keep the failure, and reads only listed tokens", async () => {
+    clock += 31_000;
+    facts = async () => UNREAD;
+    const empty = await figures();
+    expect(empty.statusCode).toBe(502);
+    expect(empty.json<{ error: { code: string } }>().error.code).toBe("CHAIN_UNREADABLE");
+    facts = async () => Promise.reject(new Error("fetch failed"));
+    expect((await figures()).statusCode).toBe(502);
+    // The next ask reads again straight away: a failure is not served for half a minute.
+    facts = async () => READ;
+    expect((await figures()).statusCode).toBe(200);
+    const before = factReads;
+    expect((await app.inject({ method: "GET", url: "/v1/x/tokens/0x0000000000000000000000000000000000000001/chain" })).statusCode).toBe(404);
+    expect((await app.inject({ method: "GET", url: "/v1/x/tokens/nope/chain" })).statusCode).toBe(400);
+    expect(factReads).toBe(before);
+  });
+
+  it("shows The Big DAM's address and balance, and an unread balance as unread", async () => {
+    clock += 31_000;
+    balance = async () => 3n * 10n ** 18n;
+    expect((await app.inject({ method: "GET", url: "/v1/x/big-dam" })).json()).toEqual({ address: BIG_DAM, simulated: false, balanceWei: "3000000000000000000", readAtMs: clock, tokens: 1 });
+    clock += 31_000;
+    balance = async () => Promise.reject(new Error("fetch failed"));
+    expect((await app.inject({ method: "GET", url: "/v1/x/big-dam" })).json<{ balanceWei: string | null }>().balanceWei).toBeNull();
+    expect((await off.inject({ method: "GET", url: "/v1/x/big-dam" })).statusCode).toBe(409);
+  });
+});
+
 describe("reading X Layer and Flap's storage", () => {
+  it("makes read-only calls at the latest block and reads a balance, and sends nothing", async () => {
+    const asked: Array<{ method: string; params: unknown[] }> = [];
+    const supply = encodeAbiParameters([{ type: "uint256" }], [123n]);
+    const fake = (async (_url: unknown, init?: { body?: unknown }) => {
+      const body = JSON.parse(String(init?.body)) as { method: string; params: unknown[] };
+      asked.push(body);
+      const data = (body.params[0] as { data?: string }).data;
+      const result = body.method === "eth_getBalance" ? "0x2a" : data === encodeFunctionData({ abi: TAX_TOKEN_ABI, functionName: "totalSupply" }) ? supply : "0x";
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result }), { status: 200 });
+    }) as typeof fetch;
+    const reads = rpcReads("https://rpc.example", fake);
+    const token = { address: predictTokenAddress(dam.salt) } as XLayerToken;
+    const read = await reads.facts(token);
+    expect(read.supply).toBe(123n);
+    expect(read.receiver).toBeNull();
+    expect(await reads.balance(BIG_DAM)).toBe(42n);
+    expect(new Set(asked.map((a) => a.method))).toEqual(new Set(["eth_call", "eth_getBalance"]));
+    for (const call of asked.filter((a) => a.method === "eth_call")) expect(call.params).toEqual([{ to: predictTokenAddress(dam.salt), data: expect.stringMatching(/^0x[0-9a-f]{8}/) }, "latest"]);
+  });
+
+
   it("reads a transaction and its receipt over JSON-RPC, and nothing while either is missing", async () => {
     const tx = landed(dam);
     const answers: Record<string, unknown> = {

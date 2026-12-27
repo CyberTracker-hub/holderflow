@@ -1,6 +1,6 @@
 "use client";
 
-import { cn } from "@holderflow/ui/variants";
+import { buttonStyles, cn } from "@holderflow/ui/variants";
 import { Menu, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -13,23 +13,29 @@ import { useWatchlist } from "@/lib/watchlist";
 import { WalletButton } from "../wallet-button";
 import { BeaverMark, Wordmark } from "./art";
 
+/** The site's front is X Layer. The Solana dams are one section of it, with their own row of links. */
 const LINKS: ReadonlyArray<readonly [string, string]> = [
+  ["/", "Tokens"],
+  ["/x/how-it-works", "How it works"],
+  ["/solana", "Solana"],
+];
+const SOLANA_LINKS: ReadonlyArray<readonly [string, string]> = [
   ["/river", "River"],
   ["/my-dams", "My Dams"],
   ["/race", "The Race"],
-  ["/x", "X Layer"],
-  ["/how-it-works", "How it works"],
-];
-const MORE: ReadonlyArray<readonly [string, string]> = [
   ["/big-dam", "The Big DAM"],
-  ["/launch", "Launch a token"],
+  ["/how-it-works", "How a dam is built"],
+  ["/launch", "Launch on Solana"],
 ];
+const SOLANA_PATHS = ["/solana", "/river", "/dam", "/my-dams", "/race", "/big-dam", "/how-it-works", "/launch", "/register", "/creator", "/docs"];
+const under = (pathname: string, href: string) => pathname === href || pathname.startsWith(`${href}/`);
+export const inSolanaSection = (pathname: string) => SOLANA_PATHS.some((href) => under(pathname, href));
 
 /** The strip that says what environment this is. In the simulation it is on every page and cannot be closed. */
 /** Set by `pnpm demo` only, so the marker is on the page from the first paint and not only once the API has answered. */
 const SIMULATION_BUILD = process.env.NEXT_PUBLIC_DAM_SIMULATION === "1";
 
-function EnvironmentBar() {
+function EnvironmentBar({ solana }: { solana: boolean }) {
   const status = useDamStatus();
   if (status.data?.simulated || (SIMULATION_BUILD && !status.isError)) {
     return (
@@ -45,7 +51,8 @@ function EnvironmentBar() {
       </div>
     );
   }
-  if (NETWORK !== "mainnet-beta") {
+  // The Solana network of this deployment says nothing about X Layer, so the note stays in the Solana section.
+  if (solana && NETWORK !== "mainnet-beta") {
     return (
       <div className="border-b-2 border-pine bg-paper-3 px-4 py-1.5 text-center text-sm font-semibold" role="note">
         {NETWORK_NAME[NETWORK] ?? NETWORK}: a test network. Tokens and SOL here have no value.
@@ -66,13 +73,15 @@ export function DamChrome() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const followed = useWatchlist().mints.length;
-  const active = (href: string) => pathname === href || pathname.startsWith(`${href}/`) || (href === "/river" && pathname.startsWith("/dam/"));
+  const solana = inSolanaSection(pathname);
+  const active = (href: string) => (href === "/" ? pathname === "/" || /^\/x\/0x/i.test(pathname) : href === "/solana" ? solana : href === "/river" ? under(pathname, "/river") || under(pathname, "/dam") : under(pathname, href));
   useEffect(() => setOpen(false), [pathname]);
+  const count = (href: string, on: boolean) => href === "/my-dams" && followed > 0 && <span className={cn("tabular ml-1.5 rounded-sm px-1.5 text-xs font-bold", on ? "bg-paper text-pine" : "bg-pine text-paper")}>{followed}</span>;
 
   return (
     <header className="border-b-2 border-pine bg-paper">
       {status.data?.mode === "live" && <LiveNotifier />}
-      <EnvironmentBar />
+      <EnvironmentBar solana={solana} />
       <nav className="container-page flex h-16 items-center gap-2 sm:gap-3" aria-label="Main">
         <Link href="/" className="flex shrink-0 items-center gap-2.5 rounded-md" aria-label="DAM.FUN, home">
           <BeaverMark size={38} title="" className="size-8 sm:size-[2.375rem]" />
@@ -83,25 +92,50 @@ export function DamChrome() {
             <li key={href}>
               <Link href={href} aria-current={active(href) ? "page" : undefined} className={cn("flex h-10 items-center rounded-md px-3.5 text-base font-semibold whitespace-nowrap hover:bg-paper-2", active(href) && "bg-pine text-paper hover:bg-pine")}>
                 {label}
-                {href === "/my-dams" && followed > 0 && <span className={cn("tabular ml-1.5 rounded-sm px-1.5 text-xs font-bold", active(href) ? "bg-paper text-pine" : "bg-pine text-paper")}>{followed}</span>}
               </Link>
             </li>
           ))}
         </ul>
         <div className="ml-auto flex shrink-0 items-center gap-2 lg:ml-0">
-          <WalletButton />
+          {/* A Solana wallet is of use only among the Solana dams. An X Layer launch asks for the EVM wallet when it needs it. */}
+          {solana ? (
+            <WalletButton />
+          ) : (
+            <Link href="/x/launch" aria-current={pathname === "/x/launch" ? "page" : undefined} className={cn(buttonStyles({ size: "sm" }), "h-11 whitespace-nowrap")}>
+              Launch a token
+            </Link>
+          )}
           <button className="grid size-11 place-items-center rounded-md border-2 border-pine bg-surface lg:hidden" onClick={() => setOpen((o) => !o)} aria-label={open ? "Close menu" : "Open menu"} aria-expanded={open} aria-controls="mobile-menu">
             {open ? <X className="size-5" aria-hidden /> : <Menu className="size-5" aria-hidden />}
           </button>
         </div>
       </nav>
+      {solana && (
+        <nav className="hidden border-t-2 border-pine bg-paper-2 lg:block" aria-label="Solana dams">
+          <div className="container-page flex h-12 items-center gap-1">
+            <p className="mr-3 text-sm font-semibold text-muted">Solana dams</p>
+            {SOLANA_LINKS.map(([href, label]) => (
+              <Link key={href} href={href} aria-current={active(href) ? "page" : undefined} className={cn("flex h-9 items-center rounded-md px-3 text-sm font-semibold whitespace-nowrap hover:bg-paper-3", active(href) && "bg-pine text-paper hover:bg-pine")}>
+                {label}
+                {count(href, active(href))}
+              </Link>
+            ))}
+          </div>
+        </nav>
+      )}
       {open && (
         <div id="mobile-menu" className="border-t-2 border-pine lg:hidden">
           <div className="container-page ledger grid py-2">
-            {[...LINKS, ...MORE].map(([href, label]) => (
+            {[...LINKS, ["/x/launch", "Launch a token"] as const].map(([href, label]) => (
               <Link key={href} href={href} aria-current={active(href) ? "page" : undefined} className={cn("flex min-h-12 items-center justify-between px-1 text-lg font-semibold", active(href) && "text-river-deep")}>
                 {label}
-                {href === "/my-dams" && followed > 0 && <span className="tabular rounded-sm bg-pine px-2 text-sm text-paper">{followed}</span>}
+              </Link>
+            ))}
+            <p className="px-1 pt-4 pb-1 text-sm font-semibold text-muted">Solana dams</p>
+            {SOLANA_LINKS.map(([href, label]) => (
+              <Link key={href} href={href} aria-current={active(href) ? "page" : undefined} className={cn("flex min-h-12 items-center justify-between px-1 text-lg font-semibold", active(href) && "text-river-deep")}>
+                {label}
+                {count(href, false)}
               </Link>
             ))}
           </div>
@@ -113,9 +147,9 @@ export function DamChrome() {
 
 export function DamFooter() {
   const groups: Array<[string, Array<[string, string]>]> = [
-    ["Explore", [["/river", "The River"], ["/my-dams", "My Dams"], ["/race", "The Race"], ["/big-dam", "The Big DAM"]]],
-    ["Build", [["/launch", "Launch a token"], ["/register", "Register an existing token"], ["/how-it-works", "How it works"], ["/brand", "Brand and artwork"]]],
-    ["Reference", [["/docs", "Documentation"], ["/docs/fees", "Where the fees go"], ["/docs/security", "Security model"], ["/docs/risks", "Risk disclosures"]]],
+    ["X Layer", [["/", "Tokens launched here"], ["/x/launch", "Launch a token"], ["/x/how-it-works", "How it works"], ["/x/how-it-works#big-dam", "The Big DAM"]]],
+    ["Solana dams", [["/solana", "Overview"], ["/river", "The River"], ["/race", "The Race"], ["/how-it-works", "How a dam is built"], ["/launch", "Launch on Solana"], ["/register", "Register an existing token"]]],
+    ["Reference", [["/docs", "Solana documentation"], ["/docs/fees", "Where the Solana fees go"], ["/docs/risks", "Risk disclosures"], ["/brand", "Brand and artwork"]]],
   ];
   return (
     <footer className="mt-24 border-t-2 border-pine bg-paper-2">
@@ -125,8 +159,8 @@ export function DamFooter() {
             <BeaverMark size={40} title="" />
             <Wordmark className="h-6 w-auto" />
           </div>
-          <p className="mt-4 max-w-[40ch] text-sm text-muted">Build the DAM. A share of each token's creator fees funds buybacks, adds liquidity and fills a reserve, and every step leaves a receipt.</p>
-          <p className="mt-3 max-w-[40ch] text-sm text-muted">DAM.FUN is an independent brand. It is not affiliated with or endorsed by Pump. Locked liquidity does not guarantee any pool value, any price or any return. Nothing here is financial advice.</p>
+          <p className="mt-4 max-w-[40ch] text-sm text-muted">Build the DAM. On X Layer the tax on each trade of a token launched here is burned, added as liquidity that stays, and shared with The Big DAM.</p>
+          <p className="mt-3 max-w-[40ch] text-sm text-muted">DAM.FUN is an independent brand. It is not affiliated with or endorsed by Flap, OKX, X Layer or Pump. A burn or locked liquidity does not guarantee any pool value, any price or any return. Nothing here is financial advice.</p>
         </div>
         {groups.map(([title, links]) => (
           <div key={title}>

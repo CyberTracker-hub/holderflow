@@ -1,7 +1,7 @@
 import { ImageResponse } from "next/og";
 import { GEIST_SEMIBOLD_TTF_BASE64 } from "@/lib/card-fonts";
 
-export const alt = "DAM.FUN: Pump launches it. DAM builds it.";
+export const alt = "DAM.FUN: Every trade builds the dam.";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
@@ -25,10 +25,10 @@ export default function Image() {
             <circle cx="214" cy="53" r="10" fill="#F36B2B" stroke={INK} strokeWidth="3" />
           </svg>
           <div style={{ display: "flex", flexDirection: "column", marginTop: 56, fontSize: 84, lineHeight: 1.02, color: INK, letterSpacing: -2 }}>
-            <span>Pump launches it.</span>
-            <span>DAM builds it.</span>
+            <span>Every trade</span>
+            <span>builds the dam.</span>
           </div>
-          <div style={{ display: "flex", marginTop: 28, fontSize: 30, color: "#4F5D56", maxWidth: 900 }}>Every token gets a dam. Each verified permanent LP lock adds a new section.</div>
+          <div style={{ display: "flex", marginTop: 28, fontSize: 30, color: "#4F5D56", maxWidth: 900 }}>Launch a token on X Layer. The tax on each trade is burned, kept as liquidity, and shared with The Big DAM.</div>
         </div>
         <svg width="1200" height="170" viewBox="0 0 1200 170" style={{ marginTop: "auto" }}>
           <path d="M0 40H700L760 150H1080L1140 40H1200V170H0Z" fill="#ECE6D4" />

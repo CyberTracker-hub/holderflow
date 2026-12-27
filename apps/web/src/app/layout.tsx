@@ -7,15 +7,16 @@ import "@fontsource-variable/bricolage-grotesque/wdth.css";
 import "@fontsource-variable/figtree/wght.css";
 import "./globals.css";
 
-const DESCRIPTION = "Every token gets a dam. A share of its creator fees funds buybacks, adds liquidity and fills a reserve. Each verified permanent LP lock adds a new section to the dam.";
+const DESCRIPTION = "Launch a token on X Layer. The tax on each trade is split by the token's own contracts: part is burned, part becomes liquidity nobody can take out, and part goes to The Big DAM.";
+const TITLE = "DAM.FUN: Every trade builds the dam.";
 
 export const metadata: Metadata = {
-  title: { default: "DAM.FUN: Pump launches it. DAM builds it.", template: "%s | DAM.FUN" },
+  title: { default: TITLE, template: "%s | DAM.FUN" },
   description: DESCRIPTION,
   applicationName: "DAM.FUN",
   metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"),
-  openGraph: { siteName: "DAM.FUN", type: "website", title: "DAM.FUN: Pump launches it. DAM builds it.", description: DESCRIPTION },
-  twitter: { card: "summary_large_image", title: "DAM.FUN: Pump launches it. DAM builds it.", description: DESCRIPTION },
+  openGraph: { siteName: "DAM.FUN", type: "website", title: TITLE, description: DESCRIPTION },
+  twitter: { card: "summary_large_image", title: TITLE, description: DESCRIPTION },
 };
 
 export const viewport: Viewport = { themeColor: "#F5F1E5", colorScheme: "light" };

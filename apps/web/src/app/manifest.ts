@@ -4,7 +4,7 @@ export default function manifest(): MetadataRoute.Manifest {
   return {
     name: "DAM.FUN",
     short_name: "DAM",
-    description: "Every token gets a dam. A share of its creator fees funds buybacks, adds liquidity and fills a reserve.",
+    description: "Launch a token on X Layer. The tax on each trade is burned, added as liquidity that stays, and shared with The Big DAM.",
     start_url: "/",
     display: "standalone",
     background_color: "#F5F1E5",

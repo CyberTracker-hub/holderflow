@@ -6,7 +6,9 @@ import Link from "next/link";
 import { useState } from "react";
 import { Beaver } from "@/components/dam/art";
 import { Chip, SimStamp } from "@/components/dam/bits";
-import { percent, shortAddress, useXConfig, useXToken, useXTokens, type XToken } from "@/lib/xlayer";
+import { XHero } from "@/components/dam/x-hero";
+import { fmtCompactToken, fmtToken } from "@/lib/format";
+import { POOL_STATE_LABEL, percent, shortAddress, useXBigDam, useXChain, useXConfig, useXToken, useXTokens, type XChain, type XToken } from "@/lib/xlayer";
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
@@ -18,18 +20,18 @@ function Mark({ token }: { token: Pick<XToken, "symbol"> }) {
   );
 }
 
-/** Where 100 OKB of trading tax goes: the split every token here was launched with. */
-function Split() {
+/** Where the trading tax goes: the split every token here was launched with. */
+export function Split() {
   const parts = splitTax(100n);
   const rows: Array<[string, bigint, string, string]> = [
-    ["Burned", parts.burn, "bg-timber", "The tokens the tax buys are destroyed."],
+    ["Burned", parts.burn, "bg-timber", "That share of the tax is burned."],
     ["Liquidity, for good", parts.liquidity, "bg-river", "Added to the token's pool. The LP tokens go to the dead address, so nobody can take the liquidity out."],
-    ["The Big DAM", parts.bigDam, "bg-signal", "Paid to The Big DAM's address."],
+    ["The Big DAM", parts.bigDam, "bg-signal", "Paid to The Big DAM, DAM.FUN's own address."],
   ];
   return (
     <section className="sheet p-6" aria-label="Where the tax goes">
       <h2 className="text-2xl">Where the tax goes</h2>
-      <p className="mt-1 max-w-[62ch]">Of every 100 OKB of tax on a token&apos;s trades. The split is written into the token when it is created; Flap&apos;s contracts carry it out, and nobody can change it.</p>
+      <p className="mt-1 max-w-[66ch]">Flap, whose contracts create the token and carry this out, takes its own fee from the tax first. Of every 100 OKB that is left:</p>
       <div className="mt-4 flex h-8 overflow-hidden rounded-md border-2 border-pine" role="img" aria-label={`${parts.burn} burned, ${parts.liquidity} to liquidity, ${parts.bigDam} to The Big DAM`}>
         {rows.map(([label, amount, tone]) => (
           <div key={label} className={tone} style={{ width: `${amount}%` }} />
@@ -46,32 +48,39 @@ function Split() {
           </li>
         ))}
       </ul>
+      <p className="mt-4 max-w-[70ch] text-sm text-muted">The split is written into the token when it is created. Neither its creator nor DAM.FUN can change it. Flap&apos;s administrators can change the address that receives The Big DAM&apos;s share; each token&apos;s page shows who is paid right now.</p>
+    </section>
+  );
+}
+
+/** The three things a first-time reader should be able to answer after one visit. */
+function ThreeAnswers() {
+  const items: Array<[string, React.ReactNode]> = [
+    ["Who receives the tax?", <>Flap takes its own fee first. Of the rest, 40% is burned, 40% becomes liquidity that stays in the token&apos;s pool, and 20% is paid to The Big DAM, which is DAM.FUN&apos;s own address. The creator receives none of it.</>],
+    ["What can change later?", <>Not the tax and not the split: they are written into the token when it is created, and neither the creator nor DAM.FUN holds a key that changes them. Flap&apos;s administrators can change who receives The Big DAM&apos;s share.</>],
+    ["Where can I verify it?", <>Each token&apos;s page links the transaction that created it, and shows what its own contracts answer on X Layer: who is paid, what has been paid, and what has been added as liquidity.</>],
+  ];
+  return (
+    <section className="grid gap-x-10 gap-y-8 pt-16 md:grid-cols-3" aria-label="Three questions">
+      {items.map(([question, answer]) => (
+        <div key={question} className="border-t-2 border-pine pt-4">
+          <h2 className="text-2xl">{question}</h2>
+          <p className="mt-2 max-w-[44ch] text-muted">{answer}</p>
+        </div>
+      ))}
     </section>
   );
 }
 
 export function XHome() {
-  const config = useXConfig();
   const tokens = useXTokens();
   const [search, setSearch] = useState("");
   const q = search.trim().toLowerCase();
   const items = (tokens.data?.items ?? []).filter((t) => !q || t.name.toLowerCase().includes(q) || t.symbol.toLowerCase().includes(q) || t.address.toLowerCase() === q);
   return (
-    <div className="container-page pt-10">
-      <header className="grid items-end gap-8 lg:grid-cols-[1fr_auto]">
-        <div>
-          <h1 className="text-5xl md:text-6xl">DAM.FUN on X Layer</h1>
-          <p className="mt-3 max-w-[62ch] text-lg">Launch a token on X Layer through Flap. A tax on each trade is burned, turned into liquidity that stays, and shared with The Big DAM. You sign one transaction in your own wallet.</p>
-          <div className="mt-5 flex flex-wrap items-center gap-3">
-            <Link href="/x/launch" className={buttonStyles({ size: "lg" })}>
-              Launch on X Layer
-            </Link>
-            {config.data?.simulated && <SimStamp />}
-          </div>
-        </div>
-        <Beaver pose="wave" className="hidden h-40 w-auto lg:block" />
-      </header>
-
+    <>
+    <XHero />
+    <div className="container-page">
       <div className="pt-8">
         <Split />
       </div>
@@ -118,7 +127,115 @@ export function XHome() {
           </ul>
         )}
       </section>
+
+      <ThreeAnswers />
+      <p className="pt-6">
+        <Link href="/x/how-it-works" className="text-lg font-semibold text-river-deep underline decoration-2 underline-offset-[5px]">
+          How a launch works, step by step
+        </Link>
+      </p>
     </div>
+    </>
+  );
+}
+
+const clock = (ms: number) => `${new Date(ms).toISOString().slice(11, 19)} UTC`;
+const UNREAD = <span className="text-muted">Not read</span>;
+
+/** What the token's own contracts answer on X Layer right now. Nothing in this section is computed or stored by DAM.FUN. */
+function Books({ address, bigDam }: { address: string; bigDam: string | null }) {
+  const chain = useXChain(address);
+  const c: XChain | undefined = chain.data;
+  if (chain.isLoading) return <div className="mt-6 h-56 animate-pulse rounded-lg bg-paper-2" aria-busy />;
+  if (!c) {
+    return (
+      <section className="sheet mt-6 p-6" aria-label="On X Layer now">
+        <h2 className="text-2xl">On X Layer now</h2>
+        <p className="mt-2 max-w-[62ch]">X Layer did not answer, so this token&apos;s figures could not be read. The token itself is not affected.</p>
+      </section>
+    );
+  }
+  const unit = c.split && !c.split.paidInOkb ? "of the paired currency" : "OKB";
+  const okb = (wei: string | null) => (wei === null ? null : `${fmtToken(wei, 18, 4)} ${unit}`);
+  const tokens = (wei: string | null) => (wei === null ? null : fmtCompactToken(wei, 18));
+  const withWaiting = (done: string | null, waiting: string | null) => (done === null ? UNREAD : waiting !== null && BigInt(waiting) > 0n ? `${done}, and ${okb(waiting)} waiting to be paid out` : done);
+  const deadShare = c.deadWei !== null && c.supplyWei !== null && BigInt(c.supplyWei) > 0n ? Number((BigInt(c.deadWei) * 10_000n) / BigInt(c.supplyWei)) / 100 : null;
+  const otherSplit = c.split !== null && (c.split.bigDamBps !== DAM_SPLIT.bigDamBps || c.split.burnBps !== DAM_SPLIT.burnBps || c.split.liquidityBps !== DAM_SPLIT.liquidityBps);
+  const receiver =
+    c.receiver === null ? (
+      UNREAD
+    ) : (
+      <span className="flex flex-wrap items-center gap-2">
+        {c.simulated ? <span className="break-all">{c.receiver}</span> : <a href={explorerAddress(c.receiver)} target="_blank" rel="noreferrer" className="break-all text-river-deep underline">{c.receiver}</a>}
+        {c.receiverIsBigDam === true && <Chip tone="water">The Big DAM</Chip>}
+        {c.receiverIsBigDam === false && <Chip tone="warn">Not The Big DAM</Chip>}
+      </span>
+    );
+  const rows: Array<[string, React.ReactNode]> = [
+    ["Trading", c.state === null ? UNREAD : POOL_STATE_LABEL[c.state]],
+    ["Tax now", c.taxRate === null ? UNREAD : c.taxRate.buy === c.taxRate.sell ? `${percent(c.taxRate.buy)} on buys and sells` : `${percent(c.taxRate.buy)} on buys, ${percent(c.taxRate.sell)} on sells`],
+    ["Flap's own fee", c.split === null ? (c.simulated ? <span className="text-muted">Not known in the simulation</span> : UNREAD) : `${percent(c.split.flapFeeBps)} of the tax, taken before the split`],
+    ["Split in force", c.split === null ? (c.simulated ? <span className="text-muted">The DAM split, as launched</span> : UNREAD) : `${percent(c.split.burnBps)} burned, ${percent(c.split.liquidityBps)} to liquidity, ${percent(c.split.bigDamBps)} to the receiver${c.split.dividendBps > 0 ? `, ${percent(c.split.dividendBps)} to holders` : ""}`],
+    ["The receiver is", receiver],
+    ["Paid to the receiver so far", withWaiting(okb(c.sentToReceiverWei), c.waitingForReceiverWei)],
+    ["Added as liquidity so far", c.liquidityQuoteWei === null ? UNREAD : withWaiting(`${okb(c.liquidityQuoteWei)}${c.liquidityTokensWei !== null ? ` and ${tokens(c.liquidityTokensWei)} tokens` : ""}`, c.waitingForLiquidityWei)],
+    ["Supply now", tokens(c.supplyWei) ?? UNREAD],
+    ["Held by the dead address", c.deadWei === null ? UNREAD : `${tokens(c.deadWei)}${deadShare !== null ? ` (${deadShare}% of the supply)` : ""}`],
+  ];
+  return (
+    <section className="sheet mt-6 p-6" aria-label="On X Layer now">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
+        <h2 className="text-2xl">On X Layer now</h2>
+        <p className="tabular text-sm text-muted">{c.simulated ? "Simulated: a token that has never been traded" : `Read from the token's own contracts at ${clock(c.readAtMs)}`}</p>
+      </div>
+      {c.receiverIsBigDam === false && (
+        <p className="mt-3 max-w-[70ch] border-l-4 border-warn pl-3 font-semibold" role="alert">
+          The receiver of this token&apos;s tax is no longer The Big DAM{bigDam ? ` (${shortAddress(bigDam)})` : ""}. It was changed after the launch, which only Flap&apos;s administrators can do.
+        </p>
+      )}
+      {otherSplit && (
+        <p className="mt-3 max-w-[70ch] border-l-4 border-warn pl-3 font-semibold" role="alert">
+          The split in force is not the one this token was launched with.
+        </p>
+      )}
+      <dl className="mt-3 grid gap-x-8 gap-y-2 sm:grid-cols-[auto_1fr]">
+        {rows.map(([label, value]) => (
+          <div key={label} className="contents">
+            <dt className="font-semibold">{label}</dt>
+            <dd className="tabular">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
+/** The Big DAM on X Layer: its address and what it holds. */
+export function BigDamCard() {
+  const dam = useXBigDam();
+  const d = dam.data;
+  return (
+    <section id="big-dam" className="sheet scroll-mt-6 p-6" aria-label="The Big DAM">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-2xl">The Big DAM</h2>
+        {d?.simulated && <SimStamp />}
+      </div>
+      <p className="mt-2 max-w-[66ch]">The Big DAM is DAM.FUN&apos;s own address on X Layer. Every token launched here is created with it as the receiver of 20% of the tax that is left after Flap&apos;s fee. That is the only thing DAM.FUN is paid.</p>
+      {dam.isLoading ? (
+        <div className="mt-4 h-16 animate-pulse rounded-lg bg-paper-2" aria-busy />
+      ) : !d ? (
+        <p className="mt-4 font-semibold">{(dam.error as { status?: number } | null)?.status === 409 ? "The Big DAM has no address on X Layer yet, so launching is not set up on this site." : "The API did not answer, so the address could not be shown."}</p>
+      ) : (
+        <dl className="mt-4 grid gap-x-8 gap-y-2 sm:grid-cols-[auto_1fr]">
+          <dt className="font-semibold">Address</dt>
+          <dd className="tabular break-all">{d.simulated ? d.address : <a href={explorerAddress(d.address)} target="_blank" rel="noreferrer" className="text-river-deep underline">{d.address}</a>}</dd>
+          <dt className="font-semibold">Holds now</dt>
+          <dd className="tabular">{d.balanceWei === null ? "Not read: X Layer did not answer" : `${fmtToken(d.balanceWei, 18, 4)} OKB`}</dd>
+          <dt className="font-semibold">Tokens launched here</dt>
+          <dd className="tabular">{d.tokens}</dd>
+        </dl>
+      )}
+    </section>
   );
 }
 
@@ -132,8 +249,8 @@ export function XTokenPage({ address }: { address: string }) {
       <div className="container-page pt-10">
         <h1 className="text-4xl">No DAM launch at this address</h1>
         <p className="mt-3 max-w-[60ch]">{token.isError && (token.error as { status?: number }).status !== 404 && (token.error as { status?: number }).status !== 400 ? "The API did not answer, so the register could not be read." : "Only tokens launched on X Layer with the DAM split are listed here. A token launched on Flap with another split is not."}</p>
-        <Link href="/x" className={`${buttonStyles({ variant: "secondary" })} mt-5`}>
-          Back to X Layer
+        <Link href="/" className={`${buttonStyles({ variant: "secondary" })} mt-5`}>
+          Back to the tokens
         </Link>
       </div>
     );
@@ -151,7 +268,7 @@ export function XTokenPage({ address }: { address: string }) {
   const facts: Array<[string, React.ReactNode]> = [
     ["Tax on buys", percent(t.taxBuyBps)],
     ["Tax on sells", percent(t.taxSellBps)],
-    ["Of the tax", `${percent(DAM_SPLIT.burnBps)} burned, ${percent(DAM_SPLIT.liquidityBps)} to liquidity for good, ${percent(DAM_SPLIT.bigDamBps)} to The Big DAM`],
+    ["Of the tax, after Flap's fee", `${percent(DAM_SPLIT.burnBps)} burned, ${percent(DAM_SPLIT.liquidityBps)} to liquidity for good, ${percent(DAM_SPLIT.bigDamBps)} to The Big DAM`],
     ["Created by", t.simulated ? shortAddress(t.creator) : <a key="c" href={explorerAddress(t.creator)} target="_blank" rel="noreferrer" className="text-river-deep underline">{shortAddress(t.creator)}</a>],
     ["Launched", day(t.createdAtMs)],
   ];
@@ -177,7 +294,7 @@ export function XTokenPage({ address }: { address: string }) {
       </header>
 
       <section className="sheet mt-8 p-6" aria-label="Who receives the tax">
-        <h2 className="text-2xl">Who receives the tax</h2>
+        <h2 className="text-2xl">As it was launched</h2>
         <dl className="mt-3 grid gap-x-8 gap-y-2 sm:grid-cols-[auto_1fr]">
           {facts.map(([label, value]) => (
             <div key={label} className="contents">
@@ -187,6 +304,8 @@ export function XTokenPage({ address }: { address: string }) {
           ))}
         </dl>
       </section>
+
+      <Books address={t.address} bigDam={config.data?.bigDam ?? null} />
 
       <div className="pt-6">
         <Split />
@@ -198,7 +317,7 @@ export function XTokenPage({ address }: { address: string }) {
           <p className="mt-2 max-w-[62ch]">Nowhere: this token comes from the local test data, so there is nothing to look up on a chain.</p>
         ) : (
           <>
-            <p className="mt-2 max-w-[66ch]">The split is in the transaction that created the token. This site read it from X Layer before it listed the token; you can read the same thing yourself.</p>
+            <p className="mt-2 max-w-[66ch]">The split is in the transaction that created the token. This site read it from X Layer before it listed the token; you can read the same thing yourself. The figures above are asked from the token and its tax processor each time, and are not stored here.</p>
             <ul className="mt-4 flex flex-wrap gap-3">
               <li><a href={explorerTx(t.txHash)} target="_blank" rel="noreferrer" className={buttonStyles({ variant: "secondary" })}>The launch transaction</a></li>
               <li><a href={explorerAddress(t.address)} target="_blank" rel="noreferrer" className={buttonStyles({ variant: "secondary" })}>The token on the explorer</a></li>

@@ -20,8 +20,8 @@
 | `packages/blockchain/src/lpSigner.test.ts` (10) | scripted chain | The signer's decisions on a deposit and on an LP burn, from the measured effect |
 | `packages/blockchain/src/liquidity.test.ts` (5) | recorded mainnet pool | Reading a coin's pool; deposits built by Pump's SDK stay inside both ceilings and pass the signer's rules, for a pair pool and for a SOL pool |
 | `packages/engine/src/damChain.test.ts` (18) | scripted chain + PostgreSQL | The chain adapter (quotes, preparing, sending, reading back, lock evidence) and one worker pass over a registered coin, including the switches and the rule that keeps the two engines apart |
-| `packages/xlayer` (9) | pure | X Layer: what a creator signs (Flap tax token with the 20/40/40 split), the vanity salt, reading a landed launch back and refusing anything that is not a DAM launch |
-| `apps/api/src/xlayer.test.ts` (7) | HTTP via `inject`, scripted chain | The X Layer register: a token is listed only after its transaction is read from the chain as a DAM launch; the JSON-RPC reader; the upload to Flap's storage |
+| `packages/xlayer` (13) | pure | X Layer: what a creator signs (Flap tax token with the 20/40/40 split), the vanity salt, reading a landed launch back and refusing anything that is not a DAM launch, and reading a token's own figures from the token and its tax processor without guessing what could not be read |
+| `apps/api/src/xlayer.test.ts` (13) | HTTP via `inject`, scripted chain | The X Layer register: a token is listed only after its transaction is read from the chain as a DAM launch; the JSON-RPC reader; the upload to Flap's storage |
 | `apps/web/e2e/dam.spec.ts` (22) | browser against `pnpm demo` | The DAM.FUN visitor journey: home, search, map and list, launch and resume, a dam's tabs, receipts and their trail, replay, flow figures, race, calendar, old addresses, keyboard, missing things, API not answering, no wallet, and no sideways scrolling at 390, 768 and 1440 px |
 
 ```bash
