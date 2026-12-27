@@ -69,7 +69,13 @@ export function alreadyDistributed(received: bigint): Level1Result {
 
 /* ─────────────── Level 2 ─────────────── */
 
-export type LiquidityRegime = "NORMAL" | "LOW";
+/**
+ * The four market conditions a cycle can be opened in. Three are liquidity levels, measured by
+ * the price impact of one fixed reference order. The fourth, extreme volatility, overrides the
+ * liquidity level whenever volatility was measured and is valid.
+ */
+export type LiquidityRegime = "LOW" | "NORMAL" | "HIGH" | "EXTREME_VOLATILITY";
+export const REGIMES: readonly LiquidityRegime[] = ["LOW", "NORMAL", "HIGH", "EXTREME_VOLATILITY"];
 
 export interface Level2Shares {
   buybackBps: number;
@@ -77,11 +83,19 @@ export interface Level2Shares {
   reservoirBps: number;
 }
 
+/** Names the table below. A cycle records the version it was opened with, so a later change never rewrites an earlier cycle. */
+export const LEVEL2_VERSION = "test-2";
+
 /** Starting values for the test environment. Production parameters are configuration, not code. */
 export const LEVEL2_DEFAULTS: Record<LiquidityRegime, Level2Shares> = {
-  NORMAL: { buybackBps: 5_000, liquidityBps: 4_000, reservoirBps: 1_000 },
   LOW: { buybackBps: 2_500, liquidityBps: 6_500, reservoirBps: 1_000 },
+  NORMAL: { buybackBps: 5_000, liquidityBps: 4_000, reservoirBps: 1_000 },
+  HIGH: { buybackBps: 7_000, liquidityBps: 2_000, reservoirBps: 1_000 },
+  EXTREME_VOLATILITY: { buybackBps: 1_500, liquidityBps: 1_500, reservoirBps: 7_000 },
 };
+
+const REGIME_LABELS: Record<LiquidityRegime, string> = { LOW: "Low liquidity", NORMAL: "Normal liquidity", HIGH: "High liquidity", EXTREME_VOLATILITY: "Extreme volatility" };
+export const regimeLabel = (regime: LiquidityRegime): string => REGIME_LABELS[regime];
 
 export function assertLevel2(shares: Level2Shares): void {
   const parts = [shares.buybackBps, shares.liquidityBps, shares.reservoirBps];

@@ -1,5 +1,7 @@
 "use client";
 
+import { regimeLabel } from "@holderflow/dam/split";
+
 import { buttonStyles } from "@holderflow/ui/variants";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
@@ -55,7 +57,7 @@ function DemoControls({ dam }: { dam: DamDetailDto }) {
   const client = useQueryClient();
   const router = useRouter();
   const pathname = usePathname();
-  const [scenario, setScenario] = useState<"NORMAL" | "LOW" | "WAITING_FOR_POOL" | null>(null);
+  const [scenario, setScenario] = useState<"NORMAL" | "LOW" | "HIGH" | "EXTREME" | "WAITING_FOR_POOL" | null>(null);
   const refresh = async () => {
     await client.invalidateQueries({ queryKey: ["dam"] });
   };
@@ -73,7 +75,7 @@ function DemoControls({ dam }: { dam: DamDetailDto }) {
     },
   });
   const change = useMutation({
-    mutationFn: (next: "NORMAL" | "LOW" | "WAITING_FOR_POOL") => api(`/v1/dam/demo/tokens/${dam.mint}/scenario`, { method: "POST", body: { scenario: next } }),
+    mutationFn: (next: "NORMAL" | "LOW" | "HIGH" | "EXTREME" | "WAITING_FOR_POOL") => api(`/v1/dam/demo/tokens/${dam.mint}/scenario`, { method: "POST", body: { scenario: next } }),
     onSuccess: async (_data, next) => {
       setScenario(next);
       await refresh();
@@ -106,6 +108,8 @@ function DemoControls({ dam }: { dam: DamDetailDto }) {
             [
               ["NORMAL", "Normal liquidity"],
               ["LOW", "Low liquidity"],
+              ["HIGH", "High liquidity"],
+              ["EXTREME", "Extreme volatility"],
               ["WAITING_FOR_POOL", "Waiting for pool"],
             ] as const
           ).map(([id, label]) => (
@@ -335,7 +339,7 @@ export function TokenDam({ mint }: { mint: string }) {
         <SplitBadge dam={dam} />
         <Chip tone={dam.stage === "ACTIVE" ? "plain" : "warn"}>{STAGE_TEXT[dam.stage]}</Chip>
         {dam.engine === "IGLOO_LEGACY" && <Chip title="This vault is from before DAM and is still run by the Igloo round runner.">From before DAM</Chip>}
-        {dam.regime && <Chip tone="water">{dam.regime === "LOW" ? "Low liquidity" : "Normal liquidity"}</Chip>}
+        {dam.regime && <Chip tone={dam.regime === "EXTREME_VOLATILITY" ? "warn" : "water"}>{regimeLabel(dam.regime)}</Chip>}
         {dam.paused && <Chip tone="warn">Paused</Chip>}
         {!dam.simulated && <Chip>{NETWORK_NAME[dam.network] ?? dam.network}</Chip>}
         <span className="tabular text-sm text-muted">{dam.updatedAt ? `Last event ${ago(dam.updatedAt, now)}` : "No events yet"}</span>

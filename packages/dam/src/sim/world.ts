@@ -5,7 +5,7 @@ import { WSOL, encodeEvent, type DamEvent } from "../events";
 import { projectLedger } from "../ledger";
 import { REGIME_DEFAULTS } from "../regime";
 import { POLICY_DEFAULTS, advance, recordFees, recordObservation, type DamPolicy, type RunnerCtx } from "../runner";
-import { classifySplit, fullAllocation, type SplitView } from "../split";
+import { classifySplit, fullAllocation, regimeLabel, type LiquidityRegime, type SplitView } from "../split";
 import { MemoryDamStore, type DamConfig } from "../store";
 import { eventLine, receiptOf } from "../views";
 import { SIM_AMM_PROGRAM, SIM_TOKEN_PROGRAM, SimChain, type LockBehaviour, type SimMarket } from "./chain";
@@ -40,7 +40,10 @@ export const simPolicy = (overrides: Partial<DamPolicy> = {}): DamPolicy => ({
   ...overrides,
 });
 
-export type Scenario = "NORMAL" | "LOW" | "WAITING_FOR_POOL";
+export type Scenario = "NORMAL" | "LOW" | "HIGH" | "EXTREME" | "WAITING_FOR_POOL";
+export const SCENARIOS: readonly Scenario[] = ["LOW", "NORMAL", "HIGH", "EXTREME", "WAITING_FOR_POOL"];
+/** The market condition a scenario's measurements lead to. */
+export const regimeOfScenario = (scenario: Scenario): LiquidityRegime => (scenario === "LOW" ? "LOW" : scenario === "HIGH" ? "HIGH" : scenario === "EXTREME" ? "EXTREME_VOLATILITY" : "NORMAL");
 
 /** Reference price of every simulated token: 1 SOL buys 1,000,000 whole tokens (6 decimals). */
 const REFERENCE = { quote: SOL, base: 1_000_000n * 1_000_000n };
@@ -49,9 +52,14 @@ const REFERENCE = { quote: SOL, base: 1_000_000n * 1_000_000n };
 export const LOW_TAPE_PPM = [2_900, 4_200, 2_700, 3_300, 4_600, 3_100, 2_800];
 /** A deep pool: a 4 SOL order moves the price about 0.03%. */
 export const NORMAL_TAPE_PPM = [300, 320, 290, 310, 300, 330, 300];
+/** A very deep pool: a 4 SOL order moves the price about 0.006%. */
+export const HIGH_TAPE_PPM = [60, 70, 55, 65, 60, 70, 60];
+/** What a measurement reports as volatility: calm in three scenarios, 8.5% in the extreme one. */
+export const CALM_VOLATILITY_PPM = 8_000;
+export const EXTREME_VOLATILITY_PPM = 85_000;
 
 function market(mint: string, scenario: Scenario, lock: LockBehaviour = "BURN", feeBps = 0): SimMarket {
-  const quote = scenario === "LOW" ? 1_375n * SOL : 13_000n * SOL;
+  const quote = scenario === "LOW" ? 1_375n * SOL : scenario === "HIGH" ? 66_000n * SOL : 13_000n * SOL;
   return {
     mint,
     quoteMint: WSOL,
@@ -60,7 +68,8 @@ function market(mint: string, scenario: Scenario, lock: LockBehaviour = "BURN", 
     venue: scenario === "WAITING_FOR_POOL" ? "CURVE" : "POOL",
     pool: simAddress(`pool:${mint}`),
     reserves: { quote, base: (quote * REFERENCE.base) / REFERENCE.quote, feeBps, lpSupply: 1_000_000_000_000n },
-    tapePpm: scenario === "LOW" ? LOW_TAPE_PPM : scenario === "NORMAL" ? NORMAL_TAPE_PPM : undefined,
+    tapePpm: scenario === "LOW" ? LOW_TAPE_PPM : scenario === "HIGH" ? HIGH_TAPE_PPM : scenario === "NORMAL" || scenario === "EXTREME" ? NORMAL_TAPE_PPM : undefined,
+    volatilityPpm: scenario === "EXTREME" ? EXTREME_VOLATILITY_PPM : CALM_VOLATILITY_PPM,
     tapeOrder: 4n * SOL,
     referencePrice: REFERENCE,
     lock,
@@ -148,7 +157,7 @@ export async function measure(world: World, mint: string, count = 3): Promise<vo
     const pool = await world.chain.pool(mint);
     if (!pool) return;
     const quote = await world.chain.quoteBuy(mint, world.policy.regime.referenceOrder);
-    await recordObservation(world.ctx, { mint, pool: pool.identity.address, order: world.policy.regime.referenceOrder, impactPpm: quote?.impactPpm ?? null, source: "sim-quote" });
+    await recordObservation(world.ctx, { mint, pool: pool.identity.address, order: world.policy.regime.referenceOrder, impactPpm: quote?.impactPpm ?? null, source: "sim-quote", volatilityPpm: world.chain.markets.get(mint)?.volatilityPpm ?? null });
     world.chain.advanceTime(MIN + 1_000);
   }
 }
@@ -315,7 +324,7 @@ export async function continueLaunch(world: World, mint: string): Promise<DamCon
   return next;
 }
 
-/** Demo only: put a simulated token's market into one of the three scenarios by hand. */
+/** Demo only: put a simulated token's market into one of the scenarios by hand. */
 export async function setScenario(world: World, mint: string, scenario: Scenario): Promise<void> {
   const config = await world.store.getConfig(mint);
   if (!config || !config.simulated) throw new Error("Not a simulated token");
@@ -341,7 +350,7 @@ export async function simulateFees(world: World, mint: string, amount: bigint, i
  * own. It reads and writes nothing outside itself, so replaying never changes any dam's books,
  * and every replay produces the same events: `fingerprint` is their hash.
  */
-export async function replayBuild(scenario: Scenario): Promise<ReplayDto> {
+export async function replayBuild(scenario: Scenario, fees: bigint = 100n * SOL): Promise<ReplayDto> {
   const start = Date.UTC(2027, 0, 4, 12, 0, 0);
   // The worked example states its costs: none. Trading fee, network fee and rent are all zero here.
   const policy = simPolicy({ buyback: { ...BUYBACK_DEFAULTS, fixedCostPerOrder: 0n, accountCost: 0n }, regime: REGIME_DEFAULTS });
@@ -349,9 +358,10 @@ export async function replayBuild(scenario: Scenario): Promise<ReplayDto> {
   world.chain.networkFee = 0n;
   world.chain.accountRent = 0n;
   await addToken(world, { label: "big", name: "Main Token (test data)", symbol: "MAIN", createdAtMs: start, isBigDam: true }, "NORMAL", "BURN", 0);
-  const token = await addToken(world, { label: `replay-${scenario}`, name: scenario === "LOW" ? "Low Tide" : scenario === "NORMAL" ? "Timber" : "Sapling", symbol: scenario === "LOW" ? "TIDE" : scenario === "NORMAL" ? "TMBR" : "SAP", createdAtMs: start }, scenario, "BURN", 0);
+  const names: Record<Scenario, [string, string]> = { LOW: ["Low Tide", "TIDE"], NORMAL: ["Timber", "TMBR"], HIGH: ["Deep Water", "DEEP"], EXTREME: ["White Water", "WILD"], WAITING_FOR_POOL: ["Sapling", "SAP"] };
+  const token = await addToken(world, { label: `replay-${scenario}`, name: names[scenario][0], symbol: names[scenario][1], createdAtMs: start }, scenario, "BURN", 0);
   await measure(world, token.mint);
-  await payFees(world, token.mint, 100n * SOL, `replay-${scenario}`);
+  await payFees(world, token.mint, fees, `replay-${scenario}`);
   await runToQuiet(world, token.mint);
 
   const config = (await world.store.getConfig(token.mint))!;
@@ -366,21 +376,20 @@ export async function replayBuild(scenario: Scenario): Promise<ReplayDto> {
       after: { received: ledger.received.toString(), buybackSpent: ledger.buyback.spent.toString(), liquidityDeposited: ledger.liquidity.depositedQuote.toString(), reservoir: ledger.reservoir.toString(), sections: ledger.sections.length, tokensBought: ledger.tokens.bought.toString(), tokensBurned: ledger.tokens.burned.toString() },
     };
   });
-  const regime = scenario === "LOW" ? "LOW" : "NORMAL";
-  const a = fullAllocation(100n * SOL, regime);
+  const regime = regimeOfScenario(scenario);
+  const a = fullAllocation(fees, regime);
+  const market: Record<Scenario, string> = {
+    LOW: "Measured price impact of a 4 SOL order, one measurement per minute: 0.29%, 0.42%, 0.27%, 0.33%, 0.46%, 0.31%, 0.28%. Limit: 0.35%.",
+    NORMAL: "A deep pool: the whole buyback budget is inside the 0.35% limit as one order.",
+    HIGH: "A very deep pool: a 4 SOL order moves the price about 0.006%, under the 0.01% line for high liquidity, three measurements in a row.",
+    EXTREME: "Volatility measured at 8.5%, three measurements in a row, above the 5% line. That overrides the liquidity level: most of the dam's share goes to the Reservoir.",
+    WAITING_FOR_POOL: "The token is still on its bonding curve. There is no pool to deposit into, so the liquidity budget waits.",
+  };
   return {
     scenario,
-    title: scenario === "LOW" ? "Low liquidity" : scenario === "NORMAL" ? "Normal liquidity" : "Waiting for pool",
-    assumptions: [
-      "Fixed test data. 100 SOL of creator fees arrive whole and are divided once.",
-      "This example charges no trading fee, no network fee and no rent, so the figures are exact.",
-      scenario === "LOW"
-        ? "Measured price impact of a 4 SOL order, one measurement per minute: 0.29%, 0.42%, 0.27%, 0.33%, 0.46%, 0.31%, 0.28%. Limit: 0.35%."
-        : scenario === "NORMAL"
-          ? "A deep pool: the whole buyback budget is inside the 0.35% limit as one order."
-          : "The token is still on its bonding curve. There is no pool to deposit into, so the liquidity budget waits.",
-    ],
-    allocation: { gross: (100n * SOL).toString(), bigDam: a.bigDam.toString(), own: a.own.toString(), buyback: a.buyback.toString(), liquidity: a.liquidity.toString(), reservoir: a.reservoir.toString() },
+    title: scenario === "WAITING_FOR_POOL" ? "Waiting for pool" : regimeLabel(regime),
+    assumptions: [`Fixed test data. ${fees / SOL} SOL of creator fees arrive whole and are divided once.`, "This example charges no trading fee, no network fee and no rent, so the figures are exact.", market[scenario]],
+    allocation: { gross: fees.toString(), bigDam: a.bigDam.toString(), own: a.own.toString(), buyback: a.buyback.toString(), liquidity: a.liquidity.toString(), reservoir: a.reservoir.toString() },
     steps,
     fingerprint: createHash("sha256").update(events.map(encodeEvent).join("\n")).digest("hex").slice(0, 16),
   };

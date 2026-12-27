@@ -5,7 +5,7 @@ import type { DamEvent, DamNetwork, FeesReceived, Proof } from "./events";
 import { projectLedger, type DamLedger, type Reservation } from "./ledger";
 import { burnDecision, classifyLock, planLpDeposit, verifyPool, type LockEvidence, type PoolIdentity } from "./liquidity";
 import { REGIME_DEFAULTS, decideRegime, type ImpactObservation, type RegimeParams } from "./regime";
-import { LEVEL2_DEFAULTS, allocateOwnShare, splitCreatorFees, type FeeSplit, type Level2Shares, type LiquidityRegime } from "./split";
+import { LEVEL2_DEFAULTS, LEVEL2_VERSION, allocateOwnShare, splitCreatorFees, type FeeSplit, type Level2Shares, type LiquidityRegime } from "./split";
 import { GLOBAL_PAUSE_FLAG, type DamConfig, type DamJob, type DamStore, type JobData } from "./store";
 
 /**
@@ -60,6 +60,8 @@ export interface DamChain {
 export interface DamPolicy {
   split: FeeSplit;
   level2: Record<LiquidityRegime, Level2Shares>;
+  /** Names `level2`. Written into every cycle opened with it. */
+  level2Version: string;
   regime: RegimeParams;
   buyback: BuybackPolicy;
   lp: { slippageBps: number; minBudget: bigint };
@@ -77,6 +79,7 @@ export interface DamPolicy {
 export const POLICY_DEFAULTS: DamPolicy = {
   split: { ownBps: 8_000, bigDamBps: 2_000 },
   level2: LEVEL2_DEFAULTS,
+  level2Version: LEVEL2_VERSION,
   regime: REGIME_DEFAULTS,
   buyback: BUYBACK_DEFAULTS,
   lp: { slippageBps: 100, minBudget: 1_000_000_000n },
@@ -160,12 +163,12 @@ export async function recordFees(
   return { booked: result.appended.includes(`fee:${input.key}`), own, bigDam };
 }
 
-export async function recordObservation(ctx: Pick<RunnerCtx, "store" | "chain">, input: { mint: string; pool: string; order: bigint; impactPpm: number | null; source: string; atMs?: number }): Promise<void> {
+export async function recordObservation(ctx: Pick<RunnerCtx, "store" | "chain">, input: { mint: string; pool: string; order: bigint; impactPpm: number | null; source: string; atMs?: number; volatilityPpm?: number | null }): Promise<void> {
   const config = await ctx.store.getConfig(input.mint);
   if (!config) throw new Error(`No dam for ${input.mint}`);
   const atMs = input.atMs ?? ctx.chain.nowMs();
   await ctx.store.commit({
-    events: [{ kind: "IMPACT_OBSERVED", key: `obs:${input.mint}:${input.source}:${atMs}`, mint: input.mint, atMs, network: ctx.chain.network, simulated: ctx.chain.simulated, quoteMint: config.quoteMint, proof: { signature: null, program: null, simRef: null }, pool: input.pool, order: input.order, impactPpm: input.impactPpm, source: input.source }],
+    events: [{ kind: "IMPACT_OBSERVED", key: `obs:${input.mint}:${input.source}:${atMs}`, mint: input.mint, atMs, network: ctx.chain.network, simulated: ctx.chain.simulated, quoteMint: config.quoteMint, proof: { signature: null, program: null, simRef: null }, pool: input.pool, order: input.order, impactPpm: input.impactPpm, source: input.source, ...(input.volatilityPpm !== undefined ? { volatilityPpm: input.volatilityPpm } : {}) }],
   });
 }
 
@@ -240,7 +243,7 @@ async function openCycle(ctx: RunnerCtx, config: DamConfig, events: DamEvent[], 
   const allocated = new Set(events.flatMap((e) => (e.kind === "CYCLE_OPENED" ? e.deposits : [])));
   const pending = events.filter((e) => (e.kind === "FEES_RECEIVED" || e.kind === "BIG_DAM_SHARE") && !allocated.has(e.key));
   const pool = await ctx.chain.pool(config.mint);
-  const observations: ImpactObservation[] = events.flatMap((e) => (e.kind === "IMPACT_OBSERVED" ? [{ atMs: e.atMs, pool: e.pool, order: e.order, impactPpm: e.impactPpm, source: e.source }] : []));
+  const observations: ImpactObservation[] = events.flatMap((e) => (e.kind === "IMPACT_OBSERVED" ? [{ atMs: e.atMs, pool: e.pool, order: e.order, impactPpm: e.impactPpm, source: e.source, ...(e.volatilityPpm !== undefined ? { volatilityPpm: e.volatilityPpm } : {}) }] : []));
   let regime: LiquidityRegime;
   let regimeReason: string;
   if (!pool) {
@@ -271,6 +274,7 @@ async function openCycle(ctx: RunnerCtx, config: DamConfig, events: DamEvent[], 
     number,
     regime,
     regimeReason,
+    policyVersion: ctx.policy.level2Version,
     deposits: pending.map((e) => e.key),
     own,
     buyback: budgets.buyback,

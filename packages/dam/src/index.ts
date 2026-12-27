@@ -8,4 +8,8 @@ export * from "./ledger";
 export * from "./store";
 export * from "./runner";
 export * from "./views";
+export * from "./intelligence";
+export * from "./rewards";
+export * from "./connect";
+export * from "./explorer";
 export type * from "./dto";

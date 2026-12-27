@@ -5,7 +5,7 @@
 
 export type SplitStatusDto = "LOCKED_80_20" | "LEGACY_SPLIT" | "INCOMPLETE" | "UNVERIFIED";
 export type StageDto = "TOKEN_CREATED" | "FEE_SETUP_INCOMPLETE" | "ACTIVE";
-export type RegimeDto = "NORMAL" | "LOW";
+export type RegimeDto = "LOW" | "NORMAL" | "HIGH" | "EXTREME_VOLATILITY";
 export type LpStatusDto = "NONE" | "WAITING_FOR_POOL" | "IN_PROGRESS" | "LIQUIDITY_ADDED" | "LOCK_PENDING" | "LOCK_UNVERIFIED" | "LOCKED";
 
 export interface SplitDto {
@@ -30,6 +30,12 @@ export interface EventLineDto {
   simulated: boolean;
   /** PERMANENT_SECTION marks the events that added a section to the dam. */
   tone: "FEE" | "CYCLE" | "BUY" | "WAIT" | "BURN" | "LIQUIDITY" | "PERMANENT_SECTION" | "LOCK_TIMED" | "PROBLEM" | "LEGACY";
+  /** The transaction, for an event that happened on a chain. Always null for simulated events. */
+  signature: string | null;
+  /** A simulated event's reference in the test data. Never a transaction. */
+  simRef: string | null;
+  /** The cycle's number, on the event that opened it. Null on every other event. */
+  cycle: number | null;
 }
 
 export interface DamSummaryDto {
@@ -186,7 +192,7 @@ export interface ReplayStepDto {
 }
 
 export interface ReplayDto {
-  scenario: "NORMAL" | "LOW" | "WAITING_FOR_POOL";
+  scenario: "NORMAL" | "LOW" | "HIGH" | "EXTREME" | "WAITING_FOR_POOL";
   title: string;
   /** Stated plainly on the page: what is fixed in this example. */
   assumptions: string[];

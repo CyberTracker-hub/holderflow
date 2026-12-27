@@ -15,7 +15,7 @@ type Node = "fees" | "big" | "own" | "buyback" | "liquidity" | "reservoir";
  * again. Every station can be pressed. The figures come from the same functions the engine uses.
  */
 export function FlowDiagram() {
-  const [regime, setRegime] = useState<"NORMAL" | "LOW">("NORMAL");
+  const [regime, setRegime] = useState<"LOW" | "NORMAL" | "HIGH" | "EXTREME_VOLATILITY">("NORMAL");
   const [open, setOpen] = useState<Node>("fees");
   const a = fullAllocation(100n * SOL, regime);
   const halves = flatHalves(a.liquidity);
@@ -46,11 +46,13 @@ export function FlowDiagram() {
   return (
     <div>
       <div className="mb-4 flex flex-wrap items-center gap-2" role="group" aria-label="Liquidity level">
-        <span className="font-semibold">Liquidity level</span>
+        <span className="font-semibold">Market condition</span>
         {(
           [
             ["NORMAL", "Normal liquidity"],
             ["LOW", "Low liquidity"],
+            ["HIGH", "High liquidity"],
+            ["EXTREME_VOLATILITY", "Extreme volatility"],
           ] as const
         ).map(([id, label]) => (
           <button key={id} onClick={() => setRegime(id)} aria-pressed={regime === id} className={`h-10 rounded-md border-2 border-pine px-3.5 text-sm font-semibold ${regime === id ? "bg-pine text-paper" : "bg-surface hover:bg-paper-2"}`}>

@@ -38,7 +38,7 @@ class DamHttpError extends Error {
 
 const Mint = z.object({ mint: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/) });
 const ReceiptParams = Mint.extend({ id: z.string().regex(/^[A-Za-z0-9_-]{1,200}$/) });
-const Scenario = z.enum(["NORMAL", "LOW", "WAITING_FOR_POOL"]);
+const Scenario = z.enum(["NORMAL", "LOW", "HIGH", "EXTREME", "WAITING_FOR_POOL"]);
 
 function parse<T extends z.ZodType>(schema: T, data: unknown): z.infer<T> {
   const result = schema.safeParse(data);

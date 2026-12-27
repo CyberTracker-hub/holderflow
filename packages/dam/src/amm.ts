@@ -42,6 +42,28 @@ export function projectBuy(pool: PoolReserves, input: bigint): BuyProjection {
   return { input, tradeFee, out, impactPpm, after: { ...pool, base: pool.base - out, quote: pool.quote + net } };
 }
 
+export interface SellProjection {
+  /** Tokens sold, base units. */
+  input: bigint;
+  /** Fee taken from the quote paid out. Already reflected in `out`. */
+  tradeFee: bigint;
+  /** Quote received after the fee. */
+  out: bigint;
+  /** How far the price received (before fee) is below the pool's price before the order, parts per million, rounded up. */
+  impactPpm: number;
+  after: PoolReserves;
+}
+
+/** A constant-product sell: tokens in, quote out, with the pool's fee taken from the quote. */
+export function projectSell(pool: PoolReserves, input: bigint): SellProjection {
+  if (input <= 0n) throw new Error("A sell must sell something");
+  if (pool.base <= 0n || pool.quote <= 0n) throw new Error("The pool is empty");
+  const gross = (pool.quote * input) / (pool.base + input);
+  const tradeFee = ceilDiv(gross * BigInt(pool.feeBps), BPS);
+  const impactPpm = Number(ceilDiv(input * PPM, pool.base + input));
+  return { input, tradeFee, out: gross - tradeFee, impactPpm, after: { ...pool, base: pool.base + input, quote: pool.quote - gross } };
+}
+
 /** Runs orders one after another on the same pool: each one meets the pool the previous left behind. */
 export function projectSequence(pool: PoolReserves, orders: bigint[]): { fills: BuyProjection[]; out: bigint; tradeFees: bigint; after: PoolReserves } {
   const fills: BuyProjection[] = [];

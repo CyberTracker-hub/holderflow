@@ -3,7 +3,7 @@ import { isqrt, projectBuy, projectDeposit, projectSequence, zapSwapAmount, type
 import { BUYBACK_DEFAULTS, checkOrder, planBuyback, walkMeasurements, type BuyQuote } from "./buyback";
 import { burnDecision, classifyLock, flatHalves, planLpDeposit, verifyPool, type PoolIdentity } from "./liquidity";
 import { REGIME_DEFAULTS, decideRegime, type ImpactObservation } from "./regime";
-import { DAM_SPLIT, allocateOwnShare, alreadyDistributed, classifySplit, fullAllocation, splitCreatorFees, splitFigures } from "./split";
+import { DAM_SPLIT, LEVEL2_DEFAULTS, allocateOwnShare, alreadyDistributed, classifySplit, fullAllocation, splitCreatorFees, splitFigures } from "./split";
 
 const SOL = 1_000_000_000n;
 
@@ -59,7 +59,7 @@ describe("level 1 and level 2", () => {
   it("refuses negative amounts and shares that do not add up", () => {
     expect(() => splitCreatorFees(-1n)).toThrow();
     expect(() => splitCreatorFees(10n, { ownBps: 8_000, bigDamBps: 1_000 })).toThrow();
-    expect(() => allocateOwnShare(10n, "NORMAL", { NORMAL: { buybackBps: 5_000, liquidityBps: 4_000, reservoirBps: 500 }, LOW: { buybackBps: 2_500, liquidityBps: 6_500, reservoirBps: 1_000 } })).toThrow();
+    expect(() => allocateOwnShare(10n, "NORMAL", { ...LEVEL2_DEFAULTS, NORMAL: { buybackBps: 5_000, liquidityBps: 4_000, reservoirBps: 500 } })).toThrow();
   });
 });
 

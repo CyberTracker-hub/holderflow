@@ -58,6 +58,8 @@ export interface CycleOpened extends Base {
   /** Frozen for this cycle. */
   regime: LiquidityRegime;
   regimeReason: string;
+  /** Version of the level-2 table the budgets were computed with. Absent on cycles opened before the table was versioned. */
+  policyVersion?: string;
   /** Keys of the FEES_RECEIVED events this cycle allocates. Each is allocated exactly once. */
   deposits: string[];
   own: bigint;
@@ -72,6 +74,8 @@ export interface ImpactObserved extends Base {
   order: bigint;
   impactPpm: number | null;
   source: string;
+  /** Volatility measured with the same observation, in parts per million. Absent: the source does not measure it. Null: it could not. */
+  volatilityPpm?: number | null;
 }
 
 export interface BuybackFilled extends Base {

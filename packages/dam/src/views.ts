@@ -1,7 +1,7 @@
 import type { BigDamDto, CalendarDayDto, DamDetailDto, DamSummaryDto, EventLineDto, LpStatusDto, RaceDto, ReceiptDto, ReceiptRowDto, SplitDto, WaitingDto } from "./dto";
 import type { DamEvent } from "./events";
 import { projectLedger, raceWeek, reconcile, type DamLedger, type Reservation } from "./ledger";
-import { splitFigures, type SplitView } from "./split";
+import { regimeLabel, splitFigures, type SplitView } from "./split";
 import type { DamConfig, DamJob, DamStore } from "./store";
 import { GLOBAL_PAUSE_FLAG } from "./store";
 
@@ -36,7 +36,8 @@ const TITLES: Record<DamEvent["kind"], string> = {
 const pctOfPpm = (ppm: number | null) => (ppm === null ? "unknown" : `${(ppm / 10_000).toFixed(2)}%`);
 
 export function eventLine(event: DamEvent): EventLineDto {
-  const base = { id: receiptId(event), kind: event.kind, at: iso(event.atMs), simulated: event.simulated };
+  // A simulated event never carries a signature, so the site can never build a transaction link for it.
+  const base = { id: receiptId(event), kind: event.kind, at: iso(event.atMs), simulated: event.simulated, signature: event.simulated ? null : event.proof.signature, simRef: event.simulated ? event.proof.simRef : null, cycle: event.kind === "CYCLE_OPENED" ? event.number : null };
   switch (event.kind) {
     case "FEES_RECEIVED":
       return { ...base, title: TITLES.FEES_RECEIVED, summary: `q:${event.amount - (event.source === "UNDIVIDED" ? event.bigDam : 0n)}`, tone: "FEE" };
@@ -219,7 +220,7 @@ function rowsOf(e: DamEvent): { rows: ReceiptRowDto[]; note: string | null } {
       return { rows: [q("Received by The Big DAM", e.amount), text("From token", e.fromMint)], note: null };
     case "CYCLE_OPENED":
       return {
-        rows: [q("Allocated in this cycle", e.own), text("Liquidity level, frozen for the cycle", e.regime === "LOW" ? "Low liquidity" : "Normal liquidity"), q("Buyback budget", e.buyback), q("Liquidity budget", e.liquidity), q("Reservoir", e.reservoir), text("Why this level", e.regimeReason)],
+        rows: [q("Allocated in this cycle", e.own), text("Market condition, frozen for the cycle", regimeLabel(e.regime)), ...(e.policyVersion ? [text("Table of shares", `version ${e.policyVersion}`)] : []), q("Buyback budget", e.buyback), q("Liquidity budget", e.liquidity), q("Reservoir", e.reservoir), text("Why this level", e.regimeReason)],
         note: "Budgets are before execution costs. Costs and anything unused stay in the books of the budget they belong to.",
       };
     case "BUYBACK_FILLED":

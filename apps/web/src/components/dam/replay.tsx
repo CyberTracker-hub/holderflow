@@ -13,6 +13,8 @@ import { ReceiptSheet } from "./receipt";
 const SCENARIOS = [
   ["NORMAL", "Normal liquidity"],
   ["LOW", "Low liquidity"],
+  ["HIGH", "High liquidity"],
+  ["EXTREME", "Extreme volatility"],
   ["WAITING_FOR_POOL", "Waiting for pool"],
 ] as const;
 const QUOTE = { symbol: "SOL", decimals: 9 };

@@ -13,7 +13,7 @@ export interface DamStatus {
   split: { ownBps: number; bigDamBps: number };
   /** What the next fee lock made on this deployment writes. Differs from `split` only where an operator set another value. */
   newLaunchSplit: { ownBps: number; bigDamBps: number };
-  level2: Record<"NORMAL" | "LOW", { buybackBps: number; liquidityBps: number; reservoirBps: number }>;
+  level2: Record<"LOW" | "NORMAL" | "HIGH" | "EXTREME_VOLATILITY", { buybackBps: number; liquidityBps: number; reservoirBps: number }>;
   regime: { referenceOrder: string; enterLowPpm: number; exitLowPpm: number; confirmations: number; windowMinutes: number };
   buyback: { maxImpactPpm: number; maxSlippageBps: number; maxQuoteAgeSeconds: number; maxParts: number; minOrder: string };
   note: string;

@@ -41,6 +41,8 @@ export interface SimMarket {
   tokenAccountOpen: boolean;
   /** When false, quotes report a failed simulation. */
   simulationOk?: boolean;
+  /** What a measurement of this market reports as volatility, in parts per million. Null: the measurement fails. */
+  volatilityPpm?: number | null;
 }
 
 interface SimTx {
