@@ -118,7 +118,13 @@ export function priceAtE12(seed: MarketSeed, atMs: number, nowMs: number): bigin
 
 const TRADERS = 37;
 /** The simulated address of one of the tape's traders. Starts with "Sim". */
-export const simTrader = (mint: string, index: number): string => `SimTrader${String(index).padStart(2, "0")}${mint.slice(3, 21)}`;
+export function simTrader(mint: string, index: number): string {
+  const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  const s = seedOf(`${mint}:trader:${index}`);
+  let out = "Sim";
+  for (let i = 0; i < 40; i++) out += B58[mix(s, i, 7) % 58];
+  return out;
+}
 
 /** Every simulated trade in [fromMs, toMs), oldest first. Nothing before the token existed, nothing in the future. */
 export function simTrades(seed: MarketSeed, fromMs: number, toMs: number, nowMs: number): SimTrade[] {

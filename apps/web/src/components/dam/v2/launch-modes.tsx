@@ -8,7 +8,7 @@ import { toUnits } from "@/lib/v2";
 
 export type LaunchMode = "STANDARD" | "REWARDS" | "FAIR";
 const MODES: Array<[LaunchMode, string, string]> = [
-  ["STANDARD", "Standard", "Today's launch on Pump with the DAM split: 80% of creator fees to the token's own dam, 20% to The Big DAM."],
+  ["STANDARD", "Standard", "Today's launch on Pump, with DAM's 80/20 split of the creator fees."],
   ["REWARDS", "Rewards", "The same launch and the same split, plus a reward pot that is funded separately and can be turned on afterwards."],
   ["FAIR", "Fair Launch", "A fixed price, a limit per address and nothing set aside beforehand. A model only: see below."],
 ];

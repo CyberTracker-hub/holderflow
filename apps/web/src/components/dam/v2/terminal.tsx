@@ -31,9 +31,12 @@ function useParam<T extends string>(key: string, allowed: readonly T[], fallback
   return [value, set];
 }
 
-function Chart({ market, kind }: { market: Available; kind: "line" | "candles" }) {
-  const W = 960, H = 360, PAD = { l: 8, r: 86, t: 14, b: 62 };
-  const candles = market.candles;
+/** One drawing for wide screens and one for a phone: fewer periods and the same text size, so the figures stay readable. */
+function Chart({ market, kind, compact = false, className }: { market: Available; kind: "line" | "candles"; compact?: boolean; className?: string }) {
+  const W = compact ? 420 : 960, H = compact ? 300 : 360, PAD = { l: 6, r: compact ? 92 : 104, t: 14, b: 62 };
+  /** Four significant digits, written out: never in exponent form. */
+  const axis = (n: number) => (n <= 0 ? "0" : n >= 1 ? n.toLocaleString("en-US", { maximumFractionDigits: 3 }) : n.toFixed(Math.min(12, 3 - Math.floor(Math.log10(n)))));
+  const candles = compact ? market.candles.slice(-72) : market.candles;
   const num = (v: string) => priceNumber(v, market.decimals, market.quote.decimals);
   const view = useMemo(() => {
     const highs = candles.map((c) => num(c.h));
@@ -43,7 +46,7 @@ function Chart({ market, kind }: { market: Available; kind: "line" | "candles" }
     const volumes = candles.map((c) => Number(BigInt(c.v)));
     return { max: max + span * 0.06, min: min - span * 0.06, maxVolume: Math.max(...volumes, 1), volumes };
   }, [candles]);
-  if (candles.length < 2) return <p className="p-8 text-center text-muted">Not enough history for this interval yet.</p>;
+  if (candles.length < 2) return <p className={cn("p-8 text-center text-muted", className)}>Not enough history for this interval yet.</p>;
   const plotW = W - PAD.l - PAD.r, plotH = H - PAD.t - PAD.b;
   const step = plotW / candles.length;
   const x = (i: number) => PAD.l + step * (i + 0.5);
@@ -52,16 +55,16 @@ function Chart({ market, kind }: { market: Available; kind: "line" | "candles" }
   const up = num(last.c) >= num(candles[0]!.o);
   const migratedAt = market.migration.migratedAt;
   const crossing = migratedAt ? candles.findIndex((c) => c.t >= migratedAt) : -1;
-  const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => view.min + (view.max - view.min) * f);
-  const labelEvery = Math.ceil(candles.length / 6);
+  const ticks = (compact ? [0.1, 0.5, 0.9] : [0, 0.25, 0.5, 0.75, 1]).map((f) => view.min + (view.max - view.min) * f);
+  const labelEvery = Math.ceil(candles.length / (compact ? 3 : 6));
   const timeLabel = (iso: string) => (market.interval === "1d" || market.interval === "4h" ? iso.slice(5, 10) : iso.slice(11, 16));
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="block h-auto w-full" role="img" aria-label={`Price of ${market.symbol ? `$${market.symbol}` : "the token"} in ${market.quote.symbol}, ${market.interval} ${kind === "line" ? "line" : "candles"}, ${candles.length} periods. Last ${fmtPrice(last.c, market.decimals, market.quote)}.`}>
+    <svg viewBox={`0 0 ${W} ${H}`} className={cn("h-auto w-full", className)} role="img" aria-label={`Price of ${market.symbol ? `$${market.symbol}` : "the token"} in ${market.quote.symbol}, ${market.interval} ${kind === "line" ? "line" : "candles"}, ${candles.length} periods. Last ${fmtPrice(last.c, market.decimals, market.quote)}.`}>
       {ticks.map((price) => (
         <g key={price}>
           <path d={`M${PAD.l} ${y(price)}H${W - PAD.r}`} stroke={INK} strokeWidth="1" opacity=".12" />
           <text x={W - PAD.r + 8} y={y(price) + 4} fontSize="12" fill={INK} opacity=".75" className="tabular">
-            {price.toPrecision(4)}
+            {axis(price)}
           </text>
         </g>
       ))}
@@ -267,7 +270,7 @@ export function Terminal({ mint }: { mint: string }) {
   const tone = (ppm: number | null) => (ppm === null || ppm === 0 ? undefined : ppm > 0 ? ("up" as const) : ("down" as const));
   return (
     <div className="pt-5">
-      <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-y-2 border-pine py-3 sm:grid-cols-4 lg:grid-cols-8">
+      <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-y-2 border-pine py-3 sm:grid-cols-4 lg:grid-cols-[1.7fr_repeat(7,minmax(0,1fr))]">
         <Stat label="Price" value={fmtPrice(m.priceE12, m.decimals, m.quote)} />
         <Stat label="5 min" value={fmtChange(m.changePpm.m5)} tone={tone(m.changePpm.m5)} />
         <Stat label="1 hour" value={fmtChange(m.changePpm.h1)} tone={tone(m.changePpm.h1)} />
@@ -299,7 +302,8 @@ export function Terminal({ mint }: { mint: string }) {
               ))}
             </div>
           </div>
-          <Chart market={m} kind={kind} />
+          <Chart market={m} kind={kind} compact className="block sm:hidden" />
+          <Chart market={m} kind={kind} className="hidden sm:block" />
           <p className="px-1 pt-1 text-xs text-muted">{m.note}</p>
         </section>
         <TradePanel market={m} />
@@ -311,7 +315,7 @@ export function Terminal({ mint }: { mint: string }) {
           {tab === "trades" &&
             (trades.data?.items.length ? (
               <div className="overflow-x-auto">
-                <table className="tabular w-full min-w-[34rem] text-sm">
+                <table className="tabular w-full text-sm sm:min-w-[34rem]">
                   <caption className="sr-only">The 50 most recent trades, newest first</caption>
                   <thead>
                     <tr className="text-left text-muted">
@@ -320,18 +324,21 @@ export function Terminal({ mint }: { mint: string }) {
                       <th className="text-right font-semibold">{m.quote.symbol}</th>
                       <th className="text-right font-semibold">Tokens</th>
                       <th className="text-right font-semibold">Price</th>
-                      <th className="pl-4 font-semibold">Trader</th>
+                      <th className="hidden pl-4 font-semibold sm:table-cell">Trader</th>
                     </tr>
                   </thead>
                   <tbody className="ledger">
                     {trades.data.items.map((t) => (
                       <tr key={t.id}>
                         <td className="py-1.5">{ago(t.at, now)}</td>
-                        <td className={cn("font-bold", t.side === "BUY" ? "text-river-deep" : "text-bad")}>{t.side === "BUY" ? "Buy" : "Sell"}</td>
+                        <td className={cn("font-bold", t.side === "BUY" ? "text-river-deep" : "text-bad")}>
+                          {t.side === "BUY" ? "Buy" : "Sell"}
+                          {t.mine && <span className="ml-1 font-semibold text-pine sm:hidden">(you)</span>}
+                        </td>
                         <td className="text-right">{fmtQuote(t.quote, m.quote, 3).replace(` ${m.quote.symbol}`, "")}</td>
                         <td className="text-right">{fmtTokens(t.base, m.decimals)}</td>
                         <td className="text-right">{fmtPrice(t.priceE12, m.decimals, m.quote).replace(` ${m.quote.symbol}`, "")}</td>
-                        <td className="pl-4">{t.mine ? <b>You (simulated)</b> : shortAddr(t.trader)}</td>
+                        <td className="hidden pl-4 sm:table-cell">{t.mine ? <b>You (simulated)</b> : shortAddr(t.trader)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -357,7 +364,7 @@ export function Terminal({ mint }: { mint: string }) {
                   ))}
                 </ul>
                 <div className="mt-3 overflow-x-auto">
-                  <table className="tabular w-full min-w-[30rem] text-sm">
+                  <table className="tabular w-full text-sm">
                     <caption className="sr-only">The 20 largest holders</caption>
                     <thead>
                       <tr className="text-left text-muted">

@@ -51,7 +51,7 @@ export function RewardsView({ mint }: { mint: string }) {
               Rewards are optional and off by default. A pot is paid for separately: it takes nothing from this token&apos;s dam, from The Big DAM or from creator fees, and turning it on adds no fee to any trade.
             </p>
             <p className="mt-1 max-w-[70ch] text-sm text-muted">{r.source}</p>
-            <dl className="mt-4 grid grid-cols-3 gap-4 border-y-2 border-pine py-3">
+            <dl className="mt-4 grid gap-3 border-y-2 border-pine py-3 sm:grid-cols-3">
               {(
                 [
                   ["Funded", r.funded],
@@ -66,8 +66,8 @@ export function RewardsView({ mint }: { mint: string }) {
               ))}
             </dl>
             {demo && (
-              <button type="button" onClick={() => fund.mutate()} disabled={fund.isPending} className={`${buttonStyles({ variant: r.enabled ? "secondary" : "primary" })} mt-4`}>
-                {fund.isPending ? "Funding" : r.enabled ? "Fund another period with 10 SOL (simulated)" : "Turn on with a simulated pot of 10 SOL"}
+              <button type="button" onClick={() => fund.mutate()} disabled={fund.isPending} className={`${buttonStyles({ variant: r.enabled ? "secondary" : "primary" })} mt-4 h-auto min-h-11 max-w-full py-2 text-left whitespace-normal`}>
+                {fund.isPending ? "Funding" : r.enabled ? "Fund another 10 SOL period" : "Turn on with a simulated pot of 10 SOL"}
               </button>
             )}
           </>
@@ -84,7 +84,7 @@ export function RewardsView({ mint }: { mint: string }) {
           <section className="sheet p-5" aria-label="Your rewards">
             <h2 className="text-2xl">Your share</h2>
             <p className="tabular mt-1 text-sm text-muted">Simulated wallet {shortAddr(r.you.address)}. Buy the token in the Terminal before a period is settled to hold a counted balance.</p>
-            <dl className="mt-3 grid grid-cols-3 gap-4">
+            <dl className="mt-3 grid gap-4 sm:grid-cols-3">
               {(
                 [
                   ["Earned", r.you.earned],
@@ -117,9 +117,9 @@ export function RewardsView({ mint }: { mint: string }) {
                   {p.holders} addresses counted. Left out: {p.excluded.map((e) => e.reason.toLowerCase()).join(", ") || "none"}. Left over by rounding and kept in the pot: {fmtQuote(p.remainder, quote, 9)}.
                 </p>
                 <div className="mt-3 flex flex-wrap items-center gap-3">
-                  <p className="tabular font-semibold">Your share of this period: {p.yours === null ? "none (no counted balance when it was settled)" : fmtQuote(p.yours, quote, 6)}</p>
+                  <p className="tabular min-w-0 font-semibold break-words">Your share of this period: {p.yours === null ? "none (no counted balance when it was settled)" : fmtQuote(p.yours, quote, 6)}</p>
                   {p.yours !== null && BigInt(p.yours) > 0n && (
-                    <button type="button" onClick={() => claim.mutate(p.id)} disabled={claim.isPending} className={buttonStyles({ size: "sm", variant: paid ? "secondary" : "primary" })}>
+                    <button type="button" onClick={() => claim.mutate(p.id)} disabled={claim.isPending} className={`${buttonStyles({ size: "sm", variant: paid ? "secondary" : "primary" })} h-auto min-h-9 py-1.5 whitespace-normal`}>
                       {paid ? "Claim again (pays nothing)" : "Claim"}
                     </button>
                   )}
