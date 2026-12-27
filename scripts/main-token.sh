@@ -4,7 +4,7 @@
 #   ./scripts/main-token.sh <mint address>  sets the main token
 #
 # The main token's campaign vault is the central vault. The main token locks 100% of its
-# creator fees to it; every other coin's "lock fees" button sends 30% there and 70% to the
+# creator fees to it; every other coin's "lock fees" button sends CENTRAL_FEE_SHARE_BPS there (default 20%) and the rest to the
 # coin's own vault. Until a main token is set AND registered on the site, the button refuses
 # to lock anything, because Pump.fun makes a lock permanent.
 #

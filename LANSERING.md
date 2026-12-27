@@ -1,5 +1,7 @@
 # Lansering av HOLDERFLOW
 
+> **DAM.FUN (27.12.2026):** Nettstedet er bygget om til DAM.FUN. Nye låser deler nå 80/20 (80 % til tokenets egen dam, 20 % til The Big DAM) i stedet for 70/30. Coins som allerede er låst, beholder delingen sin. Les [docs/DAM.md](./docs/DAM.md) før du ruller ut: DAM-syklusen (tilbakekjøp, likviditet, Reservoir) er bare testet i simulering og er avslått mot ekte kjeder.
+
 Dette er oppskriften fra tom server til en plattform som kjører. Følg den ovenfra og ned.
 
 **Les dette først.** Koden er testet lokalt og i Docker, men den har aldri snakket med ekte Solana, Pump.fun eller Jupiter. Den første gangen det skjer, er når du kjører steg 4 og 6 under. Derfor er rekkefølgen: devnet først, så mainnet med små beløp, så åpent for andre. Ikke hopp over devnet.
@@ -203,7 +205,7 @@ Slik fungerer den: hver coin får sin egen vault (igloo). Creator fees låses ti
 
 - **Seal:** prisen vaulten betalte er lik eller høyere enn forrige kjøp (eller det er første kjøp). Da brennes alt vaulten holder.
 - **Fracture:** prisen er lavere enn forrige kjøp. Da brennes halvparten av det nye kjøpet. Resten blir låst i vaulten og brennes ved neste Seal.
-- **70/30:** låseknappen sender 70 % av coinens creator fees til coinens egen vault og 30 % til sentral-vaulten. Sentral-vaulten er vaulten til hovedtokenet ($IGLOO). Hovedtokenet sender 100 % til sin egen vault.
+- **80/20 (før DAM: 70/30):** låseknappen sender 80 % av coinens creator fees til coinens egen vault og 20 % til sentral-vaulten (styres av `CENTRAL_FEE_SHARE_BPS`, standard 2000). Sentral-vaulten er vaulten til hovedtokenet ($IGLOO). Hovedtokenet sender 100 % til sin egen vault.
 
 Ingenting selges, og ingenting deles ut. En lås på Pump.fun kan aldri endres.
 
@@ -242,14 +244,14 @@ Ingenting selges, og ingenting deles ut. En lås på Pump.fun kan aldri endres.
 
 7. **Sjekk:** kjør `./scripts/preflight.sh` på app-serveren. «Central vault» skal være PASS. «Recipients» skal si at vaults kjøper, låser og brenner.
 
-Etter dette låser alle andre coins 70/30 med knappen.
+Etter dette låser alle andre coins 80/20 med knappen.
 
 ### Viktig
 
 - Sett hovedtokenet **før** noen andre låser. Knappen nekter uansett å låse før sentral-vaulten finnes.
 - Ikke bytt hovedtoken etterpå. Coins som allerede har låst, betaler fortsatt til den gamle vaulten for alltid.
-- BALL (testcoinen) er allerede låst 100 % til sin egen vault. Det kan ikke endres til 70/30.
-- Ingen brenning og ingen 70/30-lås er kjørt med ekte penger ennå. Første gang er testen. Start med små beløp.
+- BALL (testcoinen) er allerede låst 100 % til sin egen vault. Det kan ikke endres.
+- Ingen brenning og ingen delt lås (verken 70/30 eller 80/20) er kjørt med ekte penger ennå. Første gang er testen. Start med små beløp.
 - Dette er ikke juridisk vurdert. Et hovedtoken som får 30 % av feesa fra alle andre coins bør en advokat se på før du markedsfører det.
 
 ## Pengene i vaulten blir i coinen

@@ -1,5 +1,7 @@
 # Implementation status
 
+> **DAM.FUN rebuild (2026-12-27):** this document describes the Igloo system as it was before the rebuild. What the rebuild added, what is simulated and what is missing before production is in [docs/DAM.md](./docs/DAM.md). New fee locks default to 80/20 (was 70/30); splits already locked are unchanged.
+
 Last updated: 2026-11-28, end of the second build session.
 
 **Read this first.** The system is built, tested and packaged for deployment on two servers. What has still **not** happened is any run against a live Solana cluster, Pump.fun, Jupiter, Helius or Pinata — the build environment cannot reach them. Every integration with those services is written against their official documentation and SDK types and is marked below as *unverified live*. The operator has decided to launch; the launch guide (`LANSERING.md`) therefore makes the first deployment the live test: devnet first, then mainnet with small amounts and every spending switch off until turned on by hand.
