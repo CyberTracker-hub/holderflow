@@ -305,12 +305,52 @@ test("without a wallet: connecting explains what is needed and nothing else is b
   await expect(page.getByRole("link", { name: "Launch a token" }).first()).toBeVisible();
 });
 
+test("X Layer: the split is explained, a launch is simulated, and the token is listed with its address", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "X Layer" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("DAM.FUN on X Layer");
+  const split = page.getByRole("region", { name: "Where the tax goes" });
+  await expect(split.getByText("40 OKB").first()).toBeVisible();
+  await expect(split.getByText("20 OKB")).toBeVisible();
+  await page.getByRole("link", { name: "Launch on X Layer" }).click();
+
+  const simulate = page.getByRole("button", { name: "Simulate launch" });
+  await expect(simulate).toBeDisabled();
+  await expect(page.getByText("Enter a name.")).toBeVisible();
+  await page.getByLabel("Name").fill("River Otter");
+  await page.getByLabel("Ticker").fill("otter");
+  await page.getByLabel("Your first buy, in OKB (optional)").fill("abc");
+  await expect(page.getByText("The first buy must be an amount in OKB, or empty.")).toBeVisible();
+  await page.getByLabel("Your first buy, in OKB (optional)").fill("");
+  await page.getByRole("button", { name: "10%" }).click();
+  await expect(page.getByText("Of every 10%: 40% is burned, 40% becomes permanent liquidity, 20% goes to The Big DAM.", { exact: false })).toBeVisible();
+  await simulate.click();
+
+  // The token's address is the one Flap would give it: it ends in 7777.
+  await expect(page).toHaveURL(/\/x\/0x[0-9a-fA-F]{36}7777$/, { timeout: 60_000 });
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("River Otter");
+  const facts = page.getByRole("region", { name: "Who receives the tax" });
+  await expect(facts.getByText("10%").first()).toBeVisible();
+  await expect(facts.getByText("40% burned, 40% to liquidity for good, 20% to The Big DAM")).toBeVisible();
+  // Simulated: nothing to look up, and no link pretends otherwise.
+  await expect(page.getByText("Nowhere: this token comes from the local test data", { exact: false })).toBeVisible();
+  await expect(page.locator('a[href*="okx.com"], a[href*="flap.sh"]')).toHaveCount(0);
+
+  await page.goto("/x");
+  await page.getByLabel("Search tokens by name, ticker or address").fill("OTTER");
+  await expect(page.getByRole("link", { name: /River Otter/ })).toBeVisible();
+  await page.getByLabel("Search tokens by name, ticker or address").fill("nothing-here");
+  await expect(page.getByText('No token matches "nothing-here"')).toBeVisible();
+  await page.goto("/x/0x0000000000000000000000000000000000000001");
+  await expect(page.getByRole("heading", { name: "No DAM launch at this address" })).toBeVisible();
+});
+
 for (const width of [390, 768, 1440]) {
   test(`no sideways scrolling and a working menu at ${width}px`, async ({ page }) => {
     test.setTimeout(120_000);
     await page.setViewportSize({ width, height: 900 });
     const timber = await find(page, "Timber");
-    for (const path of ["/", "/river", "/river?view=list", `/dam/${timber.mint}`, `/dam/${timber.mint}?tab=receipts`, `/dam/${timber.mint}/receipt/lplock-lp-1`, "/big-dam", "/race", "/how-it-works", "/launch", "/my-dams", "/brand", "/docs/fees"]) {
+    for (const path of ["/", "/river", "/river?view=list", `/dam/${timber.mint}`, `/dam/${timber.mint}?tab=receipts`, `/dam/${timber.mint}/receipt/lplock-lp-1`, "/big-dam", "/race", "/how-it-works", "/launch", "/my-dams", "/brand", "/docs/fees", "/x", "/x/launch"]) {
       await page.goto(path);
       await page.waitForLoadState("networkidle");
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

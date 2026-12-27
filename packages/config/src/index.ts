@@ -80,6 +80,17 @@ const EnvSchema = z.object({
   /** Comma-separated wallet addresses allowed into the admin API, with role: "addr:OWNER,addr:OPERATOR". */
   ADMIN_WALLETS: z.string().default(""),
 
+  /**
+   * DAM.FUN on X Layer. The Big DAM's address there: it receives 20% of the tax of every token
+   * launched with the DAM split. Unset: launching on X Layer is off in this deployment.
+   */
+  XLAYER_BIG_DAM_ADDRESS: z
+    .string()
+    .regex(/^0x[0-9a-fA-F]{40}$/)
+    .optional()
+    .or(z.literal("").transform(() => undefined)),
+  /** Where the API reads X Layer from when it checks a reported launch. */
+  XLAYER_RPC_URL: z.string().url().default("https://rpc.xlayer.tech"),
   /** Host name of the view-only Igloo site that runs next to the main site (e.g. igloopad.fun). Unset: there is none. */
   IGLOO_DOMAIN: z
     .string()

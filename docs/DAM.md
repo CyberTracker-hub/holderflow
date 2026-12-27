@@ -94,6 +94,31 @@ Limits of this version:
 2. Have the two new signer requests and the chain adapter reviewed by someone other than their author.
 3. Turn it on for one coin on mainnet with small amounts before any other.
 
+## X Layer
+
+The owner decided to move the platform to X Layer, OKX's EVM layer 2 (chain 196, gas in OKB). Pump.fun does not exist there, so the X Layer side is built on Flap (flap.sh), which is deployed on X Layer. It is on the site under **X Layer** (`/x`).
+
+How a launch works:
+
+- The creator fills in the form on `/x/launch`. The site stores the image with Flap (through the API), finds the address Flap requires for a tax token (it must end in `7777`), and tries the launch against X Layer without sending it. A launch that would fail fails there, for free, with the chain's reason.
+- The creator reviews what will be signed and signs **one transaction in their own wallet**, straight to Flap's Portal (`newTokenV6`). DAM.FUN deploys no contract and holds no key on X Layer.
+- The split is written into the token and carried out by Flap's contracts: **20% of the trading tax to The Big DAM**, **40% burned**, **40% added as liquidity with the LP tokens sent to the dead address**. The creator chooses the tax (1%, 3%, 5% or 10% of each trade). No commission is taken for DAM.FUN on top.
+- Afterwards the site reports the transaction's hash to the API. The API reads the transaction from X Layer itself and lists the token only if it is a successful launch on Flap's Portal with exactly that split and The Big DAM as receiver. What a browser claims is never stored.
+
+Where it is: `packages/xlayer` (the launch, the salt, reading a launch back; pure), `apps/api/src/routes/xlayer.ts` (the register), `apps/web/src/app/x` (the pages), table `XLayerToken`.
+
+To turn it on: set `XLAYER_BIG_DAM_ADDRESS` to an address the owner controls on X Layer and roll out. Empty: the pages say launching is not set up. The address is written into every token at launch and cannot be changed for that token.
+
+Differences from the Solana side, by necessity:
+
+- No Reservoir: Flap's token has no slot for one. The split is 20 / 40 / 40.
+- No cost-aware buybacks and no liquidity levels: Flap's contracts convert the tax on their own schedule.
+- A token's page shows what was fixed at launch and where to verify it. It does not yet draw a dam or list each burn and liquidity deposit: that needs an indexer of Flap's events on X Layer, which is not built.
+- Trading happens on Flap; the token's page links there.
+- Tokens on Solana stay on Solana. Nothing is moved.
+
+**Not verified, and it matters:** nothing here has been run against X Layer. The build environment cannot reach the chain, and Flap's documentation lists no X Layer testnet. The interface is taken from Flap's own public sources (`IPortal.sol` in `flap-sh/FlapVaultExample`, the launch skill in `flap-sh/flap-skills`, and the addresses on docs.flap.sh), which describe BNB Chain in most examples. Whether Flap's Portal on X Layer accepts this exact launch (tax token V3, native OKB, the V2 migrator, DEX 0) is shown by the simulation the site runs before it asks for a signature: if it does not, the site stops with the reason and nothing is sent. The first real launch should be a throwaway token with no first buy, checked on the explorer and on Flap before anything is announced. The link format to a token on Flap (`flap.sh/token/<address>?chain=xlayer`) is from a third-party source and should be checked on that first token.
+
 ## Two sites: DAM.FUN and Igloo
 
 The deployment can serve two sites from the same API, database and vaults:
@@ -115,7 +140,7 @@ Once, on GitHub: set the repository variables the workflow names to the same val
 
 ## Migration and rollback
 
-- **Database:** two additive migrations, `20261227000000_dam` (five new tables: `DamConfig`, `DamEvent`, `DamJob`, `DamLock`, `DamFlag`) and `20261227010000_dam_prepared` (one: `DamPrepared`), under `packages/database/prisma/migrations/`. No existing table is altered, renamed or backfilled, and no data is searched and replaced. Applied by the existing runner (`pnpm db:deploy`). To take them out: the statements in each file's header. Dropping the tables undoes nothing that happened on a chain.
+- **Database:** three additive migrations, `20261227000000_dam` (five new tables: `DamConfig`, `DamEvent`, `DamJob`, `DamLock`, `DamFlag`), `20261227010000_dam_prepared` (one: `DamPrepared`) and `20261227020000_xlayer_tokens` (one: `XLayerToken`), under `packages/database/prisma/migrations/`. No existing table is altered, renamed or backfilled, and no data is searched and replaced. Applied by the existing runner (`pnpm db:deploy`). To take them out: the statements in each file's header. Dropping the tables undoes nothing that happened on a chain.
 - **Existing tokens:** shown from the existing tables as they are. Their mints, vaults, fee splits, blocks and receipts are unchanged; their old addresses (`/coin/<mint>`, `/coin/<mint>/block/<n>`) redirect to the dam and its receipt. Igloo blocks are listed apart from DAM sections and never counted as sections.
 - **Followers:** the browser's list from "My Village" is read as it is by My Dams.
 - **Code:** everything is on the local branch `dam-fun-rebuild`; `main` is untouched. Rolling back the code is deploying `main`.

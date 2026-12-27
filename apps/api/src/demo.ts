@@ -16,6 +16,8 @@ import Fastify from "fastify";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { registerDamRoutes } from "./routes/dam";
+import { registerXLayerRoutes, type XLayerToken } from "./routes/xlayer";
+import { LaunchError, buildLaunchParams, predictTokenAddress } from "@holderflow/xlayer";
 
 const PORT = Number(process.env.API_PORT ?? 4000);
 const FILE = resolve(process.env.DAM_DEMO_FILE ?? "data/dam-demo.json");
@@ -74,6 +76,41 @@ app.setErrorHandler((error: Error & { statusCode?: number }, _request, reply) =>
   return reply.code(status).send({ error: { code: status === 500 ? "INTERNAL" : "BAD_REQUEST", message: status === 500 ? "Something went wrong in the demo server." : error.message } });
 });
 app.setNotFoundHandler((_request, reply) => reply.code(404).send({ error: { code: "NOT_FOUND", message: "Route not found." } }));
+
+// X Layer in the demo: the same routes, with launches that exist only here. Nothing is read from or sent to a chain.
+const SIM_BIG_DAM = "0x00000000000000000000000000000000000da111";
+const xTokens = new Map<string, XLayerToken>();
+registerXLayerRoutes(app, {
+  bigDam: SIM_BIG_DAM,
+  simulated: true,
+  store: {
+    list: async () => [...xTokens.values()],
+    get: async (address) => xTokens.get(address.toLowerCase()) ?? null,
+    byHash: async (hash) => [...xTokens.values()].find((t) => t.txHash === hash) ?? null,
+    put: async (token) => void xTokens.set(token.address.toLowerCase(), token),
+  },
+  // The demo cannot see a chain, so a real transaction hash is never found here.
+  landed: async () => null,
+  upload: async () => "simulated-metadata",
+  now: () => Date.now(),
+});
+app.post("/v1/x/demo/launch", async (request, reply) => {
+  const body = (request.body ?? {}) as { name?: unknown; symbol?: unknown; taxRate?: unknown; creator?: unknown; salt?: unknown };
+  try {
+    const salt = typeof body.salt === "string" && /^0x[0-9a-f]{64}$/.test(body.salt) ? (body.salt as `0x${string}`) : null;
+    if (!salt) return reply.code(400).send({ error: { code: "INVALID_SALT", message: "The salt is missing." } });
+    const creator = typeof body.creator === "string" && /^0x[0-9a-fA-F]{40}$/.test(body.creator) ? body.creator : "0x000000000000000000000000000000000051A7ED";
+    const params = buildLaunchParams({ name: String(body.name ?? ""), symbol: String(body.symbol ?? ""), meta: "simulated-metadata", taxRate: Number(body.taxRate), firstBuy: 0n, bigDam: SIM_BIG_DAM, salt });
+    const address = predictTokenAddress(salt);
+    if (!address.toLowerCase().endsWith("7777")) return reply.code(400).send({ error: { code: "INVALID_SALT", message: "This salt does not give an address ending in 7777." } });
+    const token: XLayerToken = { address, creator, name: params.name, symbol: params.symbol, meta: params.meta, taxBuyBps: params.buyTaxRate, taxSellBps: params.sellTaxRate, txHash: `sim-${address.slice(2, 18).toLowerCase()}`, firstBuyWei: "0", createdAtMs: Date.now(), simulated: true };
+    xTokens.set(address.toLowerCase(), token);
+    return token;
+  } catch (error) {
+    if (error instanceof LaunchError) return reply.code(400).send({ error: { code: "INVALID_LAUNCH", message: error.message } });
+    throw error;
+  }
+});
 
 registerDamRoutes(app, {
   reader: {

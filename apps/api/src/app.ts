@@ -14,6 +14,7 @@ import { registerAdminRoutes } from "./routes/admin";
 import { registerAuthRoutes } from "./routes/auth";
 import { registerCampaignRoutes } from "./routes/campaigns";
 import { registerDamRoutes } from "./routes/dam";
+import { registerXLayerRoutes, rpcLanded, uploadToFlap, type XLayerToken } from "./routes/xlayer";
 import { allowedOrigins, registerEventRoutes } from "./routes/events";
 import { registerLaunchRoutes } from "./routes/launch";
 import { registerPublicRoutes } from "./routes/public";
@@ -88,6 +89,30 @@ export async function buildApp(deps: ApiDeps): Promise<FastifyInstance> {
   });
   // Whether the DAM engine may sign is decided in the worker; here it is only reported.
   const damSigning = damExecutionConfigured(deps.env);
+  // DAM.FUN on X Layer: a register of launches, each read from the chain before it is listed. Signs nothing.
+  registerXLayerRoutes(app, {
+    bigDam: deps.env.XLAYER_BIG_DAM_ADDRESS ?? null,
+    simulated: false,
+    store: {
+      list: async () => (await deps.ctx.db.xLayerToken.findMany({ orderBy: { createdAt: "desc" }, take: 500 })).map(xLayerRow),
+      get: async (address) => {
+        const row = await deps.ctx.db.xLayerToken.findFirst({ where: { address: { equals: address, mode: "insensitive" } } });
+        return row ? xLayerRow(row) : null;
+      },
+      byHash: async (hash) => {
+        const row = await deps.ctx.db.xLayerToken.findUnique({ where: { txHash: hash } });
+        return row ? xLayerRow(row) : null;
+      },
+      put: async (token) => {
+        const data = { creator: token.creator, name: token.name, symbol: token.symbol, meta: token.meta, taxBuyBps: token.taxBuyBps, taxSellBps: token.taxSellBps, txHash: token.txHash, firstBuyWei: token.firstBuyWei };
+        await deps.ctx.db.xLayerToken.upsert({ where: { address: token.address }, create: { address: token.address, ...data }, update: {} });
+      },
+    },
+    landed: rpcLanded(deps.env.XLAYER_RPC_URL),
+    upload: (input) => uploadToFlap(input),
+    now: () => deps.ctx.now().getTime(),
+  });
+
   registerDamRoutes(app, {
     reader: createReader(new CompositeDamStore(new PgDamStore(deps.ctx.db), legacy), { executionEnabled: damSigning }),
     mode: "live",
@@ -102,3 +127,17 @@ export async function buildApp(deps: ApiDeps): Promise<FastifyInstance> {
 
   return app;
 }
+
+const xLayerRow = (row: { address: string; creator: string; name: string; symbol: string; meta: string; taxBuyBps: number; taxSellBps: number; txHash: string; firstBuyWei: string; createdAt: Date }): XLayerToken => ({
+  address: row.address,
+  creator: row.creator,
+  name: row.name,
+  symbol: row.symbol,
+  meta: row.meta,
+  taxBuyBps: row.taxBuyBps,
+  taxSellBps: row.taxSellBps,
+  txHash: row.txHash,
+  firstBuyWei: row.firstBuyWei,
+  createdAtMs: row.createdAt.getTime(),
+  simulated: false,
+});

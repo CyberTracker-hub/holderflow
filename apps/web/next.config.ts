@@ -36,7 +36,7 @@ const csp = [
 const config: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
-  transpilePackages: ["@holderflow/ui", "@holderflow/config", "@holderflow/core", "@holderflow/types", "@holderflow/dam"],
+  transpilePackages: ["@holderflow/ui", "@holderflow/config", "@holderflow/core", "@holderflow/types", "@holderflow/dam", "@holderflow/xlayer"],
   /**
    * Addresses from before the rebuild keep working. A token's page used to be /coin/<mint>, and
    * that address is written into on-chain metadata as the token's website, so it must lead to

@@ -654,3 +654,20 @@ model DamPrepared {
 
   @@index([mint])
 }
+
+/// A token launched on X Layer through Flap with the DAM split. A row is written only after the
+/// launch transaction was read from the chain and found to be such a launch.
+model XLayerToken {
+  address     String   @id
+  creator     String
+  name        String
+  symbol      String
+  meta        String
+  taxBuyBps   Int
+  taxSellBps  Int
+  txHash      String   @unique
+  firstBuyWei String
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])
+}

@@ -17,6 +17,7 @@ const LINKS: ReadonlyArray<readonly [string, string]> = [
   ["/river", "River"],
   ["/my-dams", "My Dams"],
   ["/race", "The Race"],
+  ["/x", "X Layer"],
   ["/how-it-works", "How it works"],
 ];
 const MORE: ReadonlyArray<readonly [string, string]> = [

@@ -72,3 +72,12 @@ Short log for the rebuild of Igloo into DAM.FUN. Newest entry last. On resume: r
 ## Next step
 
 Run the whole cycle on devnet with a throwaway coin, have the signer requests and the chain adapter reviewed, then one coin on mainnet with small amounts. See [DAM.md](./DAM.md).
+
+## X Layer (started 2026-12-27, night)
+
+The owner decided to move the platform to X Layer (OKX's EVM layer 2, chain 196) and asked for a launchpad there quickly. Pump.fun does not exist on X Layer, so launches go through Flap (flap.sh), which is deployed there, with its Tax Token V3:
+
+- A launch is one transaction from the creator's own wallet: `Portal.newTokenV6`. No custom contract and no custodial key.
+- The split is fixed at launch and carried out by Flap's contracts: 20% of the tax to The Big DAM (`mktBps` 2000, the beneficiary), 40% burned (`deflationBps` 4000), 40% added as liquidity with the LP tokens sent to the dead address (`lpBps` 4000). There is no Reservoir on X Layer: Flap's token has no slot for one.
+- Source of the interface: Flap's own public repositories (`flap-sh/FlapVaultExample`, `flap-sh/flap-skills`) and docs.flap.sh. Addresses on X Layer are from Flap's "Deployed Contract Addresses" page.
+- Not possible from the build environment: reaching X Layer. Nothing here has been run against the chain; the site simulates the transaction against the chain before it asks for a signature.

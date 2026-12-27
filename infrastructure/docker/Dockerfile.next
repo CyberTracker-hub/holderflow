@@ -21,6 +21,7 @@ COPY packages/dam ./packages/dam
 COPY packages/types ./packages/types
 COPY packages/ui ./packages/ui
 COPY packages/ui-igloo ./packages/ui-igloo
+COPY packages/xlayer ./packages/xlayer
 COPY apps/${APP} ./apps/${APP}
 # The package store is kept on the build machine between builds (see Dockerfile.service).
 RUN --mount=type=cache,id=holderflow-pnpm-store,target=/pnpm/store \
