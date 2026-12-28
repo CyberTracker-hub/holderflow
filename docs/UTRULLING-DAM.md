@@ -187,7 +187,7 @@ SIGNER_XLAYER_SIGNING=true
 
 Så `./scripts/signer-up.sh` på signeringsserveren og `./scripts/app-up.sh` på app-serveren.
 
-Hvelvet kjøper da hovedtokenet med det som har kommet inn, i små kjøp, og brenner det. Hvert kjøp og hver brenning vises på The Big DAM-kortet på siden med lenke til transaksjonen. Følg med på det første kjøpet. Dette er ikke prøvd mot X Layer før.
+Hvelvet bruker da halvparten av det som har kommet inn til å kjøpe hovedtokenet, i små kjøp, og brenner det. Den andre halvparten blir stående i hvelvet til likviditet. Å legge den inn i en pool er ikke bygget ennå. Hvert kjøp og hver brenning vises på The Big DAM-kortet på siden med lenke til transaksjonen. Følg med på det første kjøpet. Dette er ikke prøvd mot X Layer før.
 
 Det virker bare mens hovedtokenet ligger på Flaps kurve. Etter bond samler hvelvet opp til kjøp på børsen er bygget.
 
@@ -211,4 +211,4 @@ Tokens som er lansert på X Layer, ligger hos Flap og påvirkes ikke av at siden
 - Flap tar sitt eget gebyr av skatten først. 40/40/20 gjelder resten.
 - Du og skaperen kan ikke endre fordelingen. Flaps administratorer kan bytte adressen som mottar The Big DAM sin del.
 - DAM.FUN har ingen avtale med Flap, OKX eller X Layer. Ikke skriv at dere samarbeider.
-- Siden sier at The Big DAM er et hvelv serveren styrer, som kjøper hovedtokenet og brenner det. Ingen kontrakt håndhever det. Det hviler på serveren din.
+- Siden sier at The Big DAM er et hvelv serveren styrer: halvparten kjøper hovedtokenet og brenner det, halvparten settes av til likviditet og venter i hvelvet. Ingen kontrakt håndhever det. Det hviler på serveren din.

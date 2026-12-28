@@ -206,16 +206,19 @@ test("X Layer explorer and verify: find the launch, check its terms, and see a c
   await expect(page.getByText("That is not a token address or a transaction.", { exact: false })).toBeVisible();
 });
 
-test("The Big DAM: a vault that buys the main token and burns it, and what that rests on", async ({ page }) => {
+test("The Big DAM: a vault where half buys and burns the main token and half waits for liquidity, and what that rests on", async ({ page }) => {
   await page.goto("/x/how-it-works#big-dam");
   const bigDam = page.getByRole("region", { name: "The Big DAM" });
   await expect(bigDam.getByText("The Big DAM is a vault on X Layer that DAM.FUN's server runs.", { exact: false })).toBeVisible();
   await expect(bigDam.getByRole("heading", { name: "What it does" })).toBeVisible();
-  await expect(bigDam.getByText("It buys DAM.FUN's main token with the OKB that comes in, and burns what it bought.", { exact: false })).toBeVisible();
+  await expect(bigDam.getByText("Half of the OKB that comes in buys DAM.FUN's main token, and what is bought is burned.", { exact: false })).toBeVisible();
+  await expect(bigDam.getByText("The other half is set aside for the main token's liquidity.", { exact: false })).toBeVisible();
+  // It does not claim the liquidity is being added: it says where that half is, and that the step is not built.
+  await expect(bigDam.getByText("The liquidity half waits in the vault for now.", { exact: false })).toBeVisible();
+  await expect(bigDam.getByText("the step that adds it has not been built yet", { exact: false })).toBeVisible();
   await expect(bigDam.getByText("The main token has not been launched yet, so the vault only gathers.", { exact: false })).toBeVisible();
-  // It says plainly what this rests on, and promises no liquidity.
+  // It says plainly what this rests on.
   await expect(bigDam.getByText("No contract makes it do this: it rests on DAM.FUN's server", { exact: false })).toBeVisible();
-  await expect(bigDam.getByText("liquidity", { exact: false })).toHaveCount(0);
   await expect(bigDam.getByText("Not launched yet", { exact: true })).toBeVisible();
 });
 

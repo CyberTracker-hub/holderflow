@@ -67,7 +67,7 @@ These are the things a test against a scripted chain cannot show. Each needs one
 ## Decisions for the owner
 
 1. **The four checks above**, on X Layer, with a small amount, before the Terminal is offered to anyone.
-2. **The Big DAM: decided, and built.** The owner's final word (2026-12-28): the same mechanism as Igloo's central vault. A vault the signing service holds, which buys the main token and burns it by itself; no personal wallet and no liquidity half. See `BIG-DAM-VAULT.md`. Still open: the main token itself, and buying after it has left Flap's curve.
+2. **The Big DAM: decided, and built.** The owner's final word (2026-12-28): the same mechanism as Igloo's central vault. A vault the signing service holds, and no personal wallet. Half buys the main token and burns it by itself; half is set aside for liquidity and waits in the vault. See `BIG-DAM-VAULT.md`. Still open: the main token itself, buying after it has left Flap's curve, and the step that adds the liquidity.
 3. **Holders and a burn-by-burn timeline** need an indexer on X Layer. Worth building only if the Terminal is going to be the place people trade.
 4. **A Shield key and Rewards**: same open questions as on Solana.
 5. **Push: done.** The owner said yes; the branch is on GitHub as `dam-v2`. `main` is untouched and nothing is deployed.

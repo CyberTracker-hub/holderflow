@@ -1,6 +1,8 @@
 # The Big DAM's vault on X Layer
 
-The Big DAM works the way the central vault works on Igloo. It is not a wallet a person holds. It is a vault the server runs: the tax share of every token launched here comes in as OKB, and the vault buys DAM.FUN's main token with it and burns what it bought.
+The Big DAM works the way the central vault works on Igloo. It is not a wallet a person holds. It is a vault the server runs: the tax share of every token launched here comes in as OKB. Half of it buys DAM.FUN's main token, and what is bought is burned. The other half is set aside for the main token's liquidity.
+
+**The liquidity half is not added anywhere yet.** It stays in the vault. Liquidity can only be added once the main token has a pool on the exchange (after it leaves Flap's curve), and the step that adds it is not built: the signer has no such transaction. The site says this.
 
 **Nothing here has been run against X Layer.** The signing service was started locally and asked to make a vault and refuse a signature; the buy and the burn were tested against a scripted chain. The first real buy is the test, and it should be a small one.
 
@@ -30,7 +32,7 @@ On the **app server**, `.env.production`:
 | `XLAYER_BIG_DAM_ADDRESS` | The vault's address. Written by `./scripts/big-dam-vault.sh`, not by hand. |
 | `XLAYER_MAIN_TOKEN_ADDRESS` | The main token. Empty: the vault only gathers. |
 | `XLAYER_BUYBACK_ENABLED` | `true`: the worker buys and burns. |
-| `XLAYER_BUYBACK_SHARE_BPS` | Share of what comes in that is spent on buying and burning. Default `10000` (all of it). The rest stays in the vault. |
+| `XLAYER_BUYBACK_SHARE_BPS` | Share of what comes in that is spent on buying and burning. Default `5000` (half). The other half stays in the vault, set aside for liquidity. |
 | `XLAYER_BUYBACK_MIN_OKB`, `XLAYER_BUYBACK_MAX_OKB` | Smallest and largest single buy. Default 0.05 and 1. |
 | `XLAYER_GAS_RESERVE_OKB` | Kept for network fees. Default 0.02. |
 | `XLAYER_BUYBACK_SLIPPAGE_BPS` | How far the price may move between quote and buy. Default 300 (3%). |
@@ -58,7 +60,7 @@ The worker refuses to act when the signer's vault is not `XLAYER_BIG_DAM_ADDRESS
 ## Limits to know
 
 - **Only while the main token is on Flap's curve.** Once it has moved to the exchange, the Portal no longer sells it, and buying on the exchange is not built. The vault then gathers and the worker's log says why.
-- **No liquidity is added.** The owner's rule is buy and burn, as on Igloo. (An earlier version of the site said half would go to liquidity. That was taken out.)
+- **Half is for liquidity, and that half only waits.** The owner's rule is half to buy and burn, half to liquidity. The worker spends half of what has come in and leaves the rest. Adding it to a pool needs the token to be on the exchange, which exchange Flap moves it to on X Layer, and a third kind of transaction in the signer. None of that is known or built yet.
 - The main token's own tax applies to the vault's buys like to anyone's.
 - A buy is at most `XLAYER_BUYBACK_MAX_OKB` every two looks (a buy, then its burn), so a large balance is spent over time, not at once.
 - The vault holds real money on a hot key. Keep the signer's backup current and the master key off the server's backups.

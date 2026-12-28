@@ -26,7 +26,7 @@ export function Split() {
   const rows: Array<[string, bigint, string, string]> = [
     ["Burned", parts.burn, "bg-timber", "That share of the tax is burned."],
     ["Liquidity, for good", parts.liquidity, "bg-river", "Added to the token's pool. The LP tokens go to the dead address, so nobody can take the liquidity out."],
-    ["The Big DAM", parts.bigDam, "bg-signal", "Paid to The Big DAM, a vault that buys DAM.FUN's main token and burns it."],
+    ["The Big DAM", parts.bigDam, "bg-signal", "Paid to The Big DAM, a vault. Half buys DAM.FUN's main token and burns it; half is set aside for that token's liquidity."],
   ];
   return (
     <section className="sheet p-6" aria-label="Where the tax goes">
@@ -56,7 +56,7 @@ export function Split() {
 /** The three things a first-time reader should be able to answer after one visit. */
 function ThreeAnswers() {
   const items: Array<[string, React.ReactNode]> = [
-    ["Who receives the tax?", <>Flap takes its own fee first. Of the rest, 40% is burned, 40% becomes liquidity that stays in the token&apos;s pool, and 20% is paid to The Big DAM, the vault that buys DAM.FUN&apos;s main token and burns it. The creator receives none of it.</>],
+    ["Who receives the tax?", <>Flap takes its own fee first. Of the rest, 40% is burned, 40% becomes liquidity that stays in the token&apos;s pool, and 20% is paid to The Big DAM, a vault that uses half to buy DAM.FUN&apos;s main token and burn it, and sets half aside for that token&apos;s liquidity. The creator receives none of it.</>],
     ["What can change later?", <>Not the tax and not the split: they are written into the token when it is created, and neither the creator nor DAM.FUN holds a key that changes them. Flap&apos;s administrators can change who receives The Big DAM&apos;s share.</>],
     ["Where can I verify it?", <>Each token&apos;s page links the transaction that created it, and shows what its own contracts answer on X Layer: who is paid, what has been paid, and what has been added as liquidity.</>],
   ];
@@ -222,7 +222,8 @@ export function BigDamCard() {
       </div>
       <p className="mt-2 max-w-[66ch]">The Big DAM is a vault on X Layer that DAM.FUN&apos;s server runs. Every token launched here is created with it as the receiver of 20% of the tax that is left after Flap&apos;s fee. That is the only thing DAM.FUN is paid.</p>
       <h3 className="mt-5 text-lg">What it does</h3>
-      <p className="mt-1 max-w-[66ch]">It buys DAM.FUN&apos;s main token with the OKB that comes in, and burns what it bought. The server does this by itself, in small buys. {d?.mainToken ? "" : "The main token has not been launched yet, so the vault only gathers."}</p>
+      <p className="mt-1 max-w-[66ch]">Half of the OKB that comes in buys DAM.FUN&apos;s main token, and what is bought is burned. The server does this by itself, in small buys. The other half is set aside for the main token&apos;s liquidity. {d?.mainToken ? "" : "The main token has not been launched yet, so the vault only gathers."}</p>
+      <p className="mt-2 max-w-[66ch]">The liquidity half waits in the vault for now. Liquidity can only be added once the main token has moved from Flap&apos;s curve to the exchange, and the step that adds it has not been built yet.</p>
       <p className="mt-2 max-w-[66ch] text-sm text-muted">No contract makes it do this: it rests on DAM.FUN&apos;s server, which holds the vault&apos;s key. That key is kept in a signing service built to sign two things only, a buy of the main token through Flap and a transfer of the main token to the dead address.{d?.vault ? " Every buy and every burn is listed below with its transaction." : ""}</p>
       {dam.isLoading ? (
         <div className="mt-4 h-16 animate-pulse rounded-lg bg-paper-2" aria-busy />

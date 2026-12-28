@@ -37,7 +37,7 @@ export function XSimulator() {
     ? [
         ["Burned", r.burn, "bg-timber", "That share of the tax is burned."],
         ["Liquidity, for good", r.liquidity, "bg-river", "Added to the token's pool. The LP tokens go to the dead address."],
-        ["The Big DAM", r.bigDam, "bg-signal", "Paid to The Big DAM, a vault that buys DAM.FUN's main token and burns it."],
+        ["The Big DAM", r.bigDam, "bg-signal", "Paid to The Big DAM, a vault. Half buys DAM.FUN's main token and burns it; half is set aside for that token's liquidity."],
       ]
     : [];
   return (

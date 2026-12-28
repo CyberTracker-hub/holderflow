@@ -106,8 +106,12 @@ const EnvSchema = z.object({
    * address is XLAYER_BIG_DAM_ADDRESS, the main token is set, and the signer's own switch is on.
    */
   XLAYER_BUYBACK_ENABLED: bool,
-  /** The share of what comes in that is spent on buying and burning, in hundredths of a percent. The rest stays in the vault. */
-  XLAYER_BUYBACK_SHARE_BPS: z.coerce.number().int().min(0).max(10_000).default(10_000),
+  /**
+   * The share of what comes in that is spent on buying and burning, in hundredths of a percent.
+   * The owner's rule is half: the other half is set aside for the main token's liquidity and stays
+   * in the vault, because adding liquidity is not built (and is not possible before the token has a pool).
+   */
+  XLAYER_BUYBACK_SHARE_BPS: z.coerce.number().int().min(0).max(10_000).default(5_000),
   /** Smallest and largest single buy, and what is kept for network fees, in OKB. */
   XLAYER_BUYBACK_MIN_OKB: z.string().regex(/^\d+(\.\d{1,18})?$/).default("0.05"),
   XLAYER_BUYBACK_MAX_OKB: z.string().regex(/^\d+(\.\d{1,18})?$/).default("1"),
