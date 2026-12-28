@@ -89,7 +89,8 @@ NEXT_PUBLIC_BRAND_NAME=
 
 ```bash
 cd /opt/holderflow
-git fetch origin
+git remote set-branches --add origin dam-v2
+git fetch origin dam-v2
 git checkout dam-v2
 git pull
 ./scripts/signer-up.sh
@@ -99,7 +100,8 @@ git pull
 
 ```bash
 cd /opt/holderflow
-git fetch origin
+git remote set-branches --add origin dam-v2
+git fetch origin dam-v2
 git checkout dam-v2
 git pull
 ./scripts/big-dam-vault.sh
@@ -129,7 +131,8 @@ DAM_ENGINE_MINTS=
 
 ```bash
 cd /opt/holderflow
-git fetch origin
+git remote set-branches --add origin dam-v2
+git fetch origin dam-v2
 git checkout dam-v2
 git pull
 ./scripts/app-up.sh
