@@ -29,7 +29,9 @@ Hos domeneselgeren, tre A-oppføringer som alle peker på IP-adressen til app-se
 
 Igloo-domenet lar du stå som det er. Det peker allerede på samme server.
 
-## 3. Innstillinger på GitHub (én gang)
+## 3. Innstillinger på GitHub (valgfritt)
+
+Hopp over hele dette steget første gang. Da bygger serveren alt selv i steg 5. Det tar lengre tid per utrulling, men krever ingenting på GitHub. Gjør steget senere hvis du vil at utrulling skal gå raskere.
 
 På github.com/CyberTracker-hub/holderflow:
 
@@ -57,7 +59,7 @@ På github.com/CyberTracker-hub/holderflow:
 
    Står det en nøkkel i `NEXT_PUBLIC_SOLANA_RPC_URL`, er den allerede offentlig i nettsiden. Slik var det før også.
 
-2. **Actions > Images > Run workflow**, velg grenen `dam-fun-rebuild`. Vent til alle fire er grønne.
+2. **Actions > Images > Run workflow**, velg grenen `dam-v2`. Vent til alle fire er grønne.
 3. **Packages** (på forsiden til organisasjonen): åpne hver av `holderflow-services`, `holderflow-web`, `holderflow-admin` og `holderflow-igloo`, og velg **Package settings > Change visibility > Public**. Da kan serveren hente dem uten innlogging.
 
 ## 4. Innstillinger på app-serveren
@@ -103,12 +105,16 @@ DAM_ENGINE_MINTS=
 ```bash
 cd /opt/holderflow
 git fetch origin
-git checkout dam-fun-rebuild
+git checkout dam-v2
 git pull
-./scripts/app-up.sh --pull
+./scripts/app-up.sh
 ```
 
-Oppstarten kjører databaseendringene først (nye tabeller, ingenting slettes), og skriptet stopper hvis noe ikke stemmer. Sier det at pakkene er bygget med andre innstillinger, er en verdi i steg 3 ulik steg 4. Vil du ikke vente på GitHub, bygger `./scripts/app-up.sh` uten `--pull` alt på serveren. Det tar lengre tid.
+Serveren bygger alt selv. Det tar en stund. Oppstarten kjører databaseendringene først (nye tabeller, ingenting slettes), og skriptet stopper hvis noe ikke stemmer.
+
+Har du gjort steg 3, kan du bruke `./scripts/app-up.sh --pull` i stedet. Da hentes ferdige pakker fra GitHub. Sier skriptet at pakkene er bygget med andre innstillinger, er en verdi i steg 3 ulik steg 4.
+
+`NEXT_PUBLIC_XLAYER_ONLY` og `XLAYER_API_IN_SITE` skal ikke stå i `.env.production` på serveren. De er bare for Vercel (se `VERCEL.md`).
 
 Sjekk:
 
@@ -158,4 +164,4 @@ Tokens som er lansert på X Layer, ligger hos Flap og påvirkes ikke av at siden
 - Flap tar sitt eget gebyr av skatten først. 40/40/20 gjelder resten.
 - Du og skaperen kan ikke endre fordelingen. Flaps administratorer kan bytte adressen som mottar The Big DAM sin del.
 - DAM.FUN har ingen avtale med Flap, OKX eller X Layer. Ikke skriv at dere samarbeider.
-- Siden sier ikke hva The Big DAM bruker pengene til. Det må du bestemme, og så må det stå der.
+- Siden sier at The Big DAM sin del brukes halvt til å kjøpe og brenne hovedtokenet og halvt til likviditet. Ingen kontrakt gjør det for deg: du må selv sende de transaksjonene, ellers stemmer ikke det siden sier.
