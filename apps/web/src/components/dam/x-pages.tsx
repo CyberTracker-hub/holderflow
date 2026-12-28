@@ -26,7 +26,7 @@ export function Split() {
   const rows: Array<[string, bigint, string, string]> = [
     ["Burned", parts.burn, "bg-timber", "That share of the tax is burned."],
     ["Liquidity, for good", parts.liquidity, "bg-river", "Added to the token's pool. The LP tokens go to the dead address, so nobody can take the liquidity out."],
-    ["The Big DAM", parts.bigDam, "bg-signal", "Paid to The Big DAM, DAM.FUN's own address. Half is for buying and burning DAM.FUN's main token, half for adding liquidity to it."],
+    ["The Big DAM", parts.bigDam, "bg-signal", "Paid to The Big DAM, a vault that buys DAM.FUN's main token and burns it."],
   ];
   return (
     <section className="sheet p-6" aria-label="Where the tax goes">
@@ -56,7 +56,7 @@ export function Split() {
 /** The three things a first-time reader should be able to answer after one visit. */
 function ThreeAnswers() {
   const items: Array<[string, React.ReactNode]> = [
-    ["Who receives the tax?", <>Flap takes its own fee first. Of the rest, 40% is burned, 40% becomes liquidity that stays in the token&apos;s pool, and 20% is paid to The Big DAM, which is DAM.FUN&apos;s own address. The creator receives none of it.</>],
+    ["Who receives the tax?", <>Flap takes its own fee first. Of the rest, 40% is burned, 40% becomes liquidity that stays in the token&apos;s pool, and 20% is paid to The Big DAM, the vault that buys DAM.FUN&apos;s main token and burns it. The creator receives none of it.</>],
     ["What can change later?", <>Not the tax and not the split: they are written into the token when it is created, and neither the creator nor DAM.FUN holds a key that changes them. Flap&apos;s administrators can change who receives The Big DAM&apos;s share.</>],
     ["Where can I verify it?", <>Each token&apos;s page links the transaction that created it, and shows what its own contracts answer on X Layer: who is paid, what has been paid, and what has been added as liquidity.</>],
   ];
@@ -220,10 +220,10 @@ export function BigDamCard() {
         <h2 className="text-2xl">The Big DAM</h2>
         {d?.simulated && <SimStamp />}
       </div>
-      <p className="mt-2 max-w-[66ch]">The Big DAM is DAM.FUN&apos;s own address on X Layer. Every token launched here is created with it as the receiver of 20% of the tax that is left after Flap&apos;s fee. That is the only thing DAM.FUN is paid.</p>
-      <h3 className="mt-5 text-lg">What it is for</h3>
-      <p className="mt-1 max-w-[66ch]">The OKB it receives is for DAM.FUN&apos;s main token. Half is for buying that token and burning it. The other half is for adding liquidity to it. {d?.mainToken ? "" : "The main token has not been launched yet, so none of this has happened so far."}</p>
-      <p className="mt-2 max-w-[66ch] text-sm text-muted">No contract makes The Big DAM do this. It is an address DAM.FUN controls, and each purchase, burn and liquidity addition is a transaction DAM.FUN sends from it. The half-and-half rule is DAM.FUN&apos;s own, and nothing on the chain holds it to it.{d && !d.simulated ? " Everything the address does is public on the explorer, at the address below." : ""}</p>
+      <p className="mt-2 max-w-[66ch]">The Big DAM is a vault on X Layer that DAM.FUN&apos;s server runs. Every token launched here is created with it as the receiver of 20% of the tax that is left after Flap&apos;s fee. That is the only thing DAM.FUN is paid.</p>
+      <h3 className="mt-5 text-lg">What it does</h3>
+      <p className="mt-1 max-w-[66ch]">It buys DAM.FUN&apos;s main token with the OKB that comes in, and burns what it bought. The server does this by itself, in small buys. {d?.mainToken ? "" : "The main token has not been launched yet, so the vault only gathers."}</p>
+      <p className="mt-2 max-w-[66ch] text-sm text-muted">No contract makes it do this: it rests on DAM.FUN&apos;s server, which holds the vault&apos;s key. That key is kept in a signing service built to sign two things only, a buy of the main token through Flap and a transfer of the main token to the dead address.{d?.vault ? " Every buy and every burn is listed below with its transaction." : ""}</p>
       {dam.isLoading ? (
         <div className="mt-4 h-16 animate-pulse rounded-lg bg-paper-2" aria-busy />
       ) : !d ? (
@@ -238,7 +238,35 @@ export function BigDamCard() {
           <dd className="tabular break-all">{d.mainToken ? <a href={explorerAddress(d.mainToken)} target="_blank" rel="noreferrer" className="text-river-deep underline">{d.mainToken}</a> : "Not launched yet"}</dd>
           <dt className="font-semibold">Tokens launched here</dt>
           <dd className="tabular">{d.tokens}</dd>
+          {d.vault && (
+            <>
+              <dt className="font-semibold">Buying and burning</dt>
+              <dd>{d.vault.enabled ? "Switched on" : "Switched off: the vault only gathers"}</dd>
+              <dt className="font-semibold">Spent on buys so far</dt>
+              <dd className="tabular">{d.vault.readable ? `${fmtToken(d.vault.boughtWithWei, 18, 4)} OKB` : "Not read"}</dd>
+              <dt className="font-semibold">Burned so far</dt>
+              <dd className="tabular">{d.vault.readable ? `${fmtToken(d.vault.burnedTokens, 18, 2)} tokens` : "Not read"}</dd>
+            </>
+          )}
         </dl>
+      )}
+      {d?.vault && d.vault.actions.length > 0 && (
+        <div className="mt-5">
+          <h3 className="text-lg">What the vault has done</h3>
+          <ol className="ledger mt-2 grid" aria-label="The vault's buys and burns">
+            {d.vault.actions.map((a) => (
+              <li key={a.txHash} className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 py-2 text-sm">
+                <span className="font-semibold">{a.kind === "BUY" ? `Bought with ${fmtToken(a.okbWei, 18, 4)} OKB` : `Burned ${fmtToken(a.tokens, 18, 2)} tokens`}</span>
+                <span className="tabular text-muted">
+                  {new Date(a.atMs).toISOString().slice(0, 16).replace("T", " ")} UTC, {a.status === "LANDED" ? "landed" : a.status === "FAILED" ? "failed, nothing moved" : "sent, not landed yet"}
+                </span>
+                <a href={explorerTx(a.txHash)} target="_blank" rel="noreferrer" className="font-semibold text-river-deep underline underline-offset-4">
+                  Transaction
+                </a>
+              </li>
+            ))}
+          </ol>
+        </div>
       )}
     </section>
   );

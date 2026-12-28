@@ -4,6 +4,7 @@ import { MIN_AUTO_REFUND_LAMPORTS, PAIR_CATALOGUE_KEY, collectCreatorFees, conve
 import { QUEUES, type RefundJob, type RoundJob, type VerifySignatureJob } from "@holderflow/types";
 import { Queue, Worker, type Job } from "bullmq";
 import pino from "pino";
+import { startBigDam } from "./bigDam";
 import { startHealthServer } from "./health";
 
 const env = loadEnv();
@@ -233,7 +234,10 @@ async function runDams(): Promise<void> {
 const heartbeat = () => redis.set("hf:heartbeat:worker", new Date().toISOString(), "EX", 90).catch(() => undefined);
 void heartbeat();
 
+const bigDamTimer = startBigDam({ env, db, redis, logger });
+
 const timers = [
+  ...(bigDamTimer ? [bigDamTimer] : []),
   setInterval(() => void scheduleRefunds().catch((error: unknown) => logger.error({ error: String(error) }, "refund scheduler failed")), REFUND_SCHEDULE_MS),
   setInterval(() => void collectFees().catch((error: unknown) => logger.error({ error: String(error) }, "fee collector failed")), FEE_COLLECTION_MS),
   setInterval(() => void schedule().catch((error: unknown) => logger.error({ error: String(error) }, "scheduler failed")), SCHEDULE_MS),

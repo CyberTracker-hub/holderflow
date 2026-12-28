@@ -12,7 +12,7 @@ The X Layer site can run without a server of its own: the website on Vercel, the
 | X Layer API (`/v1/x/...`) | Vercel, inside the website | It only reads X Layer and keeps a register; it needs no process that runs all the time. Same domain as the site. |
 | Register of launches | Supabase, table `xlayer_tokens` | One table. |
 | Igloo site, Solana API, worker, indexer, signer | Hetzner, unchanged | They run all the time and hold keys. Vercel cannot run them. |
-| Buy-and-burn server for The Big DAM | Hetzner, rolled out by the owner by hand | It holds the key to The Big DAM's funds. Not built yet. |
+| The Big DAM's vault: its key (signer) and its buy-and-burn pass (worker) | Hetzner, rolled out by the owner by hand | It holds the key to The Big DAM's funds. See `BIG-DAM-VAULT.md`. |
 
 The API on Vercel holds no key that can sign and sends no transaction. A launch and a trade are signed in the visitor's own wallet.
 

@@ -392,7 +392,7 @@ test("X Layer: how it works says what can change, and shows The Big DAM", async 
   await expect(page.getByRole("heading", { name: "What cannot change" })).toBeVisible();
   await expect(page.getByText("Flap's administrators can change the address that receives The Big DAM's share of a token's tax", { exact: false })).toBeVisible();
   const bigDam = page.getByRole("region", { name: "The Big DAM" });
-  await expect(bigDam.getByText("The Big DAM is DAM.FUN's own address on X Layer.", { exact: false })).toBeVisible();
+  await expect(bigDam.getByText("The Big DAM is a vault on X Layer that DAM.FUN's server runs.", { exact: false })).toBeVisible();
   await expect(bigDam.getByText("0x00000000000000000000000000000000000da111")).toBeVisible();
   await expect(bigDam.getByText("0 OKB")).toBeVisible();
   await expect(page.getByText("does not guarantee any price for a token", { exact: false })).toBeVisible();

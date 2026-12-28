@@ -31,7 +31,7 @@ chmod 400 secrets/signer_master.key
 
 if [ "$state" = "empty" ]; then
   docker run --rm --network none -v holderflow-signer_signerdata:/data -v "$abs:/backup.tgz:ro" --user 0 holderflow-services \
-    sh -c 'tar xzf /backup.tgz -C /data && chown -R node:node /data && chmod 700 /data/keys && ls /data/keys | wc -l' | { read -r n; say "Restored $n key file(s)."; }
+    sh -c 'tar xzf /backup.tgz -C /data && chown -R node:node /data && chmod 700 /data/keys && { [ ! -d /data/xlayer ] || chmod 700 /data/xlayer; } && ls /data/keys | wc -l' | { read -r n; say "Restored $n key file(s)."; }
 else
   say "The key files are already in place; trying them with the master key you gave."
 fi

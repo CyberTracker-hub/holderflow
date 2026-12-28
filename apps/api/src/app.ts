@@ -95,6 +95,10 @@ export async function buildApp(deps: ApiDeps): Promise<FastifyInstance> {
   const xApi: XLayerApi = {
     bigDam: deps.env.XLAYER_BIG_DAM_ADDRESS ?? null,
     mainToken: deps.env.XLAYER_MAIN_TOKEN_ADDRESS ?? null,
+    vault: {
+      enabled: deps.env.XLAYER_BUYBACK_ENABLED,
+      actions: async () => (await deps.ctx.db.xLayerVaultAction.findMany({ orderBy: { createdAt: "desc" }, take: 200 })).map((row) => ({ kind: row.kind as "BUY" | "BURN", okbWei: row.okbWei, tokens: row.tokens, txHash: row.txHash, status: row.status as "SENT" | "LANDED" | "FAILED", atMs: row.createdAt.getTime() })),
+    },
     simulated: false,
     store: {
       list: async () => (await deps.ctx.db.xLayerToken.findMany({ orderBy: { createdAt: "desc" }, take: 500 })).map(xLayerRow),

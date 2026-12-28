@@ -657,6 +657,27 @@ model DamPrepared {
 
 /// A token launched on X Layer through Flap with the DAM split. A row is written only after the
 /// launch transaction was read from the chain and found to be such a launch.
+/// What The Big DAM's vault on X Layer has done: each buy of the main token and each burn of it,
+/// with the transaction that did it. Written by the worker when it sends, settled when it lands.
+model XLayerVaultAction {
+  id        String    @id @default(cuid())
+  /// BUY or BURN.
+  kind      String
+  token     String
+  /// OKB spent, in wei. Zero for a burn.
+  okbWei    String
+  /// For a buy: the least the buy accepted. For a burn: the tokens burned.
+  tokens    String
+  txHash    String    @unique
+  /// SENT, LANDED or FAILED.
+  status    String
+  createdAt DateTime  @default(now())
+  settledAt DateTime?
+
+  @@index([createdAt])
+  @@index([status])
+}
+
 model XLayerToken {
   address     String   @id
   creator     String

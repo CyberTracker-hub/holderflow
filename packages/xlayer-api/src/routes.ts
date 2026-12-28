@@ -28,11 +28,23 @@ export interface XLayerToken {
   simulated: boolean;
 }
 
+/** One buy or one burn the vault has sent, as the register of its actions holds it. */
+export interface XVaultAction {
+  kind: "BUY" | "BURN";
+  okbWei: string;
+  tokens: string;
+  txHash: string;
+  status: "SENT" | "LANDED" | "FAILED";
+  atMs: number;
+}
+
 export interface XLayerApi {
   /** The Big DAM's address on X Layer. Null: launching on X Layer is not set up in this deployment. */
   bigDam: string | null;
-  /** DAM.FUN's main token on X Layer: what The Big DAM buys and burns, and adds liquidity to. Null or absent: not launched yet. */
+  /** DAM.FUN's main token on X Layer: what The Big DAM buys and burns. Null or absent: not launched yet. */
   mainToken?: string | null;
+  /** The Big DAM's vault: whether its buyback is switched on here, and what it has sent. Absent: this deployment does not run one. */
+  vault?: { enabled: boolean; actions(): Promise<XVaultAction[]> };
   simulated: boolean;
   store: {
     list(): Promise<XLayerToken[]>;
@@ -158,7 +170,12 @@ export function registerXLayerRoutes(app: FastifyInstance, x: XLayerApi): void {
     if (x.bigDam === null) return fail(reply, 409, "NOT_CONFIGURED", "Launching on X Layer is not set up in this deployment.");
     const bigDam = x.bigDam;
     const read = await fresh("big-dam", async () => ({ balance: await x.balance(bigDam), readAtMs: x.now() })).catch(() => ({ balance: null, readAtMs: x.now() }));
-    return { address: bigDam, simulated: x.simulated, balanceWei: text(read.balance), readAtMs: read.readAtMs, tokens: (await x.store.list()).length, mainToken: x.mainToken ?? null };
+    // What the vault has sent, newest first. Only what landed is counted in the totals.
+    const actions = x.vault ? await x.vault.actions().catch(() => null) : null;
+    const landed = (actions ?? []).filter((a) => a.status === "LANDED");
+    const sum = (kind: "BUY" | "BURN", field: "okbWei" | "tokens") => landed.filter((a) => a.kind === kind).reduce((total, a) => total + BigInt(a[field]), 0n).toString();
+    const vault = x.vault ? { enabled: x.vault.enabled, readable: actions !== null, boughtWithWei: sum("BUY", "okbWei"), burnedTokens: sum("BURN", "tokens"), actions: (actions ?? []).slice(0, 25) } : null;
+    return { address: bigDam, simulated: x.simulated, balanceWei: text(read.balance), readAtMs: read.readAtMs, tokens: (await x.store.list()).length, mainToken: x.mainToken ?? null, vault };
   });
 
   app.post("/v1/x/tokens", async (request, reply) => {

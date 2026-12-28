@@ -1,11 +1,12 @@
 import { DEFAULT_PAIR_VENUE_PROGRAMS, DEFAULT_VENUE_PROGRAMS, Web3ChainReader } from "@holderflow/blockchain";
 import { solToLamports } from "@holderflow/core";
-import { mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { buildSignerApp } from "./app";
 import { EncryptedFileKeyStore, FileSpendLog, LocalAesEncryptor } from "./keystore";
 import { readSecret } from "./secrets";
+import { XLayerVault } from "./xlayer";
 
 const MAINNET_ACK = "I_UNDERSTAND_THIS_SIGNS_REAL_SOL";
 
@@ -31,7 +32,24 @@ const Env = z.object({
   SIGNER_ALLOWED_VENUE_PROGRAMS: z.string().default(DEFAULT_VENUE_PROGRAMS.join(",")),
   /** Venue programs accepted for pair-token purchases and exchanges. */
   SIGNER_ALLOWED_PAIR_VENUE_PROGRAMS: z.string().default(DEFAULT_PAIR_VENUE_PROGRAMS.join(",")),
+  /*
+   * The Big DAM's vault on X Layer. The vault can be made and paid into with everything below
+   * left as it is; it signs nothing until SIGNER_XLAYER_SIGNING is "true" and the main token is set.
+   */
+  SIGNER_XLAYER_SIGNING: z.string().optional(),
+  /** The only token the vault may buy and burn: DAM.FUN's main token on X Layer. */
+  SIGNER_XLAYER_MAIN_TOKEN: z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional().or(z.literal("").transform(() => undefined)),
+  /** Largest single buy, in OKB. */
+  SIGNER_XLAYER_MAX_BUY_OKB: z.string().regex(/^\d+(\.\d{1,18})?$/).default("1"),
+  /** Rolling 24-hour ceiling on buys, in OKB. "unlimited" switches it off. */
+  SIGNER_XLAYER_MAX_DAILY_OKB: z.string().default("unlimited"),
+  /** Ceiling on the gas price the vault pays, in gwei. With the gas ceiling below, the most a transaction's fee can be. */
+  SIGNER_XLAYER_MAX_GAS_PRICE_GWEI: z.coerce.number().positive().max(100_000).default(100),
 });
+const okbToWei = (text: string): bigint => {
+  const [whole, fraction = ""] = text.split(".");
+  return BigInt(whole!) * 10n ** 18n + BigInt(fraction.padEnd(18, "0") || "0");
+};
 
 // SIGNER_MASTER_KEY_FILE / SIGNER_AUTH_TOKEN_FILE take precedence over the plain variables.
 const env = Env.parse({ ...process.env, SIGNER_MASTER_KEY: readSecret("SIGNER_MASTER_KEY"), SIGNER_AUTH_TOKEN: readSecret("SIGNER_AUTH_TOKEN") });
@@ -48,7 +66,26 @@ if (check.failed.length > 0) {
   throw new Error(`${check.failed.length} of ${check.total} vault keys cannot be decrypted with this master key (${check.failed.slice(0, 3).join(", ")}…). Refusing to start.`);
 }
 
+const auditFile = join(env.SIGNER_DATA_DIR, "audit.jsonl");
+const xDaily = env.SIGNER_XLAYER_MAX_DAILY_OKB.trim().toLowerCase();
+const xlayer = new XLayerVault(
+  join(env.SIGNER_DATA_DIR, "xlayer"),
+  new LocalAesEncryptor(env.SIGNER_MASTER_KEY),
+  {
+    mainToken: env.SIGNER_XLAYER_MAIN_TOKEN ?? null,
+    signingEnabled: env.SIGNER_XLAYER_SIGNING?.trim().toLowerCase() === "true",
+    maxBuyWei: okbToWei(env.SIGNER_XLAYER_MAX_BUY_OKB),
+    maxDailyWei: ["", "unlimited", "none"].includes(xDaily) ? null : okbToWei(xDaily),
+    maxGas: 1_500_000n,
+    maxGasPriceWei: BigInt(Math.round(env.SIGNER_XLAYER_MAX_GAS_PRICE_GWEI * 1e9)),
+  },
+  (entry) => appendFileSync(auditFile, `${JSON.stringify(entry)}\n`, { mode: 0o600 }),
+);
+// The same rule as for the Solana keys: a master key that does not open the vault's key stops the start.
+if (!(await xlayer.verify())) throw new Error("The X Layer vault's key cannot be decrypted with this master key. Refusing to start.");
+
 const app = buildSignerApp({
+  xlayer,
   reader: new Web3ChainReader(env.SOLANA_RPC_URL),
   keys,
   spendLog: new FileSpendLog(join(env.SIGNER_DATA_DIR, "spend.jsonl")),
@@ -64,12 +101,13 @@ const app = buildSignerApp({
   refundsDisabled: env.SIGNER_REFUNDS_ENABLED?.trim().toLowerCase() !== "true",
   transfersDisabled: env.SIGNER_BURN_ONLY?.trim().toLowerCase() === "true",
   haltFile: join(env.SIGNER_DATA_DIR, "HALT"),
-  auditFile: join(env.SIGNER_DATA_DIR, "audit.jsonl"),
+  auditFile,
   // Never on mainnet: there the token is carried by the operator, not handed out over the network.
   pairingFile: env.SIGNER_NETWORK === "mainnet-beta" ? undefined : join(env.SIGNER_DATA_DIR, "PAIRING"),
   logger: true,
 });
 
 await app.listen({ port: env.SIGNER_PORT, host: env.SIGNER_HOST });
+app.log.info({ xlayerVault: xlayer.address(), xlayerSigning: env.SIGNER_XLAYER_SIGNING?.trim().toLowerCase() === "true", xlayerMainToken: env.SIGNER_XLAYER_MAIN_TOKEN ?? null }, "X Layer vault");
 app.log.info({ network: env.SIGNER_NETWORK, vaultKeys: check.total, maxTxSol: env.SIGNER_MAX_TX_SOL, maxDailySol: env.SIGNER_MAX_DAILY_SOL }, "signer started");
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => void app.close().then(() => process.exit(0)));

@@ -95,6 +95,23 @@ describe("the X Layer register", () => {
     expect((await off.inject({ method: "GET", url: "/v1/x/config" })).json<{ enabled: boolean }>().enabled).toBe(false);
   });
 
+  it("lists what the vault has sent, and counts only what landed", async () => {
+    const instance = Fastify({ logger: false });
+    const hash = (n: number) => `0x${String(n).padStart(64, "0")}`;
+    const actions = [
+      { kind: "BURN" as const, okbWei: "0", tokens: "700", txHash: hash(4), status: "SENT" as const, atMs: 4 },
+      { kind: "BUY" as const, okbWei: "300", tokens: "690", txHash: hash(3), status: "LANDED" as const, atMs: 3 },
+      { kind: "BURN" as const, okbWei: "0", tokens: "500", txHash: hash(2), status: "LANDED" as const, atMs: 2 },
+      { kind: "BUY" as const, okbWei: "250", tokens: "480", txHash: hash(1), status: "FAILED" as const, atMs: 1 },
+      { kind: "BUY" as const, okbWei: "200", tokens: "490", txHash: hash(0), status: "LANDED" as const, atMs: 0 },
+    ];
+    registerXLayerRoutes(instance, { bigDam: BIG_DAM, simulated: false, vault: { enabled: true, actions: async () => actions }, store: { list: async () => [], get: async () => null, byHash: async () => null, put: async () => undefined }, landed: async () => null, facts: async () => { throw new Error("unused"); }, balance: async () => 5n, upload: async () => "cid", now: () => clock });
+    const body = (await instance.inject({ method: "GET", url: "/v1/x/big-dam" })).json<{ vault: { enabled: boolean; readable: boolean; boughtWithWei: string; burnedTokens: string; actions: unknown[] } }>();
+    expect(body.vault).toMatchObject({ enabled: true, readable: true, boughtWithWei: "500", burnedTokens: "500" });
+    expect(body.vault.actions).toHaveLength(5);
+    await instance.close();
+  });
+
   it("names the main token only once one is set", async () => {
     expect((await app.inject({ method: "GET", url: "/v1/x/config" })).json<{ mainToken: string | null }>().mainToken).toBeNull();
     const MAIN = "0x00000000000000000000000000000000000a7777";
@@ -233,7 +250,7 @@ describe("a listed token's figures, read from X Layer", () => {
   it("shows The Big DAM's address and balance, and an unread balance as unread", async () => {
     clock += 31_000;
     balance = async () => 3n * 10n ** 18n;
-    expect((await app.inject({ method: "GET", url: "/v1/x/big-dam" })).json()).toEqual({ address: BIG_DAM, simulated: false, balanceWei: "3000000000000000000", readAtMs: clock, tokens: 1, mainToken: null });
+    expect((await app.inject({ method: "GET", url: "/v1/x/big-dam" })).json()).toEqual({ address: BIG_DAM, simulated: false, balanceWei: "3000000000000000000", readAtMs: clock, tokens: 1, mainToken: null, vault: null });
     clock += 31_000;
     balance = async () => Promise.reject(new Error("fetch failed"));
     expect((await app.inject({ method: "GET", url: "/v1/x/big-dam" })).json<{ balanceWei: string | null }>().balanceWei).toBeNull();

@@ -91,8 +91,7 @@ const EnvSchema = z.object({
     .or(z.literal("").transform(() => undefined)),
   /**
    * DAM.FUN's main token on X Layer, once it has been launched: the token The Big DAM buys and
-   * burns, and adds liquidity to. Unset: the site says the main token has not been launched yet.
-   * It only changes what the site shows; nothing is bought, burned or sent because of it.
+   * burns. Unset: the site says the main token has not been launched yet, and the vault only gathers.
    */
   XLAYER_MAIN_TOKEN_ADDRESS: z
     .string()
@@ -101,6 +100,22 @@ const EnvSchema = z.object({
     .or(z.literal("").transform(() => undefined)),
   /** Where the API reads X Layer from when it checks a reported launch. */
   XLAYER_RPC_URL: z.string().url().default("https://rpc.xlayer.tech"),
+  /*
+   * The Big DAM's vault on X Layer: the worker buys the main token with the OKB that has come in
+   * and burns it. Off by default. On, it still does nothing until the signer has a vault whose
+   * address is XLAYER_BIG_DAM_ADDRESS, the main token is set, and the signer's own switch is on.
+   */
+  XLAYER_BUYBACK_ENABLED: bool,
+  /** The share of what comes in that is spent on buying and burning, in hundredths of a percent. The rest stays in the vault. */
+  XLAYER_BUYBACK_SHARE_BPS: z.coerce.number().int().min(0).max(10_000).default(10_000),
+  /** Smallest and largest single buy, and what is kept for network fees, in OKB. */
+  XLAYER_BUYBACK_MIN_OKB: z.string().regex(/^\d+(\.\d{1,18})?$/).default("0.05"),
+  XLAYER_BUYBACK_MAX_OKB: z.string().regex(/^\d+(\.\d{1,18})?$/).default("1"),
+  XLAYER_GAS_RESERVE_OKB: z.string().regex(/^\d+(\.\d{1,18})?$/).default("0.02"),
+  /** How far the price may move between the quote and the buy, in hundredths of a percent. */
+  XLAYER_BUYBACK_SLIPPAGE_BPS: z.coerce.number().int().min(1).max(2_000).default(300),
+  /** How often the worker looks at the vault. */
+  XLAYER_BUYBACK_INTERVAL_SECONDS: z.coerce.number().int().min(30).max(3_600).default(120),
   /** Host name of the view-only Igloo site that runs next to the main site (e.g. igloopad.fun). Unset: there is none. */
   IGLOO_DOMAIN: z
     .string()
@@ -224,6 +239,8 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
   if (env.NODE_ENV === "production" && env.DEMO_MODE) issues.push("DEMO_MODE must be false in production");
   if (env.DAM_EXECUTION_ENABLED && !env.DISTRIBUTION_EXECUTION_ENABLED) issues.push("DAM_EXECUTION_ENABLED requires DISTRIBUTION_EXECUTION_ENABLED");
   if (env.DAM_MAINNET_EXECUTION && !env.DAM_EXECUTION_ENABLED) issues.push("DAM_MAINNET_EXECUTION requires DAM_EXECUTION_ENABLED");
+  if (env.XLAYER_BUYBACK_ENABLED && !env.XLAYER_BIG_DAM_ADDRESS) issues.push("XLAYER_BUYBACK_ENABLED requires XLAYER_BIG_DAM_ADDRESS (the vault's address)");
+  if (env.XLAYER_BUYBACK_ENABLED && (!env.SIGNER_SERVICE_URL || !env.SIGNER_AUTH_TOKEN)) issues.push("XLAYER_BUYBACK_ENABLED requires SIGNER_SERVICE_URL and SIGNER_AUTH_TOKEN");
   if (env.DISTRIBUTION_EXECUTION_ENABLED && env.SIGNER_PROVIDER !== "remote") {
     issues.push("DISTRIBUTION_EXECUTION_ENABLED requires SIGNER_PROVIDER=remote");
   }

@@ -1,19 +1,17 @@
 # Utrulling av DAM.FUN på X Layer
 
-Steg for steg, i den rekkefølgen det må gjøres. Bytt ut de to tingene som står med store bokstaver:
+Steg for steg, i den rekkefølgen det må gjøres. Bytt ut det som står med store bokstaver:
 
 - `DITT-DOMENE` med domenet du kjøper, for eksempel `dam.fun`
-- `0xDIN-ADRESSE` med adressen til The Big DAM på X Layer
 
 Ingenting her er prøvd mot X Layer ennå. Den første lanseringen i steg 6 er testen.
 
 ## 1. Det du må ha klart
 
 - Domenet er kjøpt.
-- En ny lommebok (OKX Wallet eller MetaMask) bare for The Big DAM. Gjenopprettingsordene står på papir, ikke i chat og ikke på serveren.
-- Litt OKB på X Layer i en annen lommebok, til gebyret for testlanseringen.
+- Litt OKB på X Layer i en lommebok, til gebyret for testlanseringen.
 
-Adressen kan ikke byttes av deg etterpå for tokens som allerede er lansert. Mister du tilgangen til lommeboken, er pengene som sendes dit tapt.
+Du skal **ikke** lage en lommebok for The Big DAM. The Big DAM er et hvelv som signeringsserveren lager og styrer, slik det sentrale hvelvet er på Igloo. Du lager det i steg 4.
 
 ## 2. Pek domenet til app-serveren
 
@@ -80,15 +78,42 @@ NEXT_PUBLIC_APP_URL=https://DITT-DOMENE
 NEXT_PUBLIC_API_URL=https://api.DITT-DOMENE
 ADMIN_APP_URL=https://admin.DITT-DOMENE
 IGLOO_DOMAIN=igloopad.fun
-XLAYER_BIG_DAM_ADDRESS=0xDIN-ADRESSE
 XLAYER_MAIN_TOKEN_ADDRESS=
 XLAYER_RPC_URL=https://rpc.xlayer.tech
 NEXT_PUBLIC_BRAND_NAME=
 ```
 
-`XLAYER_MAIN_TOKEN_ADDRESS` står tom til hovedtokenet er lansert. Når du har lansert det, limer du inn adressen her og ruller ut på nytt. Da viser siden adressen på The Big DAM-kortet. Innstillingen endrer bare tekst og en lenke. Den kjøper, brenner eller sender ingenting.
+`XLAYER_BIG_DAM_ADDRESS` skriver du ikke inn selv. Den lages slik:
 
-Regelen på siden er halvparten til kjøp og brenning av hovedtokenet, og halvparten til likviditet. The Big DAM kjøper og brenner ikke av seg selv. Det er en adresse du styrer, så hvert kjøp, hver brenning og hvert likviditetsinnskudd er en transaksjon du selv sender fra den lommeboken. Siden sier dette åpent.
+**På signeringsserveren** (oppdaterer den, så den kan holde hvelvet):
+
+```bash
+cd /opt/holderflow
+git fetch origin
+git checkout dam-v2
+git pull
+./scripts/signer-up.sh
+```
+
+**På app-serveren** (lager hvelvet og skriver adressen inn i `.env.production`):
+
+```bash
+cd /opt/holderflow
+git fetch origin
+git checkout dam-v2
+git pull
+./scripts/big-dam-vault.sh
+```
+
+**På signeringsserveren igjen** (sikkerhetskopi, før noen lanserer):
+
+```bash
+./scripts/signer-backup.sh
+```
+
+Kopier filen ut av serveren. Uten den og hovednøkkelen er pengene i hvelvet tapt hvis disken til signeringsserveren ryker.
+
+`XLAYER_MAIN_TOKEN_ADDRESS` står tom til hovedtokenet er lansert. Til da samler hvelvet bare opp. Hvordan du slår på kjøp og brenning etterpå, står nederst.
 
 La disse stå avslått. De gjelder Solana-motoren, som ikke skal på nå:
 
@@ -122,20 +147,20 @@ Sjekk:
 curl -s https://api.DITT-DOMENE/v1/x/config
 ```
 
-Svaret skal ha `"enabled":true` og adressen din under `"bigDam"`.
+Svaret skal ha `"enabled":true` og hvelvets adresse under `"bigDam"`.
 
 ## 6. Testlansering (før du sier noe offentlig)
 
 1. Åpne `https://DITT-DOMENE/x/launch` med en lommebok som har litt OKB på X Layer.
 2. Lag et test-token med et navn ingen bryr seg om. La «Your first buy» stå tom.
-3. Les gjennom «Review before you sign». Mottakeren skal være adressen din.
+3. Les gjennom «Review before you sign». Mottakeren skal være hvelvets adresse (den `big-dam-vault.sh` skrev ut).
 4. Signer. Tokenet skal dukke opp på forsiden etter noen sekunder.
 
 Stopper siden før signering med en feilmelding fra kjeden, er det ingenting som er sendt. Kopier meldingen til meg.
 
 Kontroller på tokensiden, under «On X Layer now»:
 
-- **The receiver is** viser adressen din med merket «The Big DAM».
+- **The receiver is** viser hvelvets adresse med merket «The Big DAM».
 - **Split in force** viser 40 % brent, 40 % likviditet, 20 % til mottakeren.
 - **Flap's own fee** viser et tall som virker rimelig. Sammenlign med det Flap viser for tokenet.
 - Ingen linjer sier «Not read». Gjør noen det, send meg et skjermbilde.
@@ -144,7 +169,29 @@ Kontroller også at «Open on Flap» åpner riktig token hos Flap, og at «The l
 
 Gjør et lite kjøp og et lite salg av test-tokenet hos Flap. Etterpå skal **Paid to the receiver so far** eller beløpet som venter være større enn null.
 
-## 7. Hvis noe går galt
+## 7. Når hovedtokenet er lansert: slå på kjøp og brenning
+
+På app-serveren, i `.env.production`:
+
+```
+XLAYER_MAIN_TOKEN_ADDRESS=0xHOVEDTOKEN
+XLAYER_BUYBACK_ENABLED=true
+```
+
+På signeringsserveren, i `.env.signer`:
+
+```
+SIGNER_XLAYER_MAIN_TOKEN=0xHOVEDTOKEN
+SIGNER_XLAYER_SIGNING=true
+```
+
+Så `./scripts/signer-up.sh` på signeringsserveren og `./scripts/app-up.sh` på app-serveren.
+
+Hvelvet kjøper da hovedtokenet med det som har kommet inn, i små kjøp, og brenner det. Hvert kjøp og hver brenning vises på The Big DAM-kortet på siden med lenke til transaksjonen. Følg med på det første kjøpet. Dette er ikke prøvd mot X Layer før.
+
+Det virker bare mens hovedtokenet ligger på Flaps kurve. Etter bond samler hvelvet opp til kjøp på børsen er bygget.
+
+## 8. Hvis noe går galt
 
 Tilbake til forrige versjon:
 
@@ -164,4 +211,4 @@ Tokens som er lansert på X Layer, ligger hos Flap og påvirkes ikke av at siden
 - Flap tar sitt eget gebyr av skatten først. 40/40/20 gjelder resten.
 - Du og skaperen kan ikke endre fordelingen. Flaps administratorer kan bytte adressen som mottar The Big DAM sin del.
 - DAM.FUN har ingen avtale med Flap, OKX eller X Layer. Ikke skriv at dere samarbeider.
-- Siden sier at The Big DAM sin del brukes halvt til å kjøpe og brenne hovedtokenet og halvt til likviditet. Ingen kontrakt gjør det for deg: du må selv sende de transaksjonene, ellers stemmer ikke det siden sier.
+- Siden sier at The Big DAM er et hvelv serveren styrer, som kjøper hovedtokenet og brenner det. Ingen kontrakt håndhever det. Det hviler på serveren din.

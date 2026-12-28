@@ -60,6 +60,8 @@ export interface XBigDam {
   tokens: number;
   /** DAM.FUN's main token, once launched. Null: not launched yet. */
   mainToken: string | null;
+  /** What the vault has bought and burned. Null: this deployment does not run the vault's buyback (the demo, or the site on Vercel). */
+  vault: { enabled: boolean; readable: boolean; boughtWithWei: string; burnedTokens: string; actions: Array<{ kind: "BUY" | "BURN"; okbWei: string; tokens: string; txHash: string; status: "SENT" | "LANDED" | "FAILED"; atMs: number }> } | null;
 }
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 export const useXChain = (address: string) => useQuery({ queryKey: ["x", "chain", address.toLowerCase()], queryFn: () => api<XChain>(`/v1/x/tokens/${address}/chain`), enabled: ADDRESS.test(address), retry: false, refetchInterval: 60_000 });

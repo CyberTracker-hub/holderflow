@@ -3,8 +3,14 @@ import { constantTimeEqual } from "@holderflow/security";
 import Fastify, { type FastifyInstance } from "fastify";
 import { appendFileSync, existsSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { z } from "zod";
+import { XLayerRejected, type XLayerVault } from "./xlayer";
+
+/** Tells the application that this signer can hold The Big DAM's vault on X Layer. */
+export const SIGNER_XLAYER_VAULT = "xlayer-vault";
 
 export interface SignerAppDeps {
+  /** The Big DAM's vault on X Layer. Absent: this signer has no X Layer endpoints at all. */
+  xlayer?: XLayerVault;
   reader: ChainReader;
   keys: KeyStore;
   spendLog: SpendLog;
@@ -174,7 +180,7 @@ export function buildSignerApp(deps: SignerAppDeps): FastifyInstance {
 
   // `features` tells the application which request shapes this build understands, so it never
   // buys tokens for a payout this signer would refuse.
-  app.get("/health", { logLevel: "warn" }, async () => ({ status: halted() ? "halted" : "ok", features: [...SIGNER_FEATURES, ...(deps.refundsDisabled ? [SIGNER_NO_REFUNDS] : []), ...(deps.transfersDisabled ? [SIGNER_NO_TRANSFERS] : [])] }));
+  app.get("/health", { logLevel: "warn" }, async () => ({ status: halted() ? "halted" : "ok", features: [...SIGNER_FEATURES, ...(deps.refundsDisabled ? [SIGNER_NO_REFUNDS] : []), ...(deps.transfersDisabled ? [SIGNER_NO_TRANSFERS] : []), ...(deps.xlayer ? [SIGNER_XLAYER_VAULT] : [])] }));
 
   /**
    * Hands the access token to the first caller, once. The service listens only on a private
@@ -212,6 +218,44 @@ export function buildSignerApp(deps: SignerAppDeps): FastifyInstance {
       return reply.code(500).send({ error: "internal signer error" });
     }
   });
+
+  /*
+   * The Big DAM's vault on X Layer. Three operations: make the vault (once), read its address,
+   * and sign a buy of the main token or a burn of it. The request carries numbers, never a
+   * transaction: the signer builds what it signs.
+   */
+  if (deps.xlayer) {
+    const xlayer = deps.xlayer;
+    const Wei = z.string().regex(/^[1-9]\d{0,38}$/);
+    const XSignSchema = z.object({
+      intent: z.discriminatedUnion("kind", [z.object({ kind: z.literal("BUY"), amountWei: Wei, minTokensOut: Wei }), z.object({ kind: z.literal("BURN"), amount: Wei })]),
+      nonce: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+      gas: Wei,
+      gasPrice: Wei,
+    });
+    app.get("/v1/x/vault", async (_request, reply) => {
+      const address = xlayer.address();
+      return address ? { address } : reply.code(404).send({ error: "no vault has been made" });
+    });
+    app.post("/v1/x/vault", async (_request, reply) => {
+      if (halted()) return reply.code(503).send({ error: "signing is halted" });
+      return xlayer.create();
+    });
+    app.post("/v1/x/sign", async (request, reply) => {
+      const body = XSignSchema.safeParse(request.body);
+      if (!body.success) return reply.code(400).send({ error: "invalid request" });
+      if (halted()) return reply.code(422).send({ error: "signing is halted" });
+      const { intent, nonce, gas, gasPrice } = body.data;
+      try {
+        const raw = await xlayer.sign(intent.kind === "BUY" ? { kind: "BUY", amountWei: BigInt(intent.amountWei), minTokensOut: BigInt(intent.minTokensOut) } : { kind: "BURN", amount: BigInt(intent.amount) }, { nonce, gas: BigInt(gas), gasPrice: BigInt(gasPrice) });
+        return { transaction: raw };
+      } catch (error) {
+        if (error instanceof XLayerRejected) return reply.code(422).send({ error: error.reason });
+        app.log.error({ error: String(error) }, "xlayer signer failure");
+        return reply.code(500).send({ error: "internal signer error" });
+      }
+    });
+  }
 
   /** Emergency stop. One-way over the network: resuming requires removing the halt file on the host. */
   app.post("/v1/halt", async (request) => {
