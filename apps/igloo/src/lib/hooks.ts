@@ -105,3 +105,13 @@ export function usePrefersReducedMotion(): boolean {
   }, []);
   return reduced;
 }
+
+/** Marks <html> while the tab is in the background, so the Village's looping animations can stop (see globals.css). */
+export function useTabHiddenClass(): void {
+  useEffect(() => {
+    const set = () => document.documentElement.classList.toggle("tab-hidden", document.hidden);
+    set();
+    document.addEventListener("visibilitychange", set);
+    return () => document.removeEventListener("visibilitychange", set);
+  }, []);
+}

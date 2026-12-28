@@ -20,6 +20,8 @@ import { registerXLayerV2Routes } from "./routes/xlayerV2";
 import { allowedOrigins, registerEventRoutes } from "./routes/events";
 import { registerLaunchRoutes } from "./routes/launch";
 import { registerPublicRoutes } from "./routes/public";
+import { registerResidentRoutes } from "./routes/residents";
+import { registerVillageRoutes } from "./routes/village";
 import { registerRecipientRoutes } from "./routes/recipients";
 import { registerWebhookRoutes } from "./routes/webhooks";
 
@@ -69,6 +71,8 @@ export async function buildApp(deps: ApiDeps): Promise<FastifyInstance> {
   registerRecipientRoutes(app, deps);
   registerWebhookRoutes(app, deps);
   registerEventRoutes(app, deps);
+  registerResidentRoutes(app, deps);
+  registerVillageRoutes(app, deps);
   registerAdminRoutes(app, deps);
 
   // Dams. Coins registered before DAM are read from the existing tables as they are; the DAM

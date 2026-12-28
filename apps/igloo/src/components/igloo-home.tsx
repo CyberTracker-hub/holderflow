@@ -6,7 +6,7 @@ import { fmtBps } from "@/lib/format";
 import { LiveActivity } from "./home";
 import { BurnFeed } from "./igloo-extras";
 import { BlueprintSteps, Eyebrow, FeeSplit, Hills, HomeStats, IglooFigure, SealOrFracture, Sparkle, Village } from "./igloo";
-import { GreatFreezeBar, VillageToday } from "./village-today";
+import { GreatFreezeBar, ResidentsTeaser, VillageToday } from "./village-today";
 
 /** A page title in the big display face, centred, with an optional line under it. */
 export function PageTitle({ title, sub, eyebrow, hills = false }: { title: string; sub?: string; eyebrow?: React.ReactNode; hills?: boolean }) {
@@ -97,6 +97,7 @@ export function IglooHome() {
         <section className="grid gap-4 pt-12" aria-label="In the Village now">
           <VillageToday />
           <GreatFreezeBar />
+          <ResidentsTeaser />
         </section>
 
         <section className="grid gap-10 pt-20 lg:grid-cols-2 lg:items-start">

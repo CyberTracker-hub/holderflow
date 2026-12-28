@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { PageTitle } from "@/components/igloo-home";
+import { VillageNav } from "@/components/village-nav";
 import { VillageHeader } from "@/components/igloo";
 import { BURNS } from "@/lib/api";
 import { Explore } from "./explore";
@@ -22,6 +23,9 @@ export default async function ExplorePage({ searchParams }: { searchParams: Prom
   return (
     <div className="container-page pt-10 pb-4">
       <PageTitle title="The Village" sub="A growing ecosystem of igloos, built by trading activity." />
+      <div className="pt-7">
+        <VillageNav />
+      </div>
       <div className="pt-8">
         <VillageHeader />
       </div>

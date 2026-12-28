@@ -74,6 +74,8 @@ function purchaseStatus(
   let reason: string;
   if (c.state === "CLOSED") [status, reason] = ["CLOSED", "This campaign is closed. Its vault no longer buys."];
   else if (c.state === "PAUSED" || c.pauseRequested) [status, reason] = ["TEMPORARILY_UNAVAILABLE", "This campaign is paused. Nothing is bought until it is resumed."];
+  // A coin stops itself when a step of a block is refused or does not add up. It does not start again by itself.
+  else if (c.state === "FAILED") [status, reason] = ["TEMPORARILY_UNAVAILABLE", "This vault stopped after its last block did not finish. Nothing is bought until the coin's creator pauses and resumes it. What is in the vault stays there."];
   else if (input.executionPaused) [status, reason] = ["TEMPORARILY_UNAVAILABLE", "Purchases are switched off for the whole site right now. Funds stay in the vault."];
   else if (workerSilent) [status, reason] = ["TEMPORARILY_UNAVAILABLE", workerAt ? "The service that checks the vaults has not reported for a while, so the times here may be out of date." : "The service that checks the vaults has not reported yet."];
   else if (IN_PURCHASE.has(c.state)) [status, reason] = ["PURCHASE_SUBMITTED", "A purchase is being made right now."];
