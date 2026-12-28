@@ -47,6 +47,7 @@ På github.com/CyberTracker-hub/holderflow:
    | `CENTRAL_FEE_SHARE_BPS` | samme som på serveren |
    | `NEXT_PUBLIC_VERIFY_RPC_URLS` | samme som på serveren (kan være tom) |
    | `IGLOO_DOMAIN` | `igloopad.fun` |
+   | `IGLOO_API_DOMAIN` | `api.igloopad.fun` |
 
    Finn serverens verdier slik (skriver ikke ut noe hemmelig):
 
@@ -78,6 +79,8 @@ NEXT_PUBLIC_APP_URL=https://DITT-DOMENE
 NEXT_PUBLIC_API_URL=https://api.DITT-DOMENE
 ADMIN_APP_URL=https://admin.DITT-DOMENE
 IGLOO_DOMAIN=igloopad.fun
+IGLOO_API_DOMAIN=api.igloopad.fun
+CENTRAL_FEE_SHARE_BPS=3000
 XLAYER_MAIN_TOKEN_ADDRESS=
 XLAYER_RPC_URL=https://rpc.xlayer.tech
 NEXT_PUBLIC_BRAND_NAME=
@@ -125,7 +128,7 @@ DAM_MAINNET_EXECUTION=false
 DAM_ENGINE_MINTS=
 ```
 
-`CENTRAL_FEE_SHARE_BPS` og `RECIPIENT_MODE` rører du ikke. De gjelder Solana, og et bytte der endrer hva nye låser på Solana gjør.
+`RECIPIENT_MODE` rører du ikke. `CENTRAL_FEE_SHARE_BPS` skal være `3000` (Igloos 70/30); står den allerede slik, lar du den stå. De gjelder Solana, og et bytte der endrer hva nye låser på Solana gjør.
 
 ## 5. Rull ut
 
@@ -142,7 +145,9 @@ Serveren bygger alt selv. Det tar en stund. Oppstarten kjører databaseendringen
 
 Har du gjort steg 3, kan du bruke `./scripts/app-up.sh --pull` i stedet. Da hentes ferdige pakker fra GitHub. Sier skriptet at pakkene er bygget med andre innstillinger, er en verdi i steg 3 ulik steg 4.
 
-`NEXT_PUBLIC_XLAYER_ONLY` og `XLAYER_API_IN_SITE` skal ikke stå i `.env.production` på serveren. De er bare for Vercel (se `VERCEL.md`).
+DAM.FUN bygges uten Solana-sidene uten at du setter noe (`NEXT_PUBLIC_XLAYER_ONLY` er `1` når den ikke står i filen). `XLAYER_API_IN_SITE` skal ikke stå i `.env.production` på serveren. Den er bare for Vercel (se `VERCEL.md`).
+
+Igloo-siden er en egen side uten lenker til DAM.FUN. Den bruker API-et under sitt eget navn, `IGLOO_API_DOMAIN`, som må peke på app-serveren. `CENTRAL_FEE_SHARE_BPS=3000` er Igloos 70/30 for nye låser på Solana.
 
 Sjekk:
 

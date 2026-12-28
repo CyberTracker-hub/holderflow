@@ -54,6 +54,7 @@ Short log for the rebuild of Igloo into DAM.FUN. Newest entry last. On resume: r
 ## Two sites and faster rollouts (added 2026-12-27, late evening)
 
 25. **The Igloo site is kept as its own app** (`apps/igloo`, with its old look in `packages/ui-igloo`), view-only, on `IGLOO_DOMAIN`. It cannot launch, register or lock: one deployment has one split, and a lock is permanent.
+    Superseded 2026-12-28 (owner's decision): the two sites are not connected. Igloo is complete again (launch, registration, fee lock, wallet button) with no link to DAM.FUN and its own API name (`IGLOO_API_DOMAIN`); DAM.FUN is built X Layer only. See "Two sites" in DAM.md.
 26. **Images can be built by GitHub and fetched by the server** (`app-up.sh --pull`), bound to the commit and to the server's settings. Rolling out stays manual.
 27. **Found while preparing this:** the site image did not include `packages/dam` and would not have built on the server, and it still defaulted the brand name to IGLOO. Both fixed, and the image build rehearsed from exactly the files the image contains.
 

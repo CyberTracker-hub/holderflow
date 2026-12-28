@@ -139,16 +139,18 @@ Differences from the Solana side, by necessity:
 
 ## Two sites: DAM.FUN and Igloo
 
-The deployment can serve two sites from the same API, database and vaults:
+Owner's decision (2026-12-28): the two sites are not connected. A visitor to one sees no link to, name of or content from the other.
 
-- **DAM.FUN** (`apps/web`) on the main domain: launching, registering, managing, every dam.
-- **Igloo** (`apps/igloo`) on `IGLOO_DOMAIN`: the old site with its old look, view-only. It shows the coins, blocks, receipts, the race and the central igloo as before. It has no wallet button, launches and registers nothing and locks no fees: those pages send the visitor to DAM.FUN. Old links to it keep working.
+- **DAM.FUN** (`apps/web`) on the main domain: X Layer only. It is built with `NEXT_PUBLIC_XLAYER_ONLY=1` (the default in `compose.app.yml`), so the Solana pages are not in the menu or the footer and their addresses lead to the X Layer page for the same job, or home. The Solana pages are still in the code; `NEXT_PUBLIC_XLAYER_ONLY=0` builds them in.
+- **Igloo** (`apps/igloo`) on `IGLOO_DOMAIN`: the Igloo site as it ran before the rebuild, complete. Launching, registering, the fee lock, the wallet button, every igloo, the race, Residents and the rest of V2. It reaches the API under its own name, `IGLOO_API_DOMAIN` (for example `api.igloopad.fun`): the same API, but under that name the sign-in cookie is first-party, and the message a wallet signs names the Igloo site.
 
-One deployment has one fee split for new locks (80/20), which is why the Igloo site builds no new igloos: it would otherwise offer a 70/30 lock the platform no longer makes, and a lock cannot be undone. The Igloo site still explains 70/30, because that is what the coins shown there locked.
+Both sites run on one server with one API, one database and one set of vaults. That is not visible to a visitor, but it means one outage takes both down, and the operator console (`ADMIN_DOMAIN`) covers both.
 
-To run both: point the new domain (with `api.` and `admin.` in front) and the Igloo domain at the app server, set the main domain's six values in `.env.production` to the new domain (`APP_DOMAIN`, `API_DOMAIN`, `ADMIN_DOMAIN`, `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_API_URL`, `ADMIN_APP_URL`), set `IGLOO_DOMAIN` to the old one, and run `./scripts/app-up.sh`. Without `IGLOO_DOMAIN` the Igloo site is not started.
+The fee split of a new lock on Solana is `CENTRAL_FEE_SHARE_BPS`, and the Igloo site is built with the same value, so it never shows another split than the lock makes. The services' default is 2000 since the rebuild; a deployment whose Igloo site locks 70/30 must have `CENTRAL_FEE_SHARE_BPS=3000` in `.env.production`.
 
-Not verified: the Igloo site was built and opened locally without an API behind it (pages render, the old look is intact, launching leads to DAM.FUN). It has not been run against real data after the split into two apps.
+To run both: point the main domain (with `api.` and `admin.` in front), the Igloo domain and its API name at the app server, set the main domain's six values in `.env.production`, set `IGLOO_DOMAIN` and `IGLOO_API_DOMAIN`, and run `./scripts/app-up.sh`. Without `IGLOO_DOMAIN` the Igloo site is not started; with it and without `IGLOO_API_DOMAIN` the script stops and says so.
+
+Verified locally (2026-12-28): both sites built and opened in a browser against the simulation API. DAM.FUN shows no Igloo, Solana or Pump wording on its pages and redirects the Solana addresses; Igloo shows no DAM wording and no link out, and its launch form, registration and wallet button are back. Not verified: a launch, registration or fee lock from the Igloo site on this branch against mainnet, and wallet sign-in through `IGLOO_API_DOMAIN` on the server.
 
 ## Faster rollouts
 

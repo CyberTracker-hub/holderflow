@@ -8,12 +8,13 @@ import { Clock, ExternalLink } from "lucide-react";
 import Link from "next/link";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { TokenMark } from "@/components/campaigns";
-import { API_URL, ApiError, BURNS, CREATOR_REFUNDS, DAM_URL, PAYS_HOLDERS, api, solscanAccount } from "@/lib/api";
+import { API_URL, ApiError, BURNS, CREATOR_REFUNDS, PAYS_HOLDERS, api, solscanAccount } from "@/lib/api";
 import { IGLOO_STATE, fmtBps, fmtCount, fmtDate, fmtSol, fmtToken, fmtUsdMicros, timeAgo } from "@/lib/format";
 import { useNow, useSession } from "@/lib/hooks";
 import type { CampaignAnalytics, CampaignDetail, Page, Recipient, Round } from "@/lib/types";
 import { ShareIgloo, VerifyBox } from "@/components/igloo-extras";
 import { BurnCalendar } from "@/components/burn-calendar";
+import { LockFees } from "@/components/lock-fees";
 import { StarButton } from "@/components/watch";
 import { Blocks, IglooPanel } from "./igloo-view";
 
@@ -324,16 +325,7 @@ function FeeRouting({ c }: { c: CampaignDetail }) {
           </ul>
         )}
       </Notice>
-      {/* Fees are no longer locked from this site: a lock is permanent, and it is made on DAM.FUN with the split in force there. */}
-      {routing?.status === "NOT_CONFIGURED" && c.state !== "CLOSED" && DAM_URL && (
-        <p className="text-sm text-muted">
-          This coin&apos;s creator fees are not locked yet. Locking them is done on{" "}
-          <a href={`${DAM_URL}/dam/${c.mint}/manage`} className="text-sky hover:underline">
-            DAM.FUN
-          </a>
-          .
-        </p>
-      )}
+      {routing?.status === "NOT_CONFIGURED" && c.state !== "CLOSED" && <LockFees c={c} />}
       <Notice tone="warn" title="Custody">
         {c.vault.custodyExplanation}
       </Notice>

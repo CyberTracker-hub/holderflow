@@ -33,6 +33,8 @@ env:
   CENTRAL_FEE_SHARE_BPS: ${{ vars.CENTRAL_FEE_SHARE_BPS }}
   NEXT_PUBLIC_VERIFY_RPC_URLS: ${{ vars.NEXT_PUBLIC_VERIFY_RPC_URLS }}
   IGLOO_DOMAIN: ${{ vars.IGLOO_DOMAIN }}
+  IGLOO_API_DOMAIN: ${{ vars.IGLOO_API_DOMAIN }}
+  NEXT_PUBLIC_XLAYER_ONLY: ${{ vars.NEXT_PUBLIC_XLAYER_ONLY }}
 
 jobs:
   build:
@@ -101,14 +103,14 @@ jobs:
             PORT=${{ matrix.image == 'web' && '3000' || matrix.image == 'admin' && '3100' || '3200' }}
             SETTINGS_HASH=${{ steps.settings.outputs.hash }}
             NEXT_PUBLIC_APP_URL=${{ matrix.image == 'igloo' && format('https://{0}', vars.IGLOO_DOMAIN) || vars.NEXT_PUBLIC_APP_URL }}
-            NEXT_PUBLIC_DAM_URL=${{ matrix.image == 'igloo' && vars.NEXT_PUBLIC_APP_URL || '' }}
-            NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL }}
+            NEXT_PUBLIC_API_URL=${{ matrix.image == 'igloo' && format('https://{0}', vars.IGLOO_API_DOMAIN) || vars.NEXT_PUBLIC_API_URL }}
+            NEXT_PUBLIC_XLAYER_ONLY=${{ matrix.image == 'web' && (vars.NEXT_PUBLIC_XLAYER_ONLY || '1') || '' }}
             NEXT_PUBLIC_SOLANA_NETWORK=${{ vars.NEXT_PUBLIC_SOLANA_NETWORK }}
             NEXT_PUBLIC_SOLANA_RPC_URL=${{ vars.NEXT_PUBLIC_SOLANA_RPC_URL }}
             NEXT_PUBLIC_RECIPIENT_MODE=${{ vars.RECIPIENT_MODE || 'enrolled' }}
             NEXT_PUBLIC_CREATOR_REFUNDS=${{ vars.CREATOR_REFUNDS_ENABLED || 'false' }}
             NEXT_PUBLIC_MAIN_TOKEN_MINT=${{ vars.MAIN_TOKEN_MINT }}
-            NEXT_PUBLIC_CENTRAL_FEE_SHARE_BPS=${{ matrix.image == 'igloo' && '3000' || vars.CENTRAL_FEE_SHARE_BPS || '2000' }}
+            NEXT_PUBLIC_CENTRAL_FEE_SHARE_BPS=${{ vars.CENTRAL_FEE_SHARE_BPS || '2000' }}
             NEXT_PUBLIC_VERIFY_RPC_URLS=${{ vars.NEXT_PUBLIC_VERIFY_RPC_URLS }}
             NEXT_PUBLIC_BRAND_NAME=${{ matrix.image == 'igloo' && 'IGLOO' || '' }}
             NEXT_PUBLIC_BRAND_TICKER=${{ matrix.image == 'igloo' && 'IGLOO' || '' }}

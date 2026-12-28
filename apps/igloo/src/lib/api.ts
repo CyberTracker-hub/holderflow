@@ -67,6 +67,3 @@ export async function api<T>(path: string, init: { method?: "GET" | "POST" | "PA
 
 export const solscanTx = (signature: string) => `https://solscan.io/tx/${signature}${NETWORK === "mainnet-beta" ? "" : `?cluster=${NETWORK === "localnet" ? "custom" : NETWORK}`}`;
 export const solscanAccount = (address: string) => `https://solscan.io/account/${address}${NETWORK === "mainnet-beta" ? "" : `?cluster=${NETWORK === "localnet" ? "custom" : NETWORK}`}`;
-
-/** Where launching, registering and managing a coin happen now. Empty: not set for this site. */
-export const DAM_URL = (process.env.NEXT_PUBLIC_DAM_URL ?? "").replace(/\/$/, "");

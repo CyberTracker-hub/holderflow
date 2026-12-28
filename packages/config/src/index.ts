@@ -120,8 +120,14 @@ const EnvSchema = z.object({
   XLAYER_BUYBACK_SLIPPAGE_BPS: z.coerce.number().int().min(1).max(2_000).default(300),
   /** How often the worker looks at the vault. */
   XLAYER_BUYBACK_INTERVAL_SECONDS: z.coerce.number().int().min(30).max(3_600).default(120),
-  /** Host name of the view-only Igloo site that runs next to the main site (e.g. igloopad.fun). Unset: there is none. */
+  /** Host name of the Igloo site, a site of its own for the coins on Solana that runs next to the main site (e.g. igloopad.fun). Unset: there is none. */
   IGLOO_DOMAIN: z
+    .string()
+    .regex(/^[a-z0-9.-]+\.[a-z]{2,}$/)
+    .optional()
+    .or(z.literal("").transform(() => undefined)),
+  /** The name the Igloo site reaches this API under (e.g. api.igloopad.fun), so its sign-in cookie is first-party. Used by the proxy and the site's build. */
+  IGLOO_API_DOMAIN: z
     .string()
     .regex(/^[a-z0-9.-]+\.[a-z]{2,}$/)
     .optional()

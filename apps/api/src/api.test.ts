@@ -197,6 +197,22 @@ describe("authentication", () => {
     expect(response.statusCode).toBe(400);
     expect(response.body).not.toContain("<script>");
   });
+
+  it("names the site the wallet is on in the message: the Igloo site for a visitor there, never a site it does not serve", async () => {
+    const both = await buildApp({ ...apiDeps, env: { ...apiDeps.env, IGLOO_DOMAIN: "igloo.example" } });
+    const wallet = Keypair.generate();
+    const address = wallet.publicKey.toBase58();
+    const ask = async (origin?: string) => ((await both.inject({ method: "POST", url: "/v1/auth/challenge", headers: origin ? { origin } : {}, payload: { address, action: "SIGN_IN" } })).json() as { message: string }).message;
+    const main = new URL(apiDeps.env.NEXT_PUBLIC_APP_URL).host;
+    expect(await ask("https://igloo.example")).toMatch(/^igloo\.example asks you/);
+    expect(await ask()).toMatch(new RegExp(`^${main.replace(/\./g, "\\.")} asks you`));
+    expect(await ask("https://elsewhere.example")).not.toContain("elsewhere.example");
+    // The message signed on the Igloo site signs the visitor in.
+    const message = await ask("https://igloo.example");
+    const verify = await both.inject({ method: "POST", url: "/v1/auth/verify", payload: { address, message, signature: bs58.encode(nacl.sign.detached(new TextEncoder().encode(message), wallet.secretKey)) } });
+    expect(verify.statusCode).toBe(200);
+    await both.close();
+  });
 });
 
 describe("campaign registration and creator controls", () => {

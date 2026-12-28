@@ -15,7 +15,7 @@ import type { ActivityItem, Health } from "@/lib/types";
 import { useLastVisit } from "@/lib/last-visit";
 import { useWatchlist } from "@/lib/watchlist";
 import { HolidayToggle } from "./holiday";
-import { DamLink } from "./moved";
+import { WalletButton } from "./wallet-button";
 import { notifyBlock } from "./watch";
 
 // With buy-lock-burn nobody receives anything, so the pages about recipients are not linked.
@@ -226,7 +226,7 @@ export function Chrome() {
               <Star className={cn("size-5", followed > 0 && "fill-current text-flow")} aria-hidden />
               {followed > 0 && <span className="tabular absolute -top-1.5 -right-1.5 grid min-w-5 place-items-center rounded-full bg-flow px-1 text-xs font-bold text-white">{followed}</span>}
             </Link>
-            <DamLink />
+            <WalletButton />
             <button className="grid size-11 place-items-center rounded-full hover:bg-sky-dim xl:hidden" onClick={() => setMobile((m) => !m)} aria-label={mobile ? "Close menu" : "Open menu"} aria-expanded={mobile}>
               {mobile ? <X className="size-6" /> : <Menu className="size-6" />}
             </button>
@@ -284,7 +284,7 @@ export function Chrome() {
             <div className="hidden sm:block">
               <Notifications events={live} />
             </div>
-            <DamLink />
+            <WalletButton />
             <button className="grid size-8 place-items-center rounded-md text-muted hover:bg-surface xl:hidden" onClick={() => setMobile((m) => !m)} aria-label={mobile ? "Close menu" : "Open menu"} aria-expanded={mobile}>
               {mobile ? <X className="size-5" /> : <Menu className="size-5" />}
             </button>

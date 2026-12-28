@@ -10,6 +10,11 @@ export COMPOSE_PARALLEL_LIMIT="${COMPOSE_PARALLEL_LIMIT:-1}"
 # The Igloo site runs next to the main site only when a domain is set for it.
 igloo_domain="$(sed -n 's/^IGLOO_DOMAIN=//p' .env.production | head -1)"
 [ -n "$igloo_domain" ] && export COMPOSE_PROFILES="igloo"
+# The Igloo site reads the API under its own name. Without it the site would be built to call nothing.
+if [ -n "$igloo_domain" ]; then
+  igloo_api="$(sed -n 's/^IGLOO_API_DOMAIN=//p' .env.production | head -1)"
+  [ -n "$igloo_api" ] || die "IGLOO_DOMAIN is set but IGLOO_API_DOMAIN is not. Add this line to .env.production and run again:  IGLOO_API_DOMAIN=api.$igloo_domain   (that name must point at this server)"
+fi
 compose() { docker compose --env-file .env.production -f infrastructure/deployment/compose.app.yml "$@"; }
 browser_rpc="$(sed -n 's/^NEXT_PUBLIC_SOLANA_RPC_URL=//p' .env.production | head -1)"
 [[ "$browser_rpc" == https://* ]] || die "NEXT_PUBLIC_SOLANA_RPC_URL in .env.production must be an https:// address. It is compiled into the website, so never put a private key there."

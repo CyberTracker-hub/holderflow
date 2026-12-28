@@ -31,9 +31,17 @@
 	reverse_proxy admin:3100
 }
 
-# The Igloo site, when IGLOO_DOMAIN is set: the old look, view-only. The name must point at this server.
+# The Igloo site, when IGLOO_DOMAIN is set. The name must point at this server.
 {$IGLOO_SITE} {
 	import security_headers
 	encode zstd gzip
 	reverse_proxy igloo:3200
+}
+
+# The same API under the Igloo site's own name (IGLOO_API_DOMAIN), so that site depends on no other domain.
+{$IGLOO_API_SITE} {
+	import security_headers
+	reverse_proxy api:4000 {
+		flush_interval -1
+	}
 }

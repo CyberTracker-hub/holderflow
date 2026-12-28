@@ -28,4 +28,6 @@ FILE="${1:-}"
   printf 'share=%s\n' "$(value CENTRAL_FEE_SHARE_BPS 2000)"
   printf 'verify=%s\n' "$(value NEXT_PUBLIC_VERIFY_RPC_URLS)"
   printf 'igloo=%s\n' "$(value IGLOO_DOMAIN)"
+  printf 'iglooapi=%s\n' "$(value IGLOO_API_DOMAIN)"
+  printf 'xonly=%s\n' "$(value NEXT_PUBLIC_XLAYER_ONLY 1)"
 } | sha256sum | cut -c1-32

@@ -26,7 +26,9 @@ export function registerAuthRoutes(app: FastifyInstance, deps: ApiDeps): void {
     const now = deps.ctx.now();
     const expiresAt = new Date(now.getTime() + CHALLENGE_TTL_SECONDS * 1000);
     const nonce = generateNonce();
-    const origin = new URL(body.action === "ADMIN_SIGN_IN" ? deps.env.ADMIN_APP_URL : deps.env.NEXT_PUBLIC_APP_URL);
+    // The message names the site the wallet is on. A visitor signing in on the Igloo site signs for that site, not for the main one.
+    const igloo = deps.env.IGLOO_DOMAIN ? `https://${deps.env.IGLOO_DOMAIN}` : null;
+    const origin = new URL(body.action === "ADMIN_SIGN_IN" ? deps.env.ADMIN_APP_URL : igloo && request.headers.origin === igloo ? igloo : deps.env.NEXT_PUBLIC_APP_URL);
     const message = buildChallengeMessage({
       domain: origin.host,
       uri: origin.origin,

@@ -22,6 +22,7 @@ x-next-args: &next-args
   NEXT_PUBLIC_CREATOR_REFUNDS: ${CREATOR_REFUNDS_ENABLED:-false}
   NEXT_PUBLIC_MAIN_TOKEN_MINT: ${MAIN_TOKEN_MINT:-}
   # Must be the value the services run with (their default is 2000). Applies to fee locks made from now on; locked splits never change.
+  # The Igloo site is built with the same value, so it never shows another split than the one a lock makes.
   NEXT_PUBLIC_CENTRAL_FEE_SHARE_BPS: ${CENTRAL_FEE_SHARE_BPS:-2000}
   # Optional: RPC endpoints a visitor's browser asks in "Check it yourself". Empty: a public mainnet endpoint that answers browsers.
   NEXT_PUBLIC_VERIFY_RPC_URLS: ${NEXT_PUBLIC_VERIFY_RPC_URLS:-}
@@ -122,7 +123,12 @@ services:
     build:
       context: ../..
       dockerfile: infrastructure/docker/Dockerfile.next
-      args: { <<: *next-args, APP: web, PORT: "3000" }
+      args:
+        <<: *next-args
+        APP: web
+        PORT: "3000"
+        # DAM.FUN is X Layer only: no Solana pages. Set NEXT_PUBLIC_XLAYER_ONLY=0 in .env.production to build them in.
+        NEXT_PUBLIC_XLAYER_ONLY: ${NEXT_PUBLIC_XLAYER_ONLY:-1}
     env_file: ../../.env.production
     # The site's own server (link previews, share cards) reads the API over the internal network.
     environment: { NODE_ENV: production, API_INTERNAL_URL: "http://api:4000" }
@@ -130,8 +136,9 @@ services:
     depends_on: [api]
     logging: *logging
 
-  # The Igloo site: the old look, view-only, for the coins that were built there. Started only
-  # when IGLOO_DOMAIN is set (scripts/app-up.sh turns the "igloo" profile on then).
+  # The Igloo site: a site of its own for the coins on Solana, with its own address and its own
+  # API address. It shares nothing a visitor can see with the main site. Started only when
+  # IGLOO_DOMAIN is set (scripts/app-up.sh turns the "igloo" profile on then).
   igloo:
     profiles: ["igloo"]
     image: holderflow-igloo
@@ -143,9 +150,8 @@ services:
         APP: igloo
         PORT: "3200"
         NEXT_PUBLIC_APP_URL: https://${IGLOO_DOMAIN:-igloo.invalid}
-        NEXT_PUBLIC_DAM_URL: ${NEXT_PUBLIC_APP_URL:?}
-        # What the Igloo coins locked. This site explains them; it locks nothing.
-        NEXT_PUBLIC_CENTRAL_FEE_SHARE_BPS: "3000"
+        # The same API, reached under the Igloo site's own name, so its sign-in cookie is first-party.
+        NEXT_PUBLIC_API_URL: https://${IGLOO_API_DOMAIN:-igloo-api.invalid}
         NEXT_PUBLIC_BRAND_NAME: IGLOO
         NEXT_PUBLIC_BRAND_TICKER: IGLOO
     env_file: ../../.env.production
@@ -175,6 +181,7 @@ services:
       ADMIN_DOMAIN: ${ADMIN_DOMAIN:?}
       # Unset: a name nobody can reach, so the Igloo block in the Caddyfile serves nothing and asks for no certificate.
       IGLOO_SITE: ${IGLOO_DOMAIN:-http://igloo.localhost}
+      IGLOO_API_SITE: ${IGLOO_API_DOMAIN:-http://igloo-api.localhost}
       ACME_EMAIL: ${ACME_EMAIL:-admin@example.com}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro

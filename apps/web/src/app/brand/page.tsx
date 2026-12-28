@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Beaver, BeaverMark, Wordmark } from "@/components/dam/art";
+import { XLAYER_ONLY } from "@/lib/api";
 
 export const metadata: Metadata = { title: "Brand and artwork", description: "DAM.FUN's wordmark, the beaver and the pieces a dam is drawn from, as editable SVG files." };
 
@@ -95,7 +96,7 @@ export default function Page() {
             </li>
           ))}
         </ul>
-        <p className="mt-4 max-w-[64ch] text-sm text-muted">DAM.FUN is a brand, not a token: there is no token called DAM, and the brand is not affiliated with or endorsed by Pump.</p>
+        <p className="mt-4 max-w-[64ch] text-sm text-muted">DAM.FUN is a brand, not a token: there is no token called DAM, and the brand is not affiliated with or endorsed by {XLAYER_ONLY ? "Flap, OKX or X Layer" : "Flap, OKX, X Layer or Pump"}.</p>
       </section>
     </div>
   );
